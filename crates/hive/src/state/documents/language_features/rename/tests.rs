@@ -57,6 +57,71 @@ impl Render for Harness {
 }
 
 #[gpui::test]
+fn a_reviewed_disk_edit_reopens_a_retained_tab_before_its_panel_is_mounted(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui::init);
+    let root = std::env::temp_dir().join(format!("hive-reviewed-closed-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let root = fs::canonicalize(root).unwrap();
+    let target = Target {
+        host: Host::Local,
+        project: root.clone(),
+        path: root.clone(),
+    };
+    let path = Path::new("a.txt");
+    fs::write(root.join(path), "old disk").unwrap();
+    let (_, cx) = cx.add_window_view(|_, _| Harness);
+    let request = OpenFile {
+        target: target.clone(),
+        path: path.into(),
+        position: None,
+        preview: false,
+        placement: Default::default(),
+    };
+    let (registry, doc) = cx.update(|window, cx| {
+        let store = cx.new(Store::with_held_recovery);
+        let registry = cx.new(|cx| Documents::new(store, Default::default(), cx));
+        let doc = registry.update(cx, |r, cx| r.get(&request, window, cx));
+        (registry, doc)
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(doc.read(cx).text(cx), "old disk");
+        doc.update(cx, |d, cx| {
+            d.panel_added(cx);
+            d.panel_removed(cx);
+        });
+        assert!(registry.read(cx).in_path(&target, path, cx).is_empty());
+    });
+    fs::write(root.join(path), "current disk").unwrap();
+    let reopened = cx.update(|window, cx| {
+        let change = Change {
+            path: path.into(),
+            disk: Disk::parse(path, b"current disk").unwrap(),
+            before: "current disk".into(),
+            after: "reviewed edit".into(),
+            edits: Vec::new(),
+        };
+        let changes = [change];
+        verify_disks(&target, &changes, &Cancellation::default()).unwrap();
+        apply_reviewed(&target, path, &registry, &changes, window, cx).unwrap();
+        assert_eq!(
+            registry.read(cx).in_path(&target, path, cx),
+            vec![doc.clone()]
+        );
+        let reopened = registry.update(cx, |r, cx| r.get(&request, window, cx));
+        assert_eq!(reopened, doc);
+        assert_eq!(reopened.read(cx).text(cx), "reviewed edit");
+        reopened
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert!(reopened.read(cx).dirty));
+    assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "current disk");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
 fn a_changed_second_buffer_rejects_the_entire_preview_and_preserves_unsaved_text(
     cx: &mut TestAppContext,
 ) {

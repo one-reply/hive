@@ -51,6 +51,7 @@ fn mount<'a>(
             diagnostics_limited: false,
             client,
             generation: 0,
+            last_version: 0,
             documents: Default::default(),
             unsent: Default::default(),
             _events: None,
@@ -165,6 +166,38 @@ fn a_deferred_autoimport_is_one_undo_and_a_stale_reply_cannot_overwrite_typing(
 }
 
 #[gpui::test]
+fn closing_the_last_panel_dismisses_an_autoimport_and_releases_its_client_without_focus_out(
+    cx: &mut TestAppContext,
+) {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../language_features/fixtures/typescript-autoimport.json"
+    ))
+    .unwrap();
+    let source = fixture["source"].as_str().unwrap();
+    let (doc, outbox, cx) = mount(&source[..source.len() - 1], cx);
+    let editor = cx.read(|cx| doc.read(cx).editor.clone());
+    cx.update(|window, cx| {
+        doc.update(cx, |d, cx| d.panel_added(cx));
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_cursor_position(e.text().offset_to_position(source.len() - 1), window, cx);
+        });
+    });
+    cx.simulate_keystrokes("t");
+    assert_eq!(outbox.take(), Some("textDocument/didChange"));
+    assert_eq!(
+        outbox.respond(json!([fixture["initial"]])).unwrap().0,
+        "textDocument/completion"
+    );
+    cx.run_until_parked();
+    assert!(cx.read(|cx| doc.read(cx).import_menu.is_some()));
+    doc.update(cx, |d, cx| d.panel_removed(cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| doc.read(cx).import_menu.is_none()));
+    assert!(outbox.is_closed());
+}
+
+#[gpui::test]
 fn a_resolved_typescript_quick_fix_through_the_editor_requires_one_undo(cx: &mut TestAppContext) {
     let capture: Value = serde_json::from_str(include_str!(
         "../language_features/fixtures/typescript-fix.json"
@@ -252,6 +285,69 @@ fn a_dismissed_or_empty_quick_fix_does_not_hold_the_old_server(test: &mut TestAp
             "a quick-fix offer kept the detached server alive"
         );
     }
+}
+
+#[gpui::test]
+fn a_quick_fix_cannot_cross_a_close_and_reopen_on_a_shared_server(cx: &mut TestAppContext) {
+    let source = "const name = 1;";
+    let (doc, outbox, cx) = mount(source, cx);
+    let editor = cx.read(|cx| doc.read(cx).editor.clone());
+    let action = json!({
+        "title": "Rename constant", "kind": "quickfix",
+        "edit": {"changes": {"file:///project/ts/src/Demo.tsx": [{
+            "range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 10}},
+            "newText": "updated"
+        }]}}
+    });
+    cx.update(|window, cx| editor.update(cx, |e, cx| e.focus(window, cx)));
+    cx.dispatch_action(gpui::base::input::ToggleCodeActions);
+    cx.run_until_parked();
+    assert_eq!(
+        outbox.respond(json!([action.clone()])).unwrap().0,
+        "textDocument/codeAction"
+    );
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let session = doc.read(cx).language.clone().unwrap();
+        let other = Path::new("/project/ts/src/other.ts");
+        session.update(cx, |s, _| {
+            s.sync(
+                super::position::uri(other).unwrap(),
+                other,
+                &"second tab".into(),
+            )
+            .unwrap();
+        });
+        assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+        doc.update(cx, |d, cx| {
+            d.panel_added(cx);
+            d.panel_removed(cx);
+            d.reopen(false);
+            d.panel_added(cx);
+            d.attach_language(session, cx);
+        });
+        assert_eq!(outbox.take(), Some("textDocument/didClose"));
+        assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+        let provider = editor
+            .read(cx)
+            .lsp()
+            .code_action_providers
+            .iter()
+            .find(|p| p.id().as_ref() == "language-server")
+            .unwrap()
+            .clone();
+        provider
+            .perform_code_action(
+                editor.clone(),
+                serde_json::from_value(action).unwrap(),
+                true,
+                window,
+                cx,
+            )
+            .detach();
+    });
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(editor.read(cx).text().to_string(), source));
 }
 
 #[gpui::test]

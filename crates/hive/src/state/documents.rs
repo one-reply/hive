@@ -69,6 +69,8 @@ pub(crate) enum DocumentEvent {
 pub(crate) struct Documents {
     pub recovered: Vec<Record>,
     pub recovery_errors: Vec<String>,
+    /// One identity per host, worktree and path, even while a closed tab is finishing a save
+    /// or a window still holds its last frame. Use `in_path` for logically open buffers.
     open: Vec<WeakEntity<Document>>,
     pub(crate) mutating_paths: Vec<(Target, PathBuf)>,
     store: Entity<Store>,
@@ -89,6 +91,19 @@ impl EventEmitter<DocumentEvent> for Documents {}
 
 impl Documents {
     pub(crate) fn in_path(
+        &self,
+        target: &Target,
+        path: &std::path::Path,
+        cx: &App,
+    ) -> Vec<Entity<Document>> {
+        let mut documents = self.resident_in_path(target, path, cx);
+        documents.retain(|document| document.read(cx).is_open());
+        documents
+    }
+
+    /// Includes logically closed buffers whose reads, writes or recovery keys must still
+    /// participate in a path mutation.
+    pub(crate) fn resident_in_path(
         &self,
         target: &Target,
         path: &std::path::Path,
@@ -164,6 +179,10 @@ impl Documents {
         }) {
             if let Some(position) = request.position {
                 document.update(cx, |document, cx| document.goto(position, window, cx));
+            }
+            if !document.read(cx).is_open() {
+                document.update(cx, |d, _| d.reopen(request.preview));
+                self.attach_language(&document, cx);
             }
             return document;
         }

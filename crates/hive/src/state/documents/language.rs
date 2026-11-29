@@ -80,6 +80,8 @@ pub(crate) struct LanguageSession {
     diagnostics_limited: bool,
     client: Session,
     generation: u64,
+    // A reopened URI must not accept responses for its previous didOpen on this server.
+    last_version: i32,
     documents: HashMap<Uri, Synced>,
     /// Oldest first; sent before anything newer, so the server sees the editor's order.
     unsent: VecDeque<Unsent>,
@@ -171,6 +173,7 @@ impl LanguageSession {
             diagnostics_limited: false,
             client,
             generation: 0,
+            last_version: 0,
             documents: HashMap::new(),
             unsent: VecDeque::new(),
             _events: None,
@@ -255,8 +258,9 @@ impl LanguageSession {
     }
 
     fn reset_sync_state(&mut self) {
-        // Document versions restart at didOpen, so they alone cannot identify a server snapshot.
+        // A replacement server starts a new sequence of document versions.
         self.generation = self.generation.wrapping_add(1);
+        self.last_version = 0;
         self.documents.clear();
         self.unsent.clear();
         self.diagnostics.clear();
@@ -282,58 +286,51 @@ impl LanguageSession {
         }
         // A document closed and opened again must reach the server in that order.
         self.flush_unsent()?;
-        match self.documents.get(&uri) {
-            Some(previous) if previous.text == *text => {}
-            Some(previous) => {
-                let version =
-                    previous
-                        .version
-                        .checked_add(1)
-                        .ok_or(language_service::Error::Unavailable(
-                            "document version exhausted; retry",
-                        ))?;
-                self.client
-                    .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
-                        text_document: VersionedTextDocumentIdentifier {
-                            uri: uri.clone(),
-                            version,
-                        },
-                        content_changes: vec![TextDocumentContentChangeEvent {
-                            range: None,
-                            range_length: None,
-                            text: text.to_string(),
-                        }],
-                    })?;
-                self.documents.insert(
-                    uri,
-                    Synced {
-                        text: text.clone(),
+        let previous = self.documents.get(&uri);
+        if previous.is_some_and(|previous| previous.text == *text) {
+            return Ok(self.client.clone());
+        }
+        let version =
+            self.last_version
+                .checked_add(1)
+                .ok_or(language_service::Error::Unavailable(
+                    "document version exhausted; retry",
+                ))?;
+        if previous.is_some() {
+            self.client
+                .notify::<DidChangeTextDocument>(DidChangeTextDocumentParams {
+                    text_document: VersionedTextDocumentIdentifier {
+                        uri: uri.clone(),
                         version,
                     },
-                );
-            }
-            None => {
-                self.client
-                    .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
-                        text_document: TextDocumentItem {
-                            uri: uri.clone(),
-                            language_id: Family::language_id(path).into(),
-                            version: 1,
-                            text: text.to_string(),
-                        },
-                    })?;
-                if let Some(publication) = self.diagnostics.get_mut(uri.as_str()) {
-                    publication.opened(text);
-                }
-                self.documents.insert(
-                    uri,
-                    Synced {
-                        text: text.clone(),
-                        version: 1,
+                    content_changes: vec![TextDocumentContentChangeEvent {
+                        range: None,
+                        range_length: None,
+                        text: text.to_string(),
+                    }],
+                })?;
+        } else {
+            self.client
+                .notify::<DidOpenTextDocument>(DidOpenTextDocumentParams {
+                    text_document: TextDocumentItem {
+                        uri: uri.clone(),
+                        language_id: Family::language_id(path).into(),
+                        version,
+                        text: text.to_string(),
                     },
-                );
+                })?;
+            if let Some(publication) = self.diagnostics.get_mut(uri.as_str()) {
+                publication.opened(text);
             }
         }
+        self.documents.insert(
+            uri,
+            Synced {
+                text: text.clone(),
+                version,
+            },
+        );
+        self.last_version = version;
         Ok(self.client.clone())
     }
 
@@ -357,7 +354,8 @@ impl Documents {
     pub(super) fn attach_language(&mut self, document: &Entity<Document>, cx: &mut Context<Self>) {
         let (target, path) = {
             let d = document.read(cx);
-            if !d.pinned || d.language.is_some() || !self.language_tools_enabled(cx) {
+            if !d.is_open() || !d.pinned || d.language.is_some() || !self.language_tools_enabled(cx)
+            {
                 return;
             }
             (d.target.clone(), d.path.clone())
@@ -444,6 +442,7 @@ impl Document {
 
     /// Drops this document's session; the last document to do so stops the server.
     pub(super) fn detach_language(&mut self, cx: &mut Context<Self>) {
+        self.import_menu = None;
         self.close_language(cx);
         self._language_subscription = None;
         self._language_sync = None;

@@ -126,25 +126,28 @@ fn apply_reviewed(
             return Err(STALE.into());
         }
         let open = reg
-            .in_path(target, &change.path, cx)
+            .resident_in_path(target, &change.path, cx)
             .into_iter()
             .find(|d| d.read(cx).path == change.path);
         if let Some(doc) = &open {
             let d = doc.read(cx);
-            if d.path_busy
-                || d.saving
-                || d.save_blocker().is_some()
-                || d.base.as_ref() != Some(&change.disk)
-                || d.text(cx) != change.before
-            {
+            let changed = if d.is_open() {
+                d.base.as_ref() != Some(&change.disk) || d.text(cx) != change.before
+            } else {
+                d.dirty
+            };
+            if d.path_busy || d.saving || d.save_blocker().is_some() || changed {
                 return Err(STALE.into());
             }
-        } else if change.disk.text() != change.before
-            || reg.recovered.iter().any(|r| {
-                r.draft.host == target.host
-                    && r.draft.root == target.path
-                    && r.draft.path == change.path
-            })
+        }
+        let open = open.filter(|doc| doc.read(cx).is_open());
+        if open.is_none()
+            && (change.disk.text() != change.before
+                || reg.recovered.iter().any(|r| {
+                    r.draft.host == target.host
+                        && r.draft.root == target.path
+                        && r.draft.path == change.path
+                }))
         {
             return Err(STALE.into());
         }
