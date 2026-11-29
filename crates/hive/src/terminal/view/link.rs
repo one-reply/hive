@@ -147,8 +147,7 @@ fn link_cell(
     pointer: Option<Point<Pixels>>,
 ) -> Option<GridPoint<usize>> {
     let (grid, pointer) = grid.zip(pointer)?;
-    grid.bounds
-        .contains(&pointer)
+    (grid.bounds.contains(&pointer) && !grid.in_unfilled_columns(pointer))
         .then(|| grid.cell_at(pointer).0)
 }
 

@@ -181,7 +181,8 @@ impl Element for TerminalElement {
         };
         let cols = (inner.size.width / cell_width).floor().max(2.) as u16;
         let rows = (inner.size.height / line_height).floor().max(1.) as u16;
-        self.view.update(cx, |view, cx| {
+        let drawer_moving = crate::ui::workspace::drawers_moving(window, cx);
+        let deferred_resize = self.view.update(cx, |view, cx| {
             view.set_grid(
                 GridGeometry {
                     bounds: inner,
@@ -189,9 +190,14 @@ impl Element for TerminalElement {
                     cols,
                     rows,
                 },
+                drawer_moving,
                 cx,
             )
         });
+        if deferred_resize {
+            // Even if the rounded layout has stopped changing, the settled frame must publish its size.
+            window.request_animation_frame();
+        }
 
         let mut rects = Vec::new();
         let mut cells = Vec::new();

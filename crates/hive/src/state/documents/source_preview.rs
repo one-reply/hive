@@ -24,8 +24,11 @@ impl Documents {
             .filter_map(WeakEntity::upgrade)
             .find_map(|document| {
                 let d = document.read(cx);
-                (d.target.host == *host && d.target.path.join(&d.path) == path && d.base.is_some())
-                    .then(|| d.text(cx))
+                (d.is_open()
+                    && d.target.host == *host
+                    && d.target.path.join(&d.path) == path
+                    && d.base.is_some())
+                .then(|| d.text(cx))
             })
     }
 

@@ -181,6 +181,57 @@ fn opening_a_file_runs_the_worktree_server_only_while_language_tools_are_on(
 }
 
 #[gpui::test]
+fn only_the_last_panel_closes_the_buffer_and_reopening_a_preview_reuses_its_identity(
+    cx: &mut TestAppContext,
+) {
+    let worktree = Worktree::new("panel-lifetime");
+    let (opened, cx) = open(cx, &worktree, "a.ts", false, true);
+    let visible = |cx: &gpui::App| {
+        opened
+            .documents
+            .read(cx)
+            .in_path(&worktree.target(), Path::new("a.ts"), cx)
+    };
+    assert_eq!(cx.read(visible), vec![opened.document.clone()]);
+    opened.document.update(cx, |d, cx| {
+        d.panel_added(cx);
+        d.panel_added(cx);
+        d.panel_removed(cx);
+    });
+    assert!(has_server(&opened, cx));
+    assert_eq!(cx.read(visible), vec![opened.document.clone()]);
+    opened.document.update(cx, |d, cx| {
+        d.request_language(cx);
+        d.panel_removed(cx);
+    });
+    cx.run_until_parked();
+    assert!(!has_server(&opened, cx));
+    assert!(cx.read(visible).is_empty());
+    cx.update(|_, cx| set_language_tools(&opened.store, false, cx));
+    cx.update(|_, cx| set_language_tools(&opened.store, true, cx));
+    cx.run_until_parked();
+    assert!(!has_server(&opened, cx));
+
+    for preview in [true, false] {
+        let doc = cx.update(|window, cx| {
+            let mut request = opened.document.read(cx).at_cursor(cx);
+            request.preview = preview;
+            opened
+                .documents
+                .update(cx, |reg, cx| reg.get(&request, window, cx))
+        });
+        assert_eq!(doc, opened.document);
+        assert_eq!(cx.read(visible), vec![doc.clone()]);
+        assert_eq!(cx.read(|cx| doc.read(cx).pinned), !preview);
+        assert_eq!(has_server(&opened, cx), !preview);
+        doc.update(cx, |d, cx| {
+            d.panel_added(cx);
+            d.panel_removed(cx);
+        });
+    }
+}
+
+#[gpui::test]
 fn a_preview_tab_starts_no_server_until_the_user_keeps_it(cx: &mut TestAppContext) {
     let worktree = Worktree::new("preview");
     let (opened, cx) = open(cx, &worktree, "a.ts", true, true);

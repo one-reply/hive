@@ -41,6 +41,9 @@ impl DocumentError {
 pub(crate) struct Document {
     pub target: Target,
     pub path: PathBuf,
+    /// A requested buffer is open before its first panel is mounted (e.g. a reviewed rename).
+    /// Zero mounted panels after removal means only a frame or a pending operation still owns it.
+    mounted_panels: Option<usize>,
     pub editor: Entity<EditorState>,
     pub(crate) indentation: Indentation,
     needs_indentation_detection: bool,
@@ -228,6 +231,7 @@ impl Document {
             symbols: Arc::default(),
             symbols_text: None,
             language: None,
+            mounted_panels: None,
             diagnostics: Vec::new(),
             import_menu: None,
             _language_subscription: None,
@@ -343,6 +347,34 @@ impl Document {
         self.pinned = true;
         self.request_language(cx);
         cx.notify();
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.mounted_panels != Some(0)
+    }
+
+    pub(super) fn reopen(&mut self, preview: bool) {
+        self.mounted_panels = None;
+        self.pinned = !preview || self.dirty || self.saving;
+    }
+
+    pub(crate) fn panel_added(&mut self, cx: &mut Context<Self>) {
+        let was_closed = !self.is_open();
+        self.mounted_panels = Some(self.mounted_panels.unwrap_or_default() + 1);
+        if was_closed {
+            self.request_language(cx);
+        }
+    }
+
+    pub(crate) fn panel_removed(&mut self, cx: &mut Context<Self>) {
+        let count = self
+            .mounted_panels
+            .as_mut()
+            .expect("a mounted panel has a document");
+        *count -= 1;
+        if *count == 0 && self.language.is_some() {
+            self.detach_language(cx);
+        }
     }
 
     pub fn saves_on_focus_change(&self, cx: &App) -> bool {

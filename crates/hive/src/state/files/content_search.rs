@@ -17,6 +17,18 @@ pub(crate) struct SearchBuffer {
 
 pub(crate) type Buffers = BTreeMap<PathBuf, SearchBuffer>;
 
+/// Only files shown in the results need their searched text for navigation or excerpts.
+pub(in crate::state) fn retain_result_buffers<'a>(
+    buffers: &mut Buffers,
+    paths: impl Iterator<Item = &'a Path>,
+) {
+    if !buffers.is_empty() {
+        *buffers = paths
+            .filter_map(|path| buffers.remove_entry(path))
+            .collect();
+    }
+}
+
 pub(crate) fn buffers(target: &Target, cx: &App) -> Buffers {
     AppState::get(cx)
         .documents
@@ -147,6 +159,10 @@ impl ContentSearch {
                 ContentStatus::Failed(error)
             }
         };
+        retain_result_buffers(
+            &mut self.buffers,
+            self.results.iter().map(|file| file.path.as_path()),
+        );
         self.revision += 1;
         true
     }
@@ -408,3 +424,5 @@ pub(crate) fn snapshot_current(target: &Target, path: &Path, sources: &Buffers, 
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(in crate::state) use tests::{Fixture as WorktreeFixture, sample_buffers};

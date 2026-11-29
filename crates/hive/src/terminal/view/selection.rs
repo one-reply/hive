@@ -47,6 +47,9 @@ impl TerminalView {
     ) {
         self.focus_handle.focus(window, cx);
         let Some(grid) = self.grid else { return };
+        if grid.in_unfilled_columns(event.position) {
+            return;
+        }
         let (point, side) = grid.cell_at(event.position);
         let kind = match event.click_count {
             2 => SelectionType::Semantic,

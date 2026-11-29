@@ -84,7 +84,13 @@ impl Excerpts {
                 }));
             }
         }
-        let mut this = Self {
+        let mut this = Self::empty(query, target, subscriptions);
+        this.refresh(cx);
+        this
+    }
+
+    fn empty(query: Query, target: Target, subscriptions: Vec<Subscription>) -> Self {
+        Self {
             target,
             query,
             buffers: Default::default(),
@@ -100,9 +106,7 @@ impl Excerpts {
             reads: HashMap::new(),
             _query: None,
             _subscriptions: subscriptions,
-        };
-        this.refresh(cx);
-        this
+        }
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -118,6 +122,11 @@ impl Excerpts {
         if matches!(self.query, Query::Content(..)) {
             self.buffers = content_search::buffers(&self.target, cx);
         }
+        self.run_query(cx);
+        cx.notify();
+    }
+
+    fn run_query(&mut self, cx: &mut Context<Self>) {
         let query = self.query.run(&self.target, &self.buffers, cx);
         self._query = Some(cx.spawn(async move |this, cx| {
             let result = query.await;
@@ -135,10 +144,15 @@ impl Excerpts {
                         this.error = Some(error);
                     }
                 }
+                content_search::retain_result_buffers(
+                    &mut this.buffers,
+                    this.files
+                        .iter()
+                        .filter_map(|file| file.path.strip_prefix(&this.target.path).ok()),
+                );
                 cx.notify();
             });
         }));
-        cx.notify();
     }
 
     fn rebuild_rows(&mut self) {
@@ -333,8 +347,55 @@ fn file_rows(source: &File, file: usize, lines: Option<u32>) -> impl Iterator<It
 
 #[cfg(test)]
 mod tests {
-    use super::file_rows;
+    use super::{Excerpts, Query, content_search, file_rows};
+    use gpui::{AppContext as _, TestAppContext};
+    use gpui_kit as gpui;
     use hive_core::files::excerpts::{File, Hit};
+
+    #[gpui::test]
+    fn content_excerpts_read_the_dirty_hit_and_release_unmatched_open_files(
+        cx: &mut TestAppContext,
+    ) {
+        let fixture = content_search::WorktreeFixture::new();
+        let root = &fixture.0.path;
+        std::fs::write(root.join("draft.rs"), "different text on disk").unwrap();
+        std::fs::write(root.join("saved.rs"), "saved.rs").unwrap();
+        for (query, expected) in [("draft", 1), ("absent", 0)] {
+            let tab = cx.new(|cx| {
+                let query = Query::Content(
+                    hive_core::files::content_search::Query {
+                        text: query.into(),
+                        ..Default::default()
+                    },
+                    None,
+                );
+                let mut tab = Excerpts::empty(query, fixture.0.clone(), vec![]);
+                tab.buffers = content_search::sample_buffers();
+                tab.run_query(cx);
+                tab
+            });
+            cx.run_until_parked();
+            tab.update(cx, |tab, cx| {
+                assert!(tab.error.is_none(), "{:?}", tab.error);
+                assert_eq!(tab.files.len(), expected);
+                assert_eq!(tab.buffers.len(), expected);
+                if expected == 1 {
+                    assert_eq!(tab.files[0].path, root.join("draft.rs"));
+                    tab.load_visible(0..tab.rows.len(), cx);
+                }
+            });
+            cx.run_until_parked();
+            if expected == 1 {
+                tab.read_with(cx, |tab, _| {
+                    assert_eq!(
+                        tab.line(tab.rows[1]),
+                        ("draft.rs".into(), String::new(), true)
+                    );
+                });
+            }
+        }
+    }
+
     #[test]
     fn excerpt_rows_clip_to_eof_and_keep_unreadable_file_headers() {
         let source = File {

@@ -162,7 +162,7 @@ impl FilesPanel {
         let documents = AppState::get(cx)
             .documents
             .read(cx)
-            .in_path(&target, &path, cx);
+            .resident_in_path(&target, &path, cx);
         let dirty = documents
             .iter()
             .filter_map(|d| {
