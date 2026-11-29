@@ -15,6 +15,14 @@ pub(super) struct GridGeometry {
 }
 
 impl GridGeometry {
+    /// An expanding viewport can fit whole columns that the PTY has not acquired yet.
+    /// Ordinary sub-cell slack and the padding around a settled pane keep their old hit behavior.
+    pub fn in_unfilled_columns(self, position: Point<Pixels>) -> bool {
+        let columns = f32::from(self.cols);
+        self.bounds.size.width / self.cell.width >= columns + 1.
+            && position.x >= self.bounds.left() + self.cell.width * columns
+    }
+
     pub fn selection_scroll_delta(self, position: Point<Pixels>) -> Option<Pixels> {
         if self.cell.height <= px(0.)
             || (position.y >= self.bounds.top() && position.y <= self.bounds.bottom())

@@ -227,10 +227,26 @@ impl TerminalView {
     }
 
     /// Called by the element once it knows how many cells fit.
-    pub(super) fn set_grid(&mut self, grid: GridGeometry, cx: &mut Context<Self>) {
-        self.grid = Some(grid);
+    pub(super) fn set_grid(
+        &mut self,
+        mut grid: GridGeometry,
+        drawer_moving: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let columns = if drawer_moving {
+            self.session
+                .read(cx)
+                .terminal()
+                .map_or(grid.cols, |terminal| terminal.size().cols)
+        } else {
+            grid.cols
+        };
+        let deferred = columns != grid.cols;
         self.session
-            .update(cx, |session, _| session.resize(grid.cols, grid.rows));
+            .update(cx, |session, _| session.resize(columns, grid.rows));
+        grid.cols = grid.cols.min(columns);
+        self.grid = Some(grid);
+        deferred
     }
 
     fn copy(&self, cx: &mut Context<Self>) {
@@ -285,6 +301,16 @@ impl TerminalView {
 
     fn scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(grid) = self.grid else { return };
+        if grid.in_unfilled_columns(event.position)
+            && !event.modifiers.shift
+            && self.session.read(cx).terminal().is_some_and(|terminal| {
+                terminal
+                    .mode()
+                    .intersects(hive_core::terminal::TermMode::MOUSE_MODE)
+            })
+        {
+            return;
+        }
         let line_height = grid.cell.height;
         let delta = event.delta.pixel_delta(line_height).y / line_height;
         cx.stop_propagation();
