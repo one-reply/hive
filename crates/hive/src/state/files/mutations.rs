@@ -83,13 +83,16 @@ impl Files {
         let registry = AppState::get(cx).documents.clone();
         let documents = operation
             .changed_path()
-            .map(|path| registry.read(cx).in_path(&target, path, cx))
+            .map(|path| registry.read(cx).resident_in_path(&target, path, cx))
             .unwrap_or_default();
         let conflict = documents
             .iter()
             .any(|d| d.read(cx).saving || d.read(cx).path_busy);
         let destination_open = if let FileOperation::Move { to, .. } = &operation {
-            !registry.read(cx).in_path(&target, to, cx).is_empty()
+            !registry
+                .read(cx)
+                .resident_in_path(&target, to, cx)
+                .is_empty()
         } else {
             false
         };

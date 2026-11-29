@@ -12,8 +12,7 @@ pub(super) struct QuickFixes {
 }
 
 struct Offer {
-    snapshot: Snapshot,
-    client: language_service::Session,
+    source: DocumentVersion,
     selection: ByteRange<usize>,
 }
 
@@ -70,7 +69,7 @@ impl CodeActionProvider for QuickFixes {
             return Task::ready(Ok(Vec::new()));
         };
         let d = document.read(cx);
-        snapshot.revision = Some(d.revision);
+        snapshot.source.revision = Some(d.revision);
         let resolve = d.language.as_ref()
             .and_then(|session| session.read(cx).capabilities.as_ref())
             .and_then(|caps| caps.code_action_provider.as_ref())
@@ -123,12 +122,12 @@ impl CodeActionProvider for QuickFixes {
                         Notification::info("No quick fixes for this location."),
                         cx,
                     );
+                } else {
+                    *offered.borrow_mut() = Some(Offer {
+                        source: snapshot.source,
+                        selection,
+                    });
                 }
-                *offered.borrow_mut() = Some(Offer {
-                    snapshot,
-                    client,
-                    selection,
-                });
                 actions
             })
         })
@@ -163,14 +162,30 @@ async fn apply_quick_fix(
     mut action: CodeAction,
     cx: &mut AsyncWindowContext,
 ) -> gpui_kit::Result<()> {
-    let Offer {
-        snapshot,
-        client,
-        selection,
-    } = offer;
-    if !cx.update(|_, cx| snapshot.current(cx) && editor.read(cx).selected_range() == selection)? {
-        return Err(stale_action().into());
-    }
+    let Offer { source, selection } = offer;
+    let (snapshot, client) = cx
+        .update(|_, cx| {
+            let d = source.current(cx)?;
+            let editor = editor.read(cx);
+            if editor.selected_range() != selection {
+                return None;
+            }
+            // The editor can change before its Change event updates the document revision.
+            let text = editor.text();
+            let client = d
+                .language
+                .as_ref()?
+                .read(cx)
+                .synchronized_client(&source.uri, text)?;
+            Some((
+                Snapshot {
+                    source,
+                    text: text.clone(),
+                },
+                client,
+            ))
+        })?
+        .ok_or_else(stale_action)?;
     if action.edit.is_none() {
         action = client
             .request::<request::CodeActionResolveRequest>(action)?
@@ -180,7 +195,7 @@ async fn apply_quick_fix(
     let edits = edits_are_sufficient(&action)
         .then_some(action.edit)
         .flatten()
-        .and_then(|edit| current_file_edits(&snapshot.uri, snapshot.version, edit))
+        .and_then(|edit| current_file_edits(&snapshot.source.uri, snapshot.source.version, edit))
         .ok_or_else(|| {
             std::io::Error::other(
                 "This quick fix requires changes outside the current file or another command.",
@@ -218,7 +233,10 @@ fn eligible_action(
         return None;
     }
     let supported = match &action.edit {
-        Some(edit) => current_file_edits(&snapshot.uri, snapshot.version, edit.clone()).is_some(),
+        Some(edit) => {
+            current_file_edits(&snapshot.source.uri, snapshot.source.version, edit.clone())
+                .is_some()
+        }
         None => resolve && action.data.is_some(),
     };
     supported.then_some(action)
@@ -270,6 +288,7 @@ impl Snapshot {
             return Err(stale_action().into());
         }
         let document = self
+            .source
             .document
             .upgrade()
             .ok_or_else(|| std::io::Error::other("The document was closed."))?;

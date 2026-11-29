@@ -74,6 +74,7 @@ pub struct Workspace {
     focus: FocusHandle,
     sidebar: Entity<Sidebar>,
     sidebar_open: bool,
+    drawers_moving: bool,
     /// Live width while dragging; written to the `Store` once the drag ends.
     sidebar_width: Pixels,
     /// The resize handle is held down; the next mouse-up persists `sidebar_width`.
@@ -316,6 +317,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             sidebar: cx.new(Sidebar::new),
             sidebar_open: true,
+            drawers_moving: false,
             sidebar_width,
             resizing_sidebar: false,
             fullscreen: window.is_fullscreen(),
@@ -648,6 +650,18 @@ impl Workspace {
     }
 }
 
+fn workspace_in(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+    window
+        .root::<gpui_kit::base::Root>()
+        .flatten()
+        .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok())
+}
+
+/// The center still lays out each frame while its PTYs wait for the final column count.
+pub(crate) fn drawers_moving(window: &Window, cx: &App) -> bool {
+    workspace_in(window, cx).is_some_and(|workspace| workspace.read(cx).drawers_moving)
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The welcome screen has no focused input or panel to route workspace actions through.
@@ -690,6 +704,7 @@ impl Render for Workspace {
         let title_bar = self.animate_title_inset(title_bar);
         let left = super::disclosure::openness("workspace-left", open, window, cx);
         let right = super::disclosure::openness("workspace-right", self.git_open, window, cx);
+        self.drawers_moving = (left > 0. && left < 1.) || (right > 0. && right < 1.);
         let width = self.sidebar_width;
         let inset = self.collapsed_title_width() * (1. - left);
         if let Some(center) = self.shown_center() {

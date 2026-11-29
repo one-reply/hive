@@ -86,6 +86,50 @@ fn save(document: &Entity<Document>, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui::test]
+fn a_reopened_tab_shares_its_pending_save_and_discard_with_the_retained_buffer(
+    cx: &mut TestAppContext,
+) {
+    let worktree = Worktree::new();
+    let (doc, cx) = open(cx, &worktree, "a.txt", ["old\n", "old\n", "mine\n"]);
+    let saved = cx.update(|window, cx| {
+        let mut request = doc.read(cx).at_cursor(cx);
+        request.preview = true;
+        let registry = doc.read(cx).registry.upgrade().unwrap();
+        let saved = doc.update(cx, |d, cx| {
+            d.panel_added(cx);
+            let result = d.save(None, window, cx);
+            d.panel_removed(cx);
+            result
+        });
+        let reopened = registry.update(cx, |r, cx| r.get(&request, window, cx));
+        assert_eq!(reopened, doc);
+        assert!(reopened.read(cx).saving && reopened.read(cx).pinned);
+        reopened.update(cx, |d, cx| d.panel_added(cx));
+        saved
+    });
+    cx.run_until_parked();
+    assert_eq!(saved.try_recv(), Ok(true));
+    assert_eq!(
+        fs::read_to_string(worktree.0.join("a.txt")).unwrap(),
+        "mine\n"
+    );
+    cx.update(|window, cx| {
+        let registry = doc.read(cx).registry.upgrade().unwrap();
+        let mut request = doc.read(cx).at_cursor(cx);
+        request.preview = true;
+        doc.update(cx, |d, cx| {
+            d.replace_preserving_view("discard me".into(), window, cx);
+            d.discard(window, cx);
+            d.panel_removed(cx);
+        });
+        let reopened = registry.update(cx, |r, cx| r.get(&request, window, cx));
+        assert_eq!(reopened, doc);
+        assert_eq!(reopened.read(cx).text(cx), "mine\n");
+        assert!(!reopened.read(cx).pinned && !reopened.read(cx).dirty);
+    });
+}
+
+#[gpui::test]
 fn a_save_writes_the_buffer_and_leaves_nothing_in_its_way(cx: &mut TestAppContext) {
     let worktree = Worktree::new();
     let (document, cx) = open(cx, &worktree, "a.txt", ["old\n", "old\n", "mine\n"]);

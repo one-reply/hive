@@ -67,7 +67,7 @@ impl RenamePreview {
         let preview = self.clone();
         let reader = self.clone();
         let work = file_io::run(cx.background_executor().clone(), move |cancel| {
-            verify_disks(&reader.origin.target, &reader.files, cancel)
+            verify_disks(&reader.origin.source.target, &reader.files, cancel)
         });
         window.spawn(cx, async move |cx| {
             work.await?;
@@ -82,8 +82,8 @@ impl RenamePreview {
         }
         let registry = crate::app::AppState::get(cx).documents.clone();
         apply_reviewed(
-            &self.origin.target,
-            &self.origin.path,
+            &self.origin.source.target,
+            &self.origin.source.path,
             &registry,
             &self.files,
             window,
@@ -126,25 +126,28 @@ fn apply_reviewed(
             return Err(STALE.into());
         }
         let open = reg
-            .in_path(target, &change.path, cx)
+            .resident_in_path(target, &change.path, cx)
             .into_iter()
             .find(|d| d.read(cx).path == change.path);
         if let Some(doc) = &open {
             let d = doc.read(cx);
-            if d.path_busy
-                || d.saving
-                || d.save_blocker().is_some()
-                || d.base.as_ref() != Some(&change.disk)
-                || d.text(cx) != change.before
-            {
+            let changed = if d.is_open() {
+                d.base.as_ref() != Some(&change.disk) || d.text(cx) != change.before
+            } else {
+                d.dirty
+            };
+            if d.path_busy || d.saving || d.save_blocker().is_some() || changed {
                 return Err(STALE.into());
             }
-        } else if change.disk.text() != change.before
-            || reg.recovered.iter().any(|r| {
-                r.draft.host == target.host
-                    && r.draft.root == target.path
-                    && r.draft.path == change.path
-            })
+        }
+        let open = open.filter(|doc| doc.read(cx).is_open());
+        if open.is_none()
+            && (change.disk.text() != change.before
+                || reg.recovered.iter().any(|r| {
+                    r.draft.host == target.host
+                        && r.draft.root == target.path
+                        && r.draft.path == change.path
+                }))
         {
             return Err(STALE.into());
         }
@@ -241,7 +244,7 @@ impl Document {
                 "Rename is unavailable for this document. Check the language tools.".into(),
             ));
         };
-        let target = origin.target.clone();
+        let target = origin.source.target.clone();
         let mut open = BTreeMap::new();
         let registry = crate::app::AppState::get(cx).documents.clone();
         for doc in registry.read(cx).in_path(&target, Path::new(""), cx) {
@@ -251,7 +254,7 @@ impl Document {
                 let session = d
                     .language
                     .clone()
-                    .filter(|s| s.entity_id() == origin.session);
+                    .filter(|s| s.entity_id() == origin.source.session);
                 let path = d.path.clone();
                 if session.is_some()
                     && doc

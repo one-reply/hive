@@ -70,10 +70,18 @@ pub struct Session(Arc<Client>);
 
 /// What the server of a [`Session::detached`] session would have received, oldest first.
 #[cfg(any(test, feature = "test-support"))]
-pub struct Outbox(mpsc::Receiver<Message>);
+pub struct Outbox {
+    receiver: mpsc::Receiver<Message>,
+    stopped: Arc<AtomicBool>,
+}
 
 #[cfg(any(test, feature = "test-support"))]
 impl Outbox {
+    /// Whether the last client of this test server has been dropped.
+    pub fn is_closed(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
     /// Receives the next request and sends a fixture as the server response.
     /// Returns its method and wire parameters so a test can verify the client contract.
     pub fn respond(&self, result: Value) -> Option<(&'static str, Value)> {
@@ -82,7 +90,7 @@ impl Outbox {
             params,
             reply,
             ..
-        } = self.0.try_recv().ok()?
+        } = self.receiver.try_recv().ok()?
         else {
             return None;
         };
@@ -92,7 +100,7 @@ impl Outbox {
 
     /// The LSP method of the oldest message nobody took yet.
     pub fn take(&self) -> Option<&'static str> {
-        match self.0.try_recv().ok()? {
+        match self.receiver.try_recv().ok()? {
             Message::Request { method, .. } | Message::Notify { method, .. } => Some(method),
             Message::Cancel(_) => Some("$/cancelRequest"),
             Message::Incoming(..) => None,
@@ -111,7 +119,11 @@ impl Session {
             next_id: AtomicI64::new(1),
             stopped: Arc::new(AtomicBool::new(false)),
         };
-        (Self(Arc::new(client)), Outbox(receiver))
+        let outbox = Outbox {
+            receiver,
+            stopped: client.stopped.clone(),
+        };
+        (Self(Arc::new(client)), outbox)
     }
 
     /// Starts an installed server off-thread; no process work happens on the caller thread.

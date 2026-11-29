@@ -121,6 +121,12 @@ pub(crate) struct EditorPanel {
 }
 
 impl EditorPanel {
+    fn release_document_panel(&mut self, cx: &mut App) {
+        if self.group.take().is_some() {
+            self.document.update(cx, |d, cx| d.panel_removed(cx));
+        }
+    }
+
     pub fn new(
         request: OpenFile,
         area: WeakEntity<DockArea>,
@@ -139,7 +145,10 @@ impl EditorPanel {
         });
         let image_focus = cx.focus_handle();
         let mut subscriptions = vec![
-            cx.on_release(|this: &mut Self, cx| this.gutter_marks.dispose(cx)),
+            cx.on_release(|this: &mut Self, cx| {
+                this.gutter_marks.dispose(cx);
+                this.release_document_panel(cx);
+            }),
             cx.observe(&gutter, |this, gutter, cx| {
                 use gpui_kit::component::input::GutterDecoration;
                 use hive_core::git::gutter::Kind;
@@ -370,12 +379,15 @@ impl BasePanel for EditorPanel {
             cx.defer(move |cx| git.update(cx, |git, cx| git.activate(target, cx)));
         }
     }
-    fn on_added_to(&mut self, group: WeakEntity<TabGroup>, _: &mut Window, _: &mut Context<Self>) {
-        self.group = Some(group);
+    fn on_added_to(&mut self, group: WeakEntity<TabGroup>, _: &mut Window, cx: &mut Context<Self>) {
+        if self.group.replace(group).is_none() {
+            self.document.update(cx, |d, cx| d.panel_added(cx));
+        }
     }
     fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.document
             .update(cx, |d, cx| d.activate(false, window, cx));
+        self.release_document_panel(cx);
     }
 }
 impl Panel for EditorPanel {

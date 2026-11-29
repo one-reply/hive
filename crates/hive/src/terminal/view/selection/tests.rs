@@ -225,3 +225,94 @@ fn a_click_on_a_codex_document_label_reaches_the_application(cx: &mut TestAppCon
     );
     assert_eq!(cx.opened_url(), None);
 }
+
+#[gpui::test]
+fn moving_drawer_changes_the_hit_area_but_only_settled_columns_reflow_the_pty(
+    cx: &mut TestAppContext,
+) {
+    let (view, cx) = setup(cx);
+    view.update(cx, |view, cx| {
+        let initial = view.grid.unwrap();
+        let terminal = view.session.clone();
+        let columns = initial.cols;
+        assert!(columns > 4);
+        let current_size = |cx: &gpui_kit::App| terminal.read(cx).terminal().unwrap().size();
+        let rightmost = |grid: crate::terminal::mouse::GridGeometry| {
+            grid.cell_at(grid.bounds.bottom_right()).0.column.0
+        };
+
+        let mut width = initial;
+        width.cols = 2;
+        width.bounds.size.width = width.cell.width * 2.;
+        width.rows -= 1;
+        assert!(view.set_grid(width, true, cx));
+        assert_eq!(current_size(cx).cols, columns);
+        assert_eq!(current_size(cx).rows, width.rows);
+        assert_eq!(rightmost(view.grid.unwrap()), 1);
+
+        width.cols = columns + 12;
+        width.bounds.size.width = width.cell.width * f32::from(width.cols);
+        assert!(view.set_grid(width, true, cx));
+        let visible = view.grid.unwrap();
+        assert_eq!(visible.cols, columns);
+        assert_eq!(visible.bounds, width.bounds);
+        assert!(visible.in_unfilled_columns(width.bounds.bottom_right()));
+        assert_eq!(rightmost(visible), usize::from(columns) - 1);
+
+        assert!(!view.set_grid(width, false, cx));
+        assert_eq!(current_size(cx).cols, width.cols);
+        assert_eq!(rightmost(view.grid.unwrap()), usize::from(width.cols) - 1);
+    });
+}
+
+#[gpui::test]
+fn unfilled_columns_ignore_new_selection_and_application_wheel_but_allow_history_scroll(
+    cx: &mut TestAppContext,
+) {
+    use alacritty_terminal::vte::ansi::Processor;
+    use gpui_kit::{MouseDownEvent, ScrollDelta, ScrollEvent};
+
+    let (view, cx) = setup(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            let mut viewport = view.grid.unwrap();
+            let old_right = viewport.bounds.left() + viewport.cell.width * f32::from(viewport.cols);
+            let position = point(
+                old_right + viewport.cell.width * 2.,
+                viewport.bounds.center().y,
+            );
+            viewport.cols += 8;
+            viewport.bounds.size.width = viewport.cell.width * f32::from(viewport.cols);
+            assert!(view.set_grid(viewport, true, cx));
+            let session = view.session.clone();
+            let terminal = session.read(cx).terminal().unwrap();
+            let mut parser: Processor = Processor::new();
+            parser.advance(&mut *terminal.term().lock(), b"\x1b[?1000h\x1b[?1006h");
+            let click = MouseDownEvent {
+                position,
+                click_count: 2,
+                ..Default::default()
+            };
+            let mut wheel = ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., 1.)),
+                ..Default::default()
+            };
+            view.mouse_down(&click, window, cx);
+            view.scroll_wheel(&wheel, window, cx);
+            assert!(!view.selecting);
+            assert!(session.read(cx).written.is_empty());
+            wheel.modifiers.shift = true;
+            view.scroll_wheel(&wheel, window, cx);
+            let terminal = session.read(cx).terminal().unwrap();
+            assert_eq!(terminal.term().lock().grid().display_offset(), 1);
+
+            assert!(!view.set_grid(viewport, false, cx));
+            view.mouse_down(&click, window, cx);
+            assert!(view.selecting);
+            wheel.modifiers.shift = false;
+            view.scroll_wheel(&wheel, window, cx);
+            assert!(!session.read(cx).written.is_empty());
+        });
+    });
+}

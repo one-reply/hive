@@ -81,13 +81,18 @@ impl Document {
 
 #[derive(Clone)]
 struct Snapshot {
+    source: DocumentVersion,
+    text: Rope,
+}
+
+#[derive(Clone)]
+struct DocumentVersion {
     uri: Uri,
     version: i32,
     generation: u64,
     revision: Option<u64>,
     session: EntityId,
     document: WeakEntity<Document>,
-    text: Rope,
     target: Target,
     path: PathBuf,
 }
@@ -121,15 +126,17 @@ impl Snapshot {
         let position = position::at(&text.to_string(), offset)?;
         Some((
             Self {
-                uri: uri.clone(),
-                version,
-                generation,
-                revision: None,
-                session: session.entity_id(),
-                document: document.clone(),
+                source: DocumentVersion {
+                    uri: uri.clone(),
+                    version,
+                    generation,
+                    revision: None,
+                    session: session.entity_id(),
+                    document: document.clone(),
+                    target,
+                    path,
+                },
                 text: text.clone(),
-                target,
-                path,
             },
             client,
             TextDocumentPositionParams {
@@ -139,19 +146,25 @@ impl Snapshot {
         ))
     }
     fn current(&self, cx: &App) -> bool {
-        self.document.upgrade().is_some_and(|d| {
-            let d = d.read(cx);
-            d.target == self.target
-                && d.path == self.path
-                && !d.path_busy
-                && self.revision.is_none_or(|v| d.revision == v)
-                && d.language.as_ref().is_some_and(|s| {
-                    s.entity_id() == self.session
-                        && s.read(cx).synchronized_revision(&self.uri)
-                            == Some((self.generation, self.version))
-                })
-                && d.editor.read(cx).text() == &self.text
-        })
+        self.source
+            .current(cx)
+            .is_some_and(|d| d.editor.read(cx).text() == &self.text)
+    }
+}
+
+impl DocumentVersion {
+    fn current<'a>(&self, cx: &'a App) -> Option<&'a Document> {
+        let d = self.document.upgrade()?.read(cx);
+        (d.target == self.target
+            && d.path == self.path
+            && !d.path_busy
+            && self.revision.is_none_or(|v| d.revision == v)
+            && d.language.as_ref().is_some_and(|s| {
+                s.entity_id() == self.session
+                    && s.read(cx).synchronized_revision(&self.uri)
+                        == Some((self.generation, self.version))
+            }))
+        .then_some(d)
     }
 }
 
@@ -170,7 +183,7 @@ pub(super) fn completion(
         |caps| caps.completion_provider.is_some(),
         cx,
     )?;
-    let entity = snapshot.document.upgrade()?;
+    let entity = snapshot.source.document.upgrade()?;
     let options = entity
         .read(cx)
         .language
@@ -208,7 +221,7 @@ pub(super) fn completion(
             None => return Ok(None),
         };
         let source = snapshot.text.to_string();
-        let family = hive_core::completion::Family::for_path(&snapshot.path);
+        let family = hive_core::completion::Family::for_path(&snapshot.source.path);
         let items = cx
             .background_executor()
             .spawn(async move { completion_items::candidates(items, &source, offset, family) })
@@ -231,13 +244,13 @@ pub(super) fn completion(
             )));
         }
         cx.update(|window, cx| {
-            if let Some(document) = snapshot.document.upgrade() {
+            if let Some(document) = snapshot.source.document.upgrade() {
                 let editor = document.read(cx).editor.read(cx);
                 if editor.focus_handle(cx).is_focused(window) && editor.cursor() == offset {
                     document.update(cx, |doc, cx| {
                         // GPUI invokes the provider while its Change event is still queued.
                         // At menu publication the editor and document revisions agree.
-                        snapshot.revision = Some(doc.revision);
+                        snapshot.source.revision = Some(doc.revision);
                         doc.import_menu =
                             Some(ImportMenu::new(snapshot, client, items, offset, resolve));
                         cx.notify();
@@ -403,9 +416,9 @@ impl DefinitionProvider for Features {
                 }
             };
             let (host, root, source_path, source) = (
-                snapshot.target.host.clone(),
-                snapshot.target.path.clone(),
-                snapshot.path.clone(),
+                snapshot.source.target.host.clone(),
+                snapshot.source.target.path.clone(),
+                snapshot.source.path.clone(),
                 snapshot.text.to_string(),
             );
             let buffers: std::collections::HashMap<_, _> = cx.update(|cx| {

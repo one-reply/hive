@@ -35,6 +35,7 @@ fn busy_session(cx: &mut TestAppContext) -> (Entity<LanguageSession>, Outbox) {
         diagnostics_limited: false,
         client,
         generation: 0,
+        last_version: 0,
         documents: Default::default(),
         unsent: Default::default(),
         _events: None,
@@ -46,6 +47,32 @@ fn busy_session(cx: &mut TestAppContext) -> (Entity<LanguageSession>, Outbox) {
 fn wait_out_the_resync(cx: &mut TestAppContext) {
     cx.executor().advance_clock(RESYNC_DELAY);
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn reopening_an_unchanged_uri_on_the_same_server_invalidates_its_previous_version(
+    cx: &mut TestAppContext,
+) {
+    let (session, outbox) = busy_session(cx);
+    let path = Path::new("/repo/a.ts");
+    let uri = position::uri(path).unwrap();
+    let other = Path::new("/repo/b.ts");
+    let text = Rope::from("unchanged");
+    session.update(cx, |session, cx| {
+        session.sync(uri.clone(), path, &text).unwrap();
+        let first = session.synchronized_revision(&uri).unwrap();
+        assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+        session
+            .sync(position::uri(other).unwrap(), other, &text)
+            .unwrap();
+        assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+        session.close(&uri, cx);
+        assert_eq!(outbox.take(), Some("textDocument/didClose"));
+        session.sync(uri.clone(), path, &text).unwrap();
+        let reopened = session.synchronized_revision(&uri).unwrap();
+        assert_eq!(first.0, reopened.0);
+        assert!(reopened.1 > first.1);
+    });
 }
 
 #[gpui::test]

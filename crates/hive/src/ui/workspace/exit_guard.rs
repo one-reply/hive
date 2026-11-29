@@ -7,7 +7,6 @@
 use super::*;
 use crate::terminal::panel::{Ending, all_running_agents, asks_before_stopping, confirm_stopping};
 use crate::ui::editor_panel::close;
-use gpui_kit::base::Root;
 
 impl Workspace {
     /// The agents running in this window's terminals, one line each.
@@ -22,10 +21,7 @@ impl Workspace {
 /// The agents running in the terminals `window` holds: none for a window other than the main
 /// one, such as Settings, whose closing ends no terminal.
 fn agents_in(window: &Window, cx: &App) -> Vec<SharedString> {
-    window
-        .root::<Root>()
-        .flatten()
-        .and_then(|root| root.read(cx).view().clone().downcast::<Workspace>().ok())
+    workspace_in(window, cx)
         .map(|workspace| workspace.read(cx).running_agents(cx))
         .unwrap_or_default()
 }
