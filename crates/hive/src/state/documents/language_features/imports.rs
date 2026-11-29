@@ -68,7 +68,8 @@ impl ImportMenu {
                             .await?;
                     }
                     let source = self.snapshot.text.to_string();
-                    let family = hive_core::completion::Family::for_path(&self.snapshot.path);
+                    let family =
+                        hive_core::completion::Family::for_path(&self.snapshot.source.path);
                     let changed = cx
                         .background_executor()
                         .spawn(async move { accepted(item, &source, origin, family) })
@@ -79,7 +80,7 @@ impl ImportMenu {
                             )
                         })?;
                     cx.update(|window, cx| {
-                        let Some(doc) = self.snapshot.document.upgrade() else {
+                        let Some(doc) = self.snapshot.source.document.upgrade() else {
                             return Ok(());
                         };
                         let editor = doc.read(cx).editor.read(cx);

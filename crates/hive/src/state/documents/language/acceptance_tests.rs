@@ -217,6 +217,44 @@ fn a_resolved_typescript_quick_fix_through_the_editor_requires_one_undo(cx: &mut
 }
 
 #[gpui::test]
+fn a_dismissed_or_empty_quick_fix_does_not_hold_the_old_server(test: &mut TestAppContext) {
+    for response in [
+        json!([]),
+        json!([{"title":"Rename constant", "kind":"quickfix", "data":{"fix":42}}]),
+    ] {
+        let has_actions = !response.as_array().unwrap().is_empty();
+        let (doc, outbox, cx) = mount("const name = 1;", test);
+        let editor = cx.read(|cx| doc.read(cx).editor.clone());
+        cx.update(|window, cx| editor.update(cx, |editor, cx| editor.focus(window, cx)));
+        cx.dispatch_action(gpui::base::input::ToggleCodeActions);
+        cx.run_until_parked();
+        assert_eq!(
+            outbox.respond(response).unwrap().0,
+            "textDocument/codeAction"
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(editor.read(cx).code_action_menu_state().open, has_actions);
+            editor.update(cx, |editor, cx| editor.dismiss_code_action_overlay(cx));
+            if has_actions {
+                let session = doc.read(cx).language.clone().unwrap();
+                session.update(cx, |s, _| {
+                    s.client = Session::detached(32).0;
+                    s.reset_sync_state();
+                });
+            } else {
+                doc.update(cx, |doc, cx| doc.detach_language(cx));
+            }
+        });
+        cx.run_until_parked();
+        assert!(
+            outbox.is_closed(),
+            "a quick-fix offer kept the detached server alive"
+        );
+    }
+}
+
+#[gpui::test]
 fn quick_fixes_cannot_cross_a_language_server_restart(cx: &mut TestAppContext) {
     let source = "const name = 1;";
     let (doc, outbox, cx) = mount(source, cx);

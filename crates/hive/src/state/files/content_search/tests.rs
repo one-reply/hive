@@ -15,9 +15,9 @@ use std::{
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-struct Fixture(Target);
+pub(in crate::state) struct Fixture(pub(in crate::state) Target);
 impl Fixture {
-    fn new() -> Self {
+    pub(in crate::state) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "hive-content-state-{}-{}",
             std::process::id(),
@@ -66,6 +66,37 @@ fn paths(search: &ContentSearch) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(in crate::state) fn sample_buffers() -> Buffers {
+    [("draft.rs", true), ("saved.rs", false), ("miss.rs", true)]
+        .into_iter()
+        .map(|(path, dirty)| {
+            (
+                PathBuf::from(path),
+                SearchBuffer {
+                    text: Rope::from(path),
+                    dirty,
+                },
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn completed_search_keeps_only_open_buffers_needed_to_navigate_matches() {
+    let mut search = ContentSearch::default();
+    let generation = search.begin();
+    search.buffers = sample_buffers();
+    search.receive(
+        generation,
+        vec![file("disk.rs", 1), file("draft.rs", 1), file("saved.rs", 1)],
+    );
+    assert!(search.finish(generation, done()));
+    assert_eq!(search.buffers.len(), 2);
+    for name in ["draft.rs", "saved.rs"] {
+        assert_eq!(search.buffers[Path::new(name)].text.to_string(), name);
+    }
+}
+
 #[test]
 fn previous_results_stay_until_the_next_run_delivers() {
     let mut search = ContentSearch::default();
@@ -93,7 +124,9 @@ fn a_run_without_matches_clears_stale_results() {
     let first = search.begin();
     search.receive(first, vec![file("old", 1)]);
     let second = search.begin();
+    search.buffers = sample_buffers();
     assert!(search.finish(second, done()));
+    assert!(search.buffers.is_empty());
     assert!(search.results.is_empty());
     assert_eq!(search.matched_lines, 0);
     assert_eq!(
@@ -110,8 +143,11 @@ fn superseded_runs_are_ignored() {
     let mut search = ContentSearch::default();
     let old = search.begin();
     let current = search.begin();
+    search.buffers = sample_buffers();
     assert!(!search.receive(old, vec![file("late", 1)]));
     assert!(!search.finish(old, Err("late failure".into())));
+    assert!(!search.finish(old, done()));
+    assert_eq!(search.buffers.len(), 3);
     assert_eq!(search.status, ContentStatus::Searching);
     assert!(search.results.is_empty());
     assert!(search.receive(current, vec![file("now", 1)]));
@@ -121,8 +157,10 @@ fn superseded_runs_are_ignored() {
 fn a_failed_run_drops_results_and_reports_the_error() {
     let mut search = ContentSearch::default();
     let first = search.begin();
+    search.buffers = sample_buffers();
     search.receive(first, vec![file("partial", 1)]);
     assert!(search.finish(first, Err("Invalid regular expression: x".into())));
+    assert!(search.buffers.is_empty());
     assert!(search.results.is_empty());
     assert_eq!(
         search.status,

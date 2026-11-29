@@ -67,7 +67,7 @@ impl RenamePreview {
         let preview = self.clone();
         let reader = self.clone();
         let work = file_io::run(cx.background_executor().clone(), move |cancel| {
-            verify_disks(&reader.origin.target, &reader.files, cancel)
+            verify_disks(&reader.origin.source.target, &reader.files, cancel)
         });
         window.spawn(cx, async move |cx| {
             work.await?;
@@ -82,8 +82,8 @@ impl RenamePreview {
         }
         let registry = crate::app::AppState::get(cx).documents.clone();
         apply_reviewed(
-            &self.origin.target,
-            &self.origin.path,
+            &self.origin.source.target,
+            &self.origin.source.path,
             &registry,
             &self.files,
             window,
@@ -241,7 +241,7 @@ impl Document {
                 "Rename is unavailable for this document. Check the language tools.".into(),
             ));
         };
-        let target = origin.target.clone();
+        let target = origin.source.target.clone();
         let mut open = BTreeMap::new();
         let registry = crate::app::AppState::get(cx).documents.clone();
         for doc in registry.read(cx).in_path(&target, Path::new(""), cx) {
@@ -251,7 +251,7 @@ impl Document {
                 let session = d
                     .language
                     .clone()
-                    .filter(|s| s.entity_id() == origin.session);
+                    .filter(|s| s.entity_id() == origin.source.session);
                 let path = d.path.clone();
                 if session.is_some()
                     && doc

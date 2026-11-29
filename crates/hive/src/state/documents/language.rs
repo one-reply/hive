@@ -250,6 +250,10 @@ impl LanguageSession {
         Some((self.generation, self.document_version(uri)?))
     }
 
+    pub(super) fn synchronized_client(&self, uri: &Uri, text: &Rope) -> Option<Session> {
+        (self.documents.get(uri)?.text == *text).then(|| self.client.clone())
+    }
+
     fn reset_sync_state(&mut self) {
         // Document versions restart at didOpen, so they alone cannot identify a server snapshot.
         self.generation = self.generation.wrapping_add(1);
