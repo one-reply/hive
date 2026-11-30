@@ -29,6 +29,7 @@ const LABEL_TINT: f32 = 0.35;
 /// gpui-component's scrollbar track width (private there): the label stays out of the track so a
 /// long caret line does not take the scrollbar's clicks.
 const SCROLLBAR_WIDTH: Pixels = px(16.);
+const SHOW_DELAY: Duration = Duration::from_secs(2);
 /// Pointer travel time from the label into the card before the card closes.
 const HIDE_DELAY: Duration = Duration::from_millis(250);
 const CARD_WIDTH: Pixels = px(420.);
@@ -42,6 +43,7 @@ const CARD_RISE: Pixels = px(4.);
 /// The hover card for the label under the pointer.
 #[derive(Default)]
 pub(super) struct BlameCard {
+    pending: Option<PendingHover>,
     shown: Option<Shown>,
     card_hovered: bool,
     /// Fading out; `shown` is dropped when the fade ends.
@@ -55,8 +57,19 @@ pub(super) struct BlameCard {
 #[derive(Clone, PartialEq)]
 struct Shown {
     commit: Commit,
-    /// Window position of the label's bottom-left corner.
-    anchor: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+}
+
+struct PendingHover {
+    label: Shown,
+    hitbox: HitboxId,
+    _timer: Task<()>,
+}
+
+impl Shown {
+    fn hovered_at(&self, position: Point<Pixels>, hitbox: HitboxId, window: &Window) -> bool {
+        self.bounds.contains(&position) && hitbox.is_hovered(window)
+    }
 }
 
 /// The label for one line's origin: who and when; the subject waits for the hover card.
@@ -147,43 +160,66 @@ impl Overlay {
         {
             paint_label(&place, opacity, area, window, cx);
         }
-        let Some((_, place, opacity)) = frame.current else {
+        let target = frame.current.and_then(|(_, place, opacity)| {
+            let bounds = paint_label(&place, opacity, area, window, cx)?;
+            let Origin::Commit(commit) = place.origin else {
+                return None;
+            };
+            Some(Shown { commit, bounds })
+        });
+        let hitbox = hitbox.id;
+        // A fresh paint replaces the hitbox, even when the pointer stays on the same label.
+        if let Some(panel) = self.panel.upgrade()
+            && panel.read(cx).blame_card.pending.is_some()
+        {
+            panel.update(cx, |panel, _| {
+                if let Some(pending) = &mut panel.blame_card.pending {
+                    if target.as_ref() == Some(&pending.label)
+                        && pending
+                            .label
+                            .hovered_at(window.mouse_position(), hitbox, window)
+                    {
+                        pending.hitbox = hitbox;
+                    } else {
+                        panel.blame_card.pending = None;
+                    }
+                }
+            });
+        }
+        let Some(shown) = target else {
             return;
         };
-        let Some(label_bounds) = paint_label(&place, opacity, area, window, cx) else {
-            return;
-        };
-        let Origin::Commit(commit) = place.origin else {
-            return;
-        };
-        let over_label = move |position: &Point<Pixels>, window: &Window| {
-            area.contains(position) && label_bounds.contains(position) && hitbox.is_hovered(window)
-        };
-        let over_label_on_move = over_label.clone();
         // Capture runs before the editor's own handler, so the click opens the commit instead of
         // moving the caret to the end of the line.
-        let (click_panel, click_commit) = (self.panel.clone(), commit.clone());
+        let (click_panel, click_label) = (self.panel.clone(), shown.clone());
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Capture
                 || event.button != MouseButton::Left
-                || !over_label(&event.position, window)
+                || !click_label.hovered_at(event.position, hitbox, window)
             {
                 return;
             }
             cx.stop_propagation();
-            let commit = click_commit.clone();
+            let commit = click_label.commit.clone();
             let _ = click_panel.update(cx, |panel, cx| panel.open_blame_commit(commit, window, cx));
+        });
+        let exit_panel = self.panel.clone();
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                let _ = exit_panel.update(cx, |panel, cx| panel.leave_blame(cx));
+            }
         });
         let panel = self.panel;
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let shown = over_label_on_move(&event.position, window).then(|| Shown {
-                commit: commit.clone(),
-                anchor: label_bounds.bottom_left(),
+            let shown = shown
+                .hovered_at(event.position, hitbox, window)
+                .then(|| shown.clone());
+            let _ = panel.update(cx, |panel, cx| {
+                panel.point_at_blame(shown, hitbox, window, cx)
             });
-            let _ = panel.update(cx, |panel, cx| panel.point_at_blame(shown, cx));
         });
     }
 }
@@ -318,30 +354,67 @@ fn caret_line(
 
 impl EditorPanel {
     /// The pointer is on a label (`Some`) or elsewhere; leaving lets it reach the card first.
-    fn point_at_blame(&mut self, shown: Option<Shown>, cx: &mut Context<Self>) {
+    fn point_at_blame(
+        &mut self,
+        shown: Option<Shown>,
+        hitbox: HitboxId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(shown) = shown else {
             self.leave_blame(cx);
             return;
         };
         let card = &mut self.blame_card;
-        card._hide = None;
-        let same = card.shown.as_ref() == Some(&shown);
-        if same && !card.closing {
+        if card.shown.as_ref() == Some(&shown) {
+            card.pending = None;
+            card._hide = None;
+            if std::mem::take(&mut card.closing) {
+                card.generation += 1;
+                cx.notify();
+            }
             return;
         }
-        card.closing = false;
-        card.generation += 1;
-        if !same {
-            let oid = shown.commit.oid.clone();
-            card.shown = Some(shown);
-            self.document
-                .update(cx, |document, cx| document.load_commit_message(&oid, cx));
+        if card
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.label == shown)
+        {
+            return;
         }
-        cx.notify();
+        self.close_blame_card(cx);
+        let task = cx.spawn_in(window, async |this, cx| {
+            cx.background_executor().timer(SHOW_DELAY).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let card = &mut this.blame_card;
+                let Some(pending) = card.pending.take() else {
+                    return;
+                };
+                let shown = pending.label;
+                // Another view can cover the cached editor without repainting its canvas.
+                if !shown.hovered_at(window.mouse_position(), pending.hitbox, window) {
+                    return;
+                }
+                let oid = shown.commit.oid.clone();
+                card._hide = None;
+                card.closing = false;
+                card.generation += 1;
+                card.shown = Some(shown);
+                this.document
+                    .update(cx, |document, cx| document.load_commit_message(&oid, cx));
+                cx.notify();
+            });
+        });
+        self.blame_card.pending = Some(PendingHover {
+            label: shown,
+            hitbox,
+            _timer: task,
+        });
     }
 
     fn leave_blame(&mut self, cx: &mut Context<Self>) {
         let card = &mut self.blame_card;
+        card.pending = None;
         if card.shown.is_none() || card.closing || card.card_hovered || card._hide.is_some() {
             return;
         }
@@ -377,6 +450,7 @@ impl EditorPanel {
     /// no longer shows.
     pub(super) fn close_blame_card(&mut self, cx: &mut Context<Self>) {
         let card = &mut self.blame_card;
+        card.pending = None;
         card.card_hovered = false;
         if card.shown.is_none() || card.closing {
             return;
@@ -401,7 +475,7 @@ impl EditorPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let Shown { commit, anchor } = self.blame_card.shown.clone()?;
+        let Shown { commit, bounds } = self.blame_card.shown.clone()?;
         let closing = self.blame_card.closing;
         let fade = if closing { CARD_FADE_OUT } else { CARD_FADE_IN };
         let message = self
@@ -434,6 +508,7 @@ impl EditorPanel {
                 let card = &mut this.blame_card;
                 card.card_hovered = *hovered;
                 if *hovered {
+                    card.pending = None;
                     card._hide = None;
                     // Caught while fading out: bring it back.
                     if std::mem::take(&mut card.closing) {
@@ -508,7 +583,7 @@ impl EditorPanel {
         Some(
             deferred(
                 anchored()
-                    .position(anchor)
+                    .position(bounds.bottom_left())
                     .snap_to_window_with_margin(px(8.))
                     .child(card.with_animation(
                         ("blame-card", self.blame_card.generation),
@@ -523,6 +598,9 @@ impl EditorPanel {
         )
     }
 }
+
+#[cfg(test)]
+mod hover_tests;
 
 #[cfg(test)]
 mod tests {
