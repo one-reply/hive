@@ -13,6 +13,8 @@ use gpui_kit::*;
 use hive_core::agent::launch::AGENTS;
 use hive_core::settings::Settings;
 
+use super::page::Page;
+use super::search::Findable;
 use super::section::{Item, Section, label, row, switch};
 use crate::app::AppState;
 use crate::state::notifications::Notifications;
@@ -23,7 +25,8 @@ use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 const DEFAULT_AGENT: Item = Item::new(
     "Default CLI agent",
     "Receives Git error drafts in this worktree. Messages are never submitted automatically.",
-);
+)
+.keywords(&["codex", "claude", "opencode"]);
 
 /// An on/off agent preference: its row, and how to read and store it.
 struct Toggle {
@@ -49,7 +52,8 @@ const WHILE_WORKING: [Toggle; 2] = [
             "Keep Mac awake while agents work",
             "Prevents idle sleep while an agent is working. The display can still sleep, and \
              closing the lid still sleeps the Mac.",
-        ),
+        )
+        .keywords(&["caffeinate"]),
         get: |settings| settings.keep_awake_while_agents_work,
         set: Store::set_keep_awake_while_agents_work,
     },
@@ -63,6 +67,16 @@ const WHILE_WORKING: [Toggle; 2] = [
         set: Store::set_confirm_close_running_agent,
     },
 ];
+
+/// The Agents settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    let page = Page::Agents;
+    [&DEFAULT_AGENT, &NOTIFICATIONS.item]
+        .into_iter()
+        .chain(WHILE_WORKING.iter().map(|toggle| &toggle.item))
+        .map(|item| Findable::setting(page, item))
+        .collect()
+}
 
 pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let store = AppState::get(cx).store.clone();

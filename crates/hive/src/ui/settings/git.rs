@@ -25,12 +25,46 @@ use gpui_kit::{
 use hive_core::agent::AgentKind;
 use hive_core::commit_message::{DEFAULT_PROMPT, Generator, VARIABLES};
 
+use super::page::Page;
+use super::search::{Destination, Findable};
+use super::section::Item;
+
 mod choices;
 mod connections;
 mod view;
 use choices::{SourceItem, sources};
 
 const PROMPT_ROWS: usize = 9;
+
+const HOSTING: Item = Item::new(
+    "Hosting accounts",
+    "Connect your accounts to see pull requests, merge requests and CI status.",
+);
+const COMMIT_MESSAGE: Item = Item::new(
+    "Commit message",
+    "Generate a commit message from staged changes.",
+)
+.keywords(&["generator", "prompt"]);
+
+/// The Git settings for the settings search: the sections, and each hosting account.
+pub(super) fn findables() -> Vec<Findable> {
+    let page = Page::Git;
+    let accounts = hive_core::git::hosting::Provider::ALL.map(|provider| {
+        Findable::new(
+            provider.name(),
+            "Hosting account",
+            &["pull requests", "merge requests", "sign in"],
+            Destination::Page(page),
+        )
+    });
+    [
+        Findable::setting(page, &HOSTING),
+        Findable::setting(page, &COMMIT_MESSAGE),
+    ]
+    .into_iter()
+    .chain(accounts)
+    .collect()
+}
 
 /// Example arguments (the input placeholder) and the help line for a commit CLI.
 /// The example uses a real model ID so it can be copied as is.

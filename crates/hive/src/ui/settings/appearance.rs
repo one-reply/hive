@@ -7,9 +7,12 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, Sizable as _, v_flex};
 use gpui_kit::*;
 use hive_core::settings::{
-    Scrollbars, ThemeChoice, UI_FONT_SIZE_DEFAULT, UI_FONT_SIZE_MAX, UI_FONT_SIZE_MIN,
+    DarkTheme, LightTheme, Scrollbars, ThemeChoice, UI_FONT_SIZE_DEFAULT, UI_FONT_SIZE_MAX,
+    UI_FONT_SIZE_MIN,
 };
 
+use super::page::Page;
+use super::search::{Destination, Findable};
 use super::section::{Item, Section, row};
 use super::segmented::segmented;
 use super::stepper::stepper;
@@ -23,9 +26,11 @@ const FONT_PICKER_WIDTH: Pixels = px(220.);
 const MODE: Item = Item::new(
     "Mode",
     "System follows macOS and switches between your dark and light themes.",
-);
+)
+.keywords(&["theme", "dark", "light", "system"]);
 const UI_FONT: Item = Item::new("UI font", "Menus, panels and dialogs.");
-const UI_FONT_SIZE: Item = Item::new("UI font size", "Scales text and controls in every window.");
+const UI_FONT_SIZE: Item = Item::new("UI font size", "Scales text and controls in every window.")
+    .keywords(&["zoom", "scale"]);
 const CODE_FONT: Item = Item::new("Code font", "Terminals, diffs and code.");
 const SCROLLBARS: Item = Item::new(
     "Show scrollbars",
@@ -79,6 +84,34 @@ impl AppearancePage {
             _subscriptions: subscriptions,
         }
     }
+}
+
+/// The Appearance settings for the settings search; the theme rows by their palettes.
+pub(super) fn findables() -> Vec<Findable> {
+    let page = Page::Appearance;
+    let palettes = |title: &str, names: &[&str]| {
+        Findable::new(
+            title.to_owned(),
+            names.join(", "),
+            &[],
+            Destination::Page(page),
+        )
+    };
+    vec![
+        Findable::setting(page, &MODE),
+        palettes(
+            theme_picker::DARK_THEME,
+            &DarkTheme::ALL.map(DarkTheme::label),
+        ),
+        palettes(
+            theme_picker::LIGHT_THEME,
+            &LightTheme::ALL.map(LightTheme::label),
+        ),
+        Findable::setting(page, &UI_FONT),
+        Findable::setting(page, &UI_FONT_SIZE),
+        Findable::setting(page, &CODE_FONT),
+        Findable::setting(page, &SCROLLBARS),
+    ]
 }
 
 fn font_picker(current: Option<&str>, window: &mut Window, cx: &mut App) -> FontPicker {

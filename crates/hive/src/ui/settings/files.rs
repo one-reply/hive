@@ -9,6 +9,8 @@ use hive_core::settings::{
     FilesSettings,
 };
 
+use super::page::Page;
+use super::search::Findable;
 use super::section::{Item, Section, row, switch};
 use super::segmented::segmented;
 use super::stepper::stepper;
@@ -70,6 +72,16 @@ const BEHAVIOR: [FilesToggle; 3] = [
         set: |files, on| files.show_ignored = on,
     },
 ];
+
+/// The Files settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    let page = Page::Files;
+    [&FILE_ICONS, &FONT_SIZE, &DENSITY, &GIT_DECORATIONS.item]
+        .into_iter()
+        .chain(BEHAVIOR.iter().map(|toggle| &toggle.item))
+        .map(|item| Findable::setting(page, item))
+        .collect()
+}
 
 pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let files = AppState::get(cx)

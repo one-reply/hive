@@ -3,7 +3,7 @@
 //! the recipe canvas uses, so the library reads at a glance.
 use super::*;
 use crate::ui::hover::SmoothHoverBg as _;
-use crate::ui::settings::section::Section;
+use crate::ui::settings::section::{Item, Section};
 use crate::ui::stage_role::{self, RoleKind, TINT_OPACITY};
 use crate::ui::text_field::TextField;
 use gpui_kit::component::{
@@ -13,6 +13,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
+
+pub(super) const PROMPTS: Item = Item::new(
+    "Prompts",
+    "A prompt tells a stage's agent who it is and how to do its work. Hive adds the task, the \
+     lane assignments, the handoff and the report format itself.",
+)
+.keywords(&["library", "stages", "roles"]);
 
 /// Lines of a prompt's text shown in its library row.
 const PREVIEW_LINES: usize = 2;
@@ -62,11 +69,8 @@ impl PipelinesPage {
             .clone()
             .map(|error| error_line(error, cx).px_4().py_3());
         v_flex().gap_6().child(self.dictation.clone()).child(
-            Section::titled("Prompts")
-                .description(
-                    "A prompt tells a stage's agent who it is and how to do its work. Hive adds \
-                     the task, the lane assignments, the handoff and the report format itself.",
-                )
+            Section::titled(PROMPTS.title)
+                .description(PROMPTS.description)
                 .action(new_prompt)
                 .rows(error)
                 .rows(rows),

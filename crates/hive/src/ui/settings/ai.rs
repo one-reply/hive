@@ -11,6 +11,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::llm::Provider;
 
+use super::page::Page;
+use super::search::{Destination, Findable};
 use super::section::Section;
 use crate::app::AppState;
 use crate::state::ai_providers::{AiProviders, KeyStatus};
@@ -23,6 +25,21 @@ const LOGO_SIZE: Pixels = px(18.);
 /// The form and messages under a provider line up with its name, past the logo.
 const TEXT_INSET: Pixels = px(44.);
 const STATUS_DOT: Pixels = px(6.);
+
+/// Each provider for the settings search, by its name.
+pub(super) fn findables() -> Vec<Findable> {
+    Provider::ALL
+        .into_iter()
+        .map(|provider| {
+            Findable::new(
+                provider.name(),
+                "API key",
+                &["key", "keychain", "llm"],
+                Destination::Page(Page::Ai),
+            )
+        })
+        .collect()
+}
 
 /// How a key's state reads: good, neutral or a problem.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -23,6 +23,7 @@ use hive_core::host::Host;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::Root;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -122,10 +123,17 @@ fn open_at(target: Target, cx: &mut App) {
         window_min_size: Some(size(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
         ..TitleBar::window_options()
     };
+    // Opened to look around rather than to a given place, the window takes typing as a search.
+    let search_first = matches!(target, Target::Current);
     if let Err(err) = gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| {
             let mut settings = SettingsWindow::new(window, cx);
             settings.show(target, window, cx);
+            if search_first {
+                settings
+                    .search
+                    .update(cx, |search, cx| search.focus(window, cx));
+            }
             settings
         })
     }) {
@@ -152,6 +160,8 @@ enum View {
 
 pub struct SettingsWindow {
     view: View,
+    /// The settings search; while it holds a query, its results stand in for the page.
+    search: Entity<InputState>,
     appearance: Entity<AppearancePage>,
     shortcuts: Entity<ShortcutsPage>,
     ai: Entity<AiPage>,
@@ -167,15 +177,33 @@ impl SettingsWindow {
         let (store, projects) = (state.store.clone(), state.projects.clone());
         let notifications = state.notifications.clone();
         notifications.update(cx, |notifications, cx| notifications.refresh(cx));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search settings")
+                .clean_on_escape()
+        });
+        let shortcuts = cx.new(|cx| ShortcutsPage::new(window, cx));
+        let search_events = cx.subscribe_in(&search, window, {
+            let shortcuts = shortcuts.clone();
+            move |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.open_first_hit(window, cx),
+                // The shortcut recorder takes every key of the window, typing included.
+                InputEvent::Focus => shortcuts.update(cx, |shortcuts, cx| shortcuts.cancel(cx)),
+                InputEvent::Blur => {}
+            }
+        });
         Self {
             view: View::Page(Page::Appearance),
+            search,
             appearance: cx.new(|cx| AppearancePage::new(window, cx)),
-            shortcuts: cx.new(|cx| ShortcutsPage::new(window, cx)),
+            shortcuts,
             ai: cx.new(|cx| AiPage::new(window, cx)),
             git: cx.new(|cx| git::GitPage::new(window, cx)),
             pipelines: cx.new(|cx| pipelines::PipelinesPage::new(window, cx)),
             updates: cx.new(updates::UpdatesPage::new),
             _subscriptions: vec![
+                search_events,
                 cx.observe(&store, |this, _, cx| {
                     this.leave_removed_project(cx);
                     cx.notify();
@@ -211,6 +239,8 @@ impl SettingsWindow {
     }
 
     fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        // Going anywhere ends a search, even to the page already shown under its results.
+        self.clear_search(window, cx);
         if matches!(self.view, View::Page(shown) if shown == page) {
             return;
         }
@@ -236,6 +266,7 @@ impl SettingsWindow {
     }
 
     fn show_project(&mut self, path: (Host, PathBuf), window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_search(window, cx);
         if self.shown_project(cx).is_some_and(|shown| shown == path) {
             return;
         }
@@ -274,6 +305,10 @@ impl SettingsWindow {
     }
 
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if let Some(query) = self.query(cx) {
+            let results = self.render_results(&query, window, cx);
+            return page_column(results);
+        }
         // A project's page draws its own header, with its badge and kind.
         let header = match &self.view {
             View::Page(page) => {
@@ -306,32 +341,35 @@ impl SettingsWindow {
             },
             View::Project(project) => project.clone().into_any_element(),
         };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            // Under the draggable title bar: nothing to click there.
-            .child(div().h(TITLE_BAR_HEIGHT).flex_none())
-            .child(
-                div()
-                    .id("settings-page")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .max_w(PAGE_MAX_WIDTH)
-                            .mx_auto()
-                            .px_8()
-                            .pt_2()
-                            .pb_10()
-                            .gap_6()
-                            .children(header)
-                            .child(body),
-                    ),
-            )
+        page_column(v_flex().gap_6().children(header).child(body))
     }
+}
+
+/// The scrolling, centered column a page or the search results sit in.
+fn page_column(content: impl IntoElement) -> Div {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        // Under the draggable title bar: nothing to click there.
+        .child(div().h(TITLE_BAR_HEIGHT).flex_none())
+        .child(
+            div()
+                .id("settings-page")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(PAGE_MAX_WIDTH)
+                        .mx_auto()
+                        .px_8()
+                        .pt_2()
+                        .pb_10()
+                        .child(content),
+                ),
+        )
 }
 
 impl Render for SettingsWindow {

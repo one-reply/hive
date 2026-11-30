@@ -1,12 +1,15 @@
 //! The settings navigation: the fixed pages by section, then one item per project.
 
-use gpui_kit::component::{ActiveTheme as _, Icon, TITLE_BAR_HEIGHT, h_flex, v_flex};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TITLE_BAR_HEIGHT, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::{Page, SettingsWindow, View};
 use crate::app::AppState;
 use crate::ui::hover::{Hover, SmoothHoverBg as _};
 use crate::ui::project_badge;
+use crate::ui::text_field::TextField;
 
 const NAV_WIDTH: Pixels = px(232.);
 const NAV_BADGE: Pixels = px(14.);
@@ -41,6 +44,13 @@ impl SettingsWindow {
             // The window's traffic lights and the draggable title bar sit over this strip.
             .child(div().h(TITLE_BAR_HEIGHT).flex_none())
             .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .pb_2()
+                    .child(self.render_search(cx)),
+            )
+            .child(
                 v_flex()
                     .id("settings-navigation-list")
                     .tab_group()
@@ -53,6 +63,22 @@ impl SettingsWindow {
                     .gap_4()
                     .children(sections),
             )
+    }
+
+    fn render_search(&self, cx: &App) -> TextField {
+        TextField::input(
+            Input::new(&self.search)
+                .small()
+                .prefix(
+                    Icon::new(Lucide::Search)
+                        .small()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .cleanable(true)
+                .aria_label("Search settings"),
+            &self.search,
+            cx,
+        )
     }
 
     fn render_nav_item(

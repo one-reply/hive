@@ -7,6 +7,8 @@ use gpui_kit::*;
 use hive_core::settings::FilesSettings;
 
 use super::files::{FilesToggle, reset_button, toggle_row, update};
+use super::page::Page;
+use super::search::Findable;
 use super::section::{Item, Section, row, switch};
 use crate::app::AppState;
 
@@ -18,7 +20,8 @@ const EDITING: [FilesToggle; 4] = [
         item: Item::new(
             "Save on focus change",
             "Save edits when the editor loses focus or its tab closes.",
-        ),
+        )
+        .keywords(&["autosave"]),
         get: |files| files.save_on_focus_change,
         set: |files, on| files.save_on_focus_change = on,
     },
@@ -26,7 +29,8 @@ const EDITING: [FilesToggle; 4] = [
         item: Item::new(
             "Code completion",
             "Suggest names from the open file and import paths while typing.",
-        ),
+        )
+        .keywords(&["autocomplete", "suggestions"]),
         get: |files| files.code_completion,
         set: |files, on| files.code_completion = on,
     },
@@ -42,7 +46,8 @@ const EDITING: [FilesToggle; 4] = [
         item: Item::new(
             "Sticky scopes",
             "Keep enclosing declarations visible while scrolling.",
-        ),
+        )
+        .keywords(&["sticky scroll"]),
         get: |files| files.sticky_scroll,
         set: |files, on| files.sticky_scroll = on,
     },
@@ -53,7 +58,8 @@ const LANGUAGE_TOOLS: FilesToggle = FilesToggle {
         "Language tools",
         "Run language servers and formatters. They execute code from the worktree: \
          node_modules binaries, build scripts, proc macros.",
-    ),
+    )
+    .keywords(&["lsp", "format", "diagnostics"]),
     get: |files| files.language_tools,
     set: |files, on| files.language_tools = on,
 };
@@ -63,6 +69,17 @@ const PACKAGE_VERSIONS: Item = Item::new(
     "Show newer releases and known advisories after package.json dependencies. Looks them up \
      with the project's package manager; needs language tools.",
 );
+
+/// The Editor settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    let page = Page::Editor;
+    EDITING
+        .iter()
+        .map(|toggle| &toggle.item)
+        .chain([&LANGUAGE_TOOLS.item, &PACKAGE_VERSIONS])
+        .map(|item| Findable::setting(page, item))
+        .collect()
+}
 
 pub(super) fn render(cx: &mut App) -> impl IntoElement {
     let files = AppState::get(cx)

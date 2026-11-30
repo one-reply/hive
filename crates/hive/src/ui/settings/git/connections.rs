@@ -400,10 +400,8 @@ impl Render for Connections {
             .iter()
             .map(|row| self.provider(row, window, cx))
             .collect();
-        Section::titled("Hosting accounts")
-            .description(
-                "Connect your accounts to see pull requests, merge requests and CI status.",
-            )
+        Section::titled(super::HOSTING.title)
+            .description(super::HOSTING.description)
             .rows(providers)
             .footer(
                 "Existing CLI sign-ins are reused; credentials stay with the official CLI. These \

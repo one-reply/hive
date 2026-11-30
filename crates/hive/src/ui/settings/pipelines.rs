@@ -20,6 +20,17 @@ use hive_core::pipeline::Prompt;
 mod dictation;
 mod view;
 
+use super::page::Page;
+use super::search::Findable;
+
+/// The Pipelines settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    vec![
+        Findable::setting(Page::Pipelines, &dictation::DICTATION),
+        Findable::setting(Page::Pipelines, &view::PROMPTS),
+    ]
+}
+
 /// Enough of a prompt is visible to edit it without scrolling the field.
 const PROMPT_ROWS: usize = 12;
 

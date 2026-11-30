@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::settings::Settings;
 
-use super::search::{Entry, Query};
+use super::search::{Entry, Findable, Query};
 use super::section::{Section, label, row};
 use crate::app::AppState;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
@@ -120,6 +120,14 @@ impl ShortcutsPage {
             self.recording = Recording::Idle;
             cx.notify();
         }
+    }
+
+    /// Shows only the shortcuts `text` finds, as if it had been typed into the filter.
+    pub(super) fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel(cx);
+        self.filter
+            .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        cx.notify();
     }
 
     fn cancel_if_hidden(&mut self, cx: &mut Context<Self>) {
@@ -284,6 +292,24 @@ impl Render for ShortcutsPage {
     }
 }
 
+/// Every shortcut for the settings search, found by its name, category and current keys.
+pub(super) fn findables(cx: &App) -> Vec<Findable> {
+    let os = cx.platform_info().os;
+    let settings = &AppState::get(cx).store.read(cx).state.settings;
+    SHORTCUTS
+        .iter()
+        .map(|shortcut| {
+            let keys = shortcut.keystrokes(settings);
+            Findable::shortcut(
+                shortcut.label,
+                shortcut.category.label(),
+                Some(keys_label(keys, os).into()),
+                entry(shortcut, keys, os),
+            )
+        })
+        .collect()
+}
+
 /// Whether the row of `shortcut` passes the filter, by its name, category or current keys.
 fn visible(
     shortcut: &Shortcut,
@@ -297,7 +323,7 @@ fn visible(
 /// What a shortcut can be found by: its name, its category and the keys it has now.
 fn entry(shortcut: &Shortcut, keys: &str, os: OperatingSystem) -> Entry {
     let entry = Entry::default()
-        .text(shortcut.label)
+        .title(shortcut.label)
         .text(shortcut.category.label());
     match Keystroke::parse_with_os(keys, os) {
         Ok(keystroke) => entry.keys(&key_hint::label(&keystroke), &keystroke.unparse(os)),

@@ -211,8 +211,8 @@ impl Render for GitPage {
                     .child(div().text_xs().text_color(muted).child("Variables"))
                     .children(variables),
             );
-        let commit = Section::titled("Commit message")
-            .description("Generate a commit message from staged changes.")
+        let commit = Section::titled(COMMIT_MESSAGE.title)
+            .description(COMMIT_MESSAGE.description)
             .row(source)
             .row(prompt)
             .footer("Changes save automatically when you finish editing.");

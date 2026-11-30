@@ -5,6 +5,8 @@ use hive_core::settings::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
 };
 
+use super::page::Page;
+use super::search::Findable;
 use super::section::{Item, Section, row, switch};
 use super::stepper::stepper;
 use crate::app::AppState;
@@ -14,7 +16,16 @@ const OPTION_AS_META: Item = Item::new(
     "Option as Meta",
     "Option with a key sends that key after Esc, for word motions and Alt shortcuts in shells \
      and editors. When off, Option types the characters macOS puts on the key, such as accents.",
-);
+)
+.keywords(&["alt"]);
+
+/// The Terminal settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    vec![
+        Findable::setting(Page::Terminal, &FONT_SIZE),
+        Findable::setting(Page::Terminal, &OPTION_AS_META),
+    ]
+}
 
 pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let store = AppState::get(cx).store.clone();

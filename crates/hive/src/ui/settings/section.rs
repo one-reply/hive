@@ -15,16 +15,28 @@ const DIVIDER_OPACITY: f32 = 0.55;
 /// Below this width a row's control moves under its title instead of squeezing it.
 const ROW_TITLE_MIN_WIDTH: Rems = rems(12.);
 
-/// What a setting is called and what it does, as its row shows them.
+/// What a setting is called and what it does, as its row shows them, and other words the
+/// settings search finds it by.
 #[derive(Clone, Copy)]
 pub(super) struct Item {
     pub(super) title: &'static str,
     pub(super) description: &'static str,
+    pub(super) keywords: &'static [&'static str],
 }
 
 impl Item {
     pub(super) const fn new(title: &'static str, description: &'static str) -> Self {
-        Self { title, description }
+        Self {
+            title,
+            description,
+            keywords: &[],
+        }
+    }
+
+    /// Words a person may search for that the title and description do not use.
+    pub(super) const fn keywords(mut self, keywords: &'static [&'static str]) -> Self {
+        self.keywords = keywords;
+        self
     }
 
     /// The setting's name with its description under it.

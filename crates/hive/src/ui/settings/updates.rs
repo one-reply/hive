@@ -8,6 +8,8 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::page::Page;
+use super::search::Findable;
 use super::section::{Item, Section, row};
 use crate::app::AppState;
 use crate::state::updates::Updates;
@@ -17,7 +19,23 @@ use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 const APP_ICON_SIZE: Pixels = px(56.);
 /// Below this width the version moves under the icon instead of squeezing the button.
 const VERSION_MIN_WIDTH: Rems = rems(10.);
-const RELEASE_NOTES: Item = Item::new("Release notes", "Changes in every Hive release.");
+/// The hero card's subject; its description is the note under the card.
+const SOFTWARE_UPDATES: Item = Item::new(
+    "Software updates",
+    "Hive checks on launch and daily. You choose when to install and restart; finish active \
+     agent sessions before restarting.",
+)
+.keywords(&["version", "upgrade", "install"]);
+const RELEASE_NOTES: Item = Item::new("Release notes", "Changes in every Hive release.")
+    .keywords(&["changelog", "what's new"]);
+
+/// The Updates settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    vec![
+        Findable::setting(Page::Updates, &SOFTWARE_UPDATES),
+        Findable::setting(Page::Updates, &RELEASE_NOTES),
+    ]
+}
 
 /// The app icon as the Dock shows it, in the variant of each appearance.
 static DARK_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
@@ -119,10 +137,7 @@ impl Render for UpdatesPage {
                 Section::new()
                     .row(hero)
                     .when_some(error, |section, error| section.row(error))
-                    .footer(
-                        "Hive checks on launch and daily. You choose when to install and \
-                         restart; finish active agent sessions before restarting.",
-                    ),
+                    .footer(SOFTWARE_UPDATES.description),
             )
             .child(Section::new().row(row(RELEASE_NOTES.label(cx), view_releases)))
     }

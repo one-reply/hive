@@ -27,6 +27,10 @@ const PREVIEW_BORDER_OPACITY: f32 = 0.12;
 const COMMENT_OPACITY: f32 = 0.35;
 const IN_USE_OPACITY: f32 = 0.15;
 
+/// The titles of the two rows of palettes.
+pub(super) const DARK_THEME: &str = "Dark theme";
+pub(super) const LIGHT_THEME: &str = "Light theme";
+
 /// A word of the sample code a preview draws.
 #[derive(Clone, Copy)]
 enum Token {
@@ -77,8 +81,8 @@ pub(super) fn rows(store: &Entity<Store>, window: &mut Window, cx: &mut App) -> 
         )
     });
     [
-        group("Dark theme", dark_in_use, dark_cards, cx),
-        group("Light theme", !dark_in_use, light_cards, cx),
+        group(DARK_THEME, dark_in_use, dark_cards, cx),
+        group(LIGHT_THEME, !dark_in_use, light_cards, cx),
     ]
 }
 

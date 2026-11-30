@@ -26,9 +26,16 @@ use gpui_kit::{
 use hive_core::dictation::{DEFAULT_PROMPT, LANGUAGES, Recipe};
 use hive_core::llm::{AUDIO_PROVIDERS, Provider};
 
-use crate::ui::settings::section::Section;
+use crate::ui::settings::section::{Item, Section};
 
 mod prompt;
+
+pub(super) const DICTATION: Item = Item::new(
+    "Dictation",
+    "Dictate a task in New run: hold Space in the Task field or click the microphone. The \
+     selected model turns the recording into text.",
+)
+.keywords(&["microphone", "voice", "speech", "transcription"]);
 
 /// Tint behind the Ready / Needs setup label.
 const STATE_TINT: f32 = 0.15;
@@ -436,11 +443,8 @@ impl Render for DictationCard {
                 .text_color(theme.danger)
                 .child(error)
         });
-        Section::titled("Dictation")
-            .description(
-                "Dictate a task in New run: hold Space in the Task field or click the \
-                 microphone. The selected model turns the recording into text.",
-            )
+        Section::titled(DICTATION.title)
+            .description(DICTATION.description)
             .action(state)
             .row(source)
             .row(language)
