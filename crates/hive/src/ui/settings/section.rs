@@ -117,6 +117,7 @@ pub(super) fn page_header(
 #[derive(IntoElement, Default)]
 pub(super) struct Section {
     title: Option<SharedString>,
+    actions: Vec<AnyElement>,
     rows: Vec<AnyElement>,
     footer: Option<SharedString>,
 }
@@ -132,6 +133,12 @@ impl Section {
             title: Some(title.into()),
             ..Self::default()
         }
+    }
+
+    /// A control beside the title, such as a reset.
+    pub(super) fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
     }
 
     pub(super) fn row(mut self, row: impl IntoElement) -> Self {
@@ -158,12 +165,27 @@ impl RenderOnce for Section {
             theme.muted_foreground,
             theme.border.opacity(DIVIDER_OPACITY),
         );
-        let header = self.title.map(|title| {
-            div()
+        let has_header = self.title.is_some() || !self.actions.is_empty();
+        let header = has_header.then(|| {
+            h_flex()
+                .justify_between()
+                .items_end()
+                .gap_4()
                 .px_1()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .children(self.title),
+                )
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_2()
+                        .items_center()
+                        .children(self.actions),
+                )
         });
         let card = v_flex()
             .w_full()

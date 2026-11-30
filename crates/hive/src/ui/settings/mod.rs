@@ -274,6 +274,7 @@ impl SettingsWindow {
     }
 
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // A project's page draws its own header, with its badge and kind.
         let header = match &self.view {
             View::Page(page) => {
                 let actions = match page {
@@ -281,18 +282,14 @@ impl SettingsWindow {
                     Page::Files => files::reset_action(window, cx),
                     _ => None,
                 };
-                section::page_header(page.label(), page.description(), actions, cx)
+                Some(section::page_header(
+                    page.label(),
+                    page.description(),
+                    actions,
+                    cx,
+                ))
             }
-            View::Project(project) => {
-                let path = project.read(cx).path();
-                let name = AppState::get(cx)
-                    .projects
-                    .read(cx)
-                    .project(&project.read(cx).host, path)
-                    .map(|project| project.name.clone())
-                    .unwrap_or_default();
-                section::page_header(name, path.display().to_string(), None, cx)
-            }
+            View::Project(_) => None,
         };
         let body = match &self.view {
             View::Page(page) => match page {
@@ -330,7 +327,7 @@ impl SettingsWindow {
                             .pt_2()
                             .pb_10()
                             .gap_6()
-                            .child(header)
+                            .children(header)
                             .child(body),
                     ),
             )
