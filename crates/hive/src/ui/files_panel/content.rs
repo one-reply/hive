@@ -137,15 +137,8 @@ impl FilesPanel {
                 self.set_collapsed(file, !collapsed, cx);
             }
             Row::Line { file, line } => {
-                let Some((path, line, column)) = results.get(file).and_then(|file| {
-                    let found = file.lines.get(line)?;
-                    Some((file.path.clone(), found.line, found.column))
-                }) else {
-                    return;
-                };
-                self.files.update(cx, |files, cx| {
-                    files.open_match(path, line, column, preview, cx)
-                });
+                self.files
+                    .update(cx, |files, cx| files.open_match(file, line, preview, cx));
             }
         }
     }

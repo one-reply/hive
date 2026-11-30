@@ -7,7 +7,13 @@ use hive_core::{
     files::content_search::{self as engine, FileMatches, Query},
 };
 
-use gpui_kit::component::input::Rope;
+use gpui_kit::component::input::{Position, Rope};
+
+pub(in crate::state) fn match_location(start: Position, end: Option<Position>) -> FileLocation {
+    end.map_or(FileLocation::Cursor(start), |end| {
+        FileLocation::Selection(lsp_types::Range::new(start, end))
+    })
+}
 
 #[derive(Clone)]
 pub(crate) struct SearchBuffer {
@@ -111,10 +117,12 @@ pub(super) struct ContentSearch {
     /// Changes whenever the results change.
     revision: u64,
     task: Option<Task<()>>,
+    pub(super) pending_open: Option<Task<()>>,
 }
 
 impl ContentSearch {
     fn begin(&mut self) -> u64 {
+        self.pending_open = None;
         self.generation += 1;
         self.status = ContentStatus::Searching;
         self.stale = true;
@@ -169,6 +177,7 @@ impl ContentSearch {
 
     /// Drop results and any run in flight; the query and its options stay.
     fn clear(&mut self) {
+        self.pending_open = None;
         self.generation += 1;
         self.task = None;
         self.buffers.clear();
@@ -226,20 +235,73 @@ impl Files {
 
     pub(crate) fn open_match(
         &mut self,
-        path: PathBuf,
-        line: u32,
-        column: u32,
+        file: usize,
+        line: usize,
         preview: bool,
         cx: &mut Context<Self>,
     ) {
+        self.content.pending_open = None;
         let Some(target) = self.target.as_ref() else {
             return;
         };
-        if self.content.stale || !snapshot_current(target, &path, &self.content.buffers, cx) {
+        let Some(file) = self.content.results.get(file) else {
+            return;
+        };
+        let Some(found) = file.lines.get(line) else {
+            return;
+        };
+        if self.content.stale {
             self.rerun_content_search(cx);
             return;
         }
-        self.open_at(path, line, column, preview, cx);
+        let position = match_location(Position::new(found.line, found.column), found.end);
+        let current = current_text(target, &file.path, cx);
+        let searched = self.content.buffers.get(&file.path);
+        if searched.map(|buffer| &buffer.text) == current.as_ref() {
+            self.request_open(file.path.clone(), Some(position), preview, cx);
+        } else if let (None, Some(text), FileLocation::Selection(range)) =
+            (searched, current, position)
+        {
+            // Opening a disk hit creates an editor buffer. Verify the next hit without
+            // resetting the results list or requiring another click.
+            self.confirm_loaded_match(file.path.clone(), text, range, preview, cx);
+        } else {
+            self.rerun_content_search(cx);
+        }
+    }
+
+    fn confirm_loaded_match(
+        &mut self,
+        path: PathBuf,
+        text: Rope,
+        range: lsp_types::Range,
+        preview: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let check_text = text.clone();
+        let query = self.content.query.clone();
+        let check = cx
+            .background_executor()
+            .spawn(async move { engine::contains_match(&check_text.to_string(), &query, range) });
+        self.content.pending_open = Some(cx.spawn(async move |this, cx| {
+            let confirmed = check.await.unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not recheck search match");
+                false
+            });
+            let _ = this.update(cx, |this, cx| {
+                if confirmed
+                    && this
+                        .target
+                        .as_ref()
+                        .and_then(|target| current_text(target, &path, cx))
+                        == Some(text)
+                {
+                    this.request_open(path, Some(FileLocation::Selection(range)), preview, cx);
+                } else {
+                    this.rerun_content_search(cx);
+                }
+            });
+        }));
     }
 
     pub(crate) fn content_query(&self) -> &Query {
@@ -410,16 +472,19 @@ pub(crate) fn run(
 
 /// A hit on an open file must still describe the version the user will see.
 pub(crate) fn snapshot_current(target: &Target, path: &Path, sources: &Buffers, cx: &App) -> bool {
+    sources.get(path).map(|buffer| &buffer.text) == current_text(target, path, cx).as_ref()
+}
+
+fn current_text(target: &Target, path: &Path, cx: &App) -> Option<Rope> {
     let documents = AppState::get(cx).documents.read(cx);
     let current = documents
         .in_path(target, path, cx)
         .into_iter()
         .find(|d| d.read(cx).path == path);
-    let current = current.as_ref().and_then(|doc| {
+    current.as_ref().and_then(|doc| {
         let d = doc.read(cx);
-        d.base.as_ref().map(|_| d.editor.read(cx).text())
-    });
-    sources.get(path).map(|buffer| &buffer.text) == current
+        d.base.as_ref().map(|_| d.editor.read(cx).text().clone())
+    })
 }
 
 #[cfg(test)]

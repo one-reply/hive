@@ -4,22 +4,32 @@ use crate::{
     state::documents::{Document, DocumentEvent, OpenFile},
 };
 use gpui_kit::{
-    component::input::{Position, Rope, RopeExt as _},
+    component::{
+        ActiveTheme as _, Theme,
+        input::{Position, Rope, RopeExt as _},
+    },
     *,
 };
 use hive_core::{
     files::{
         self,
+        content_search::Matcher,
         excerpts::{self, File, Hit},
     },
     projects::Target,
 };
 use std::{collections::HashMap, ops::Range, path::Path};
 
+mod display;
 mod query;
+mod source;
+pub(crate) use display::{Entry, FileEntry, LineEntry, LineText, Tally};
 pub(crate) use query::Query;
+use source::Source;
 const CACHE_FILES: usize = 32;
 const READERS: usize = 4;
+/// Longest line drawn; past this a minified file is still one readable row.
+const MAX_LINE_CHARS: usize = 2_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
@@ -30,6 +40,8 @@ pub(crate) struct Row {
 pub(crate) struct Excerpts {
     pub target: Target,
     query: Query,
+    /// Marks every match on a result line of a text search.
+    matcher: Option<Matcher>,
     buffers: content_search::Buffers,
     pub files: Vec<File>,
     pub rows: Vec<Row>,
@@ -37,7 +49,7 @@ pub(crate) struct Excerpts {
     pub stale: bool,
     pub truncated: bool,
     pub error: Option<String>,
-    cache: HashMap<usize, Result<Rope, String>>,
+    cache: HashMap<usize, Result<Source, String>>,
     visible: Vec<usize>,
     line_counts: HashMap<usize, u32>,
     reads: HashMap<usize, Task<()>>,
@@ -63,6 +75,8 @@ impl Excerpts {
                     cx.notify();
                 }
             }),
+            // A theme switch recolors the shown files from the text already read.
+            cx.observe_global::<Theme>(|this, cx| this.start_reads(cx)),
             cx.observe(&git, |this, git, cx| {
                 // A snapshot never silently replaces the code the user is reviewing.
                 if git.read(cx).target.as_ref() == Some(&this.target)
@@ -90,9 +104,14 @@ impl Excerpts {
     }
 
     fn empty(query: Query, target: Target, subscriptions: Vec<Subscription>) -> Self {
+        let matcher = match &query {
+            Query::Content(query, _) => Matcher::new(query).ok(),
+            Query::References(_) | Query::Problems => None,
+        };
         Self {
             target,
             query,
+            matcher,
             buffers: Default::default(),
             files: Vec::new(),
             rows: Vec::new(),
@@ -180,27 +199,25 @@ impl Excerpts {
     }
 
     fn start_reads(&mut self, cx: &mut Context<Self>) {
+        let theme = cx.theme().highlight_theme.clone();
         for index in self.visible.clone() {
             if self.reads.len() >= READERS {
                 break;
             }
-            if self.cache.contains_key(&index) || self.reads.contains_key(&index) {
+            let read = match self.cache.get(&index) {
+                Some(Ok(source)) if source.is_styled_with(&theme) => continue,
+                Some(Err(_)) => continue,
+                Some(Ok(source)) => Some(source.text.clone()),
+                None => None,
+            };
+            if self.reads.contains_key(&index) {
                 continue;
             }
-            let path = self.files[index].path.clone();
+            let file = &self.files[index];
+            let (path, windows) = (file.path.clone(), file.windows.clone());
             let target = self.target.clone();
-            let buffer = if matches!(self.query, Query::Content(..)) {
-                path.strip_prefix(&self.target.path)
-                    .ok()
-                    .and_then(|p| self.buffers.get(p))
-                    .map(|buffer| buffer.text.clone())
-            } else {
-                AppState::get(cx)
-                    .documents
-                    .read(cx)
-                    .buffer(&target.host, &path, cx)
-                    .map(Rope::from)
-            };
+            let buffer = read.or_else(|| self.open_text(&path, cx));
+            let theme = theme.clone();
             let task = cx.spawn(async move |this, cx| {
                 let result = super::file_io::run(cx.background_executor().clone(), move |cancel| {
                     let text = if let Some(text) = buffer {
@@ -214,74 +231,127 @@ impl Excerpts {
                             .text()
                             .into()
                     };
-                    Ok(text)
+                    Ok(Source::highlight(text, &path, &windows, theme))
                 })
                 .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.reads.remove(&index);
-                    if let Err(error) = &result {
-                        tracing::warn!(%error, "excerpt source read failed");
-                    }
-                    if this.cache.len() >= CACHE_FILES
-                        && let Some(old) = this
-                            .cache
-                            .keys()
-                            .find(|i| !this.visible.contains(i))
-                            .copied()
-                    {
-                        this.cache.remove(&old);
-                    }
-                    if let Ok(text) = &result {
-                        this.line_counts.insert(index, text.lines_len() as u32);
-                    }
-                    this.cache.insert(index, result);
-                    this.rebuild_rows();
-                    this.start_reads(cx);
-                    cx.notify();
-                });
+                let _ = this.update(cx, |this, cx| this.finish_read(index, result, cx));
             });
             self.reads.insert(index, task);
         }
     }
 
-    pub(crate) fn line(&self, row: Row) -> (String, String, bool) {
-        let source = &self.files[row.file];
-        let Some(line) = row.line else {
-            let path = source
-                .path
-                .strip_prefix(&self.target.path)
-                .unwrap_or(&source.path);
-            let error = self
+    /// The text an open editor or the search snapshot holds for `path`, before the disk.
+    fn open_text(&self, path: &Path, cx: &App) -> Option<Rope> {
+        if matches!(self.query, Query::Content(..)) {
+            path.strip_prefix(&self.target.path)
+                .ok()
+                .and_then(|path| self.buffers.get(path))
+                .map(|buffer| buffer.text.clone())
+        } else {
+            AppState::get(cx)
+                .documents
+                .read(cx)
+                .buffer(&self.target.host, path, cx)
+                .map(Rope::from)
+        }
+    }
+
+    fn finish_read(
+        &mut self,
+        index: usize,
+        result: Result<Source, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reads.remove(&index);
+        if let Err(error) = &result {
+            tracing::warn!(%error, "excerpt source read failed");
+        }
+        if !self.cache.contains_key(&index)
+            && self.cache.len() >= CACHE_FILES
+            && let Some(old) = self
                 .cache
-                .get(&row.file)
-                .and_then(|r| r.as_ref().err())
-                .cloned()
-                .unwrap_or_default();
-            return (path.display().to_string(), error, false);
+                .keys()
+                .find(|i| !self.visible.contains(i))
+                .copied()
+        {
+            self.cache.remove(&old);
+        }
+        if let Ok(source) = &result {
+            self.line_counts
+                .insert(index, source.text.lines_len() as u32);
+        }
+        self.cache.insert(index, result);
+        self.rebuild_rows();
+        self.start_reads(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn query(&self) -> &Query {
+        &self.query
+    }
+
+    pub(crate) fn tally(&self) -> Tally {
+        display::tally(&self.files)
+    }
+
+    pub(crate) fn starts_window(&self, index: usize) -> bool {
+        display::starts_window(&self.rows, index)
+    }
+
+    pub(crate) fn first_hit(&self) -> Option<usize> {
+        display::first_hit(&self.rows, &self.files)
+    }
+
+    pub(crate) fn entry(&self, row: Row) -> Entry {
+        let file = &self.files[row.file];
+        let Some(line) = row.line else {
+            return Entry::File(FileEntry {
+                path: file
+                    .path
+                    .strip_prefix(&self.target.path)
+                    .unwrap_or(&file.path)
+                    .to_owned(),
+                hits: file.hits.len(),
+                severity: display::worst_severity(file),
+                error: self
+                    .cache
+                    .get(&row.file)
+                    .and_then(|read| read.as_ref().err())
+                    .cloned(),
+            });
         };
-        let text = match self.cache.get(&row.file) {
-            Some(Ok(text)) if (line as usize) < text.lines_len() => {
-                text.slice_line(line as usize).to_string()
-            }
-            Some(Err(_)) => "Source unavailable".into(),
-            _ => "Loading…".into(),
+        let is_hit = file.hits.iter().any(|hit| hit.line == line);
+        Entry::Line(LineEntry {
+            number: line,
+            text: self.line_text(row.file, line, is_hit),
+            is_hit,
+            notes: display::notes(file, line),
+        })
+    }
+
+    fn line_text(&self, file: usize, line: u32, is_hit: bool) -> LineText {
+        let source = match self.cache.get(&file) {
+            Some(Ok(source)) if (line as usize) < source.text.lines_len() => source,
+            Some(Err(_)) => return LineText::Unavailable,
+            _ => return LineText::Loading,
         };
-        let matched = source.hits.iter().any(|hit| hit.line == line);
-        let message = source
-            .hits
-            .iter()
-            .filter(|hit| hit.line == line && !hit.message.is_empty())
-            .map(|hit| hit.message.as_str())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        (
-            text.trim_end_matches(['\r', '\n'])
-                .chars()
-                .take(2_000)
-                .collect(),
-            message,
-            matched,
-        )
+        let text: String = source
+            .text
+            .slice_line(line as usize)
+            .to_string()
+            .trim_end_matches(['\r', '\n'])
+            .chars()
+            .take(MAX_LINE_CHARS)
+            .collect();
+        let matches = match &self.matcher {
+            Some(matcher) if is_hit => matcher.ranges(&text),
+            _ => Vec::new(),
+        };
+        LineText::Source {
+            syntax: source.syntax(line, text.len()),
+            matches,
+            text,
+        }
     }
 
     pub(crate) fn can_open(&self, row: Row, cx: &App) -> bool {
@@ -296,11 +366,8 @@ impl Excerpts {
         let path = self.files[row.file].path.clone();
         let hits = &self.files[row.file].hits;
         let line = row.line.unwrap_or(hits[0].line);
-        let column = hits
-            .iter()
-            .find(|hit| hit.line == line)
-            .map_or(0, |hit| hit.column);
-        let position = Position::new(line, column);
+        let hit = hits.iter().find(|hit| hit.line == line);
+        let position = Position::new(line, hit.map_or(0, |hit| hit.column));
         AppState::get(cx)
             .documents
             .clone()
@@ -310,7 +377,10 @@ impl Excerpts {
                         OpenFile {
                             target: self.target.clone(),
                             path: relative.into(),
-                            position: Some(position),
+                            position: Some(content_search::match_location(
+                                position,
+                                hit.and_then(|hit| hit.end),
+                            )),
                             preview: false,
                             placement: Default::default(),
                         },
@@ -347,7 +417,7 @@ fn file_rows(source: &File, file: usize, lines: Option<u32>) -> impl Iterator<It
 
 #[cfg(test)]
 mod tests {
-    use super::{Excerpts, Query, content_search, file_rows};
+    use super::{Entry, Excerpts, LineText, Query, content_search, file_rows};
     use gpui::{AppContext as _, TestAppContext};
     use gpui_kit as gpui;
     use hive_core::files::excerpts::{File, Hit};
@@ -356,6 +426,7 @@ mod tests {
     fn content_excerpts_read_the_dirty_hit_and_release_unmatched_open_files(
         cx: &mut TestAppContext,
     ) {
+        cx.update(gpui_kit::init);
         let fixture = content_search::WorktreeFixture::new();
         let root = &fixture.0.path;
         std::fs::write(root.join("draft.rs"), "different text on disk").unwrap();
@@ -381,16 +452,26 @@ mod tests {
                 assert_eq!(tab.buffers.len(), expected);
                 if expected == 1 {
                     assert_eq!(tab.files[0].path, root.join("draft.rs"));
+                    assert_eq!(
+                        tab.files[0].hits[0].end,
+                        Some(lsp_types::Position::new(0, 5))
+                    );
                     tab.load_visible(0..tab.rows.len(), cx);
                 }
             });
             cx.run_until_parked();
             if expected == 1 {
                 tab.read_with(cx, |tab, _| {
-                    assert_eq!(
-                        tab.line(tab.rows[1]),
-                        ("draft.rs".into(), String::new(), true)
-                    );
+                    let Entry::Line(line) = tab.entry(tab.rows[1]) else {
+                        panic!("the row after the header is a source line");
+                    };
+                    assert!(line.is_hit);
+                    let LineText::Source { text, matches, .. } = line.text else {
+                        panic!("the dirty buffer was read");
+                    };
+                    let bounds: Vec<_> = matches.iter().map(|m| (m.start, m.end)).collect();
+                    assert_eq!((text.as_str(), bounds), ("draft.rs", vec![(0, 5)]));
+                    assert_eq!(tab.first_hit(), Some(1));
                 });
             }
         }
@@ -404,7 +485,8 @@ mod tests {
                 path: "/work/a.rs".into(),
                 line: 2,
                 column: 0,
-                message: String::new(),
+                end: None,
+                note: None,
             }],
             windows: vec![0..6, 10..14],
         };

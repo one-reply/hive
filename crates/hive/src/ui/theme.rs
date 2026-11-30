@@ -13,6 +13,21 @@ pub(crate) mod catalog;
 
 pub(super) const SELECTED_BACKGROUND_OPACITY: f32 = 0.09;
 pub(super) const SELECTED_BORDER_OPACITY: f32 = 0.14;
+/// Tint behind matched text. Strong enough to scan a long result list at a glance.
+const MATCH_HIGHLIGHT_OPACITY: f32 = 0.4;
+
+/// How matched text is drawn in file names, content results and search excerpts: the
+/// editors' yellow find-match marker, because a primary-colored tint is barely visible where
+/// primary is close to the foreground (dark themes).
+pub(crate) fn match_highlight(cx: &App) -> HighlightStyle {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    HighlightStyle {
+        color: Some(theme.foreground),
+        background_color: Some(theme.yellow.opacity(MATCH_HIGHLIGHT_OPACITY)),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        ..Default::default()
+    }
+}
 
 /// What `apply` last wrote to the global theme; other settings changes skip the reload.
 #[derive(Clone, PartialEq)]

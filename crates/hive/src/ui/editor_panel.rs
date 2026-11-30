@@ -135,8 +135,18 @@ impl EditorPanel {
     ) -> Self {
         let documents = AppState::get(cx).documents.clone();
         let document = documents.update(cx, |documents, cx| documents.get(&request, window, cx));
-        let editor = document.read(cx).editor.clone();
         let git = AppState::get(cx).git.clone();
+        Self::with_document(document, git, area, window, cx)
+    }
+
+    fn with_document(
+        document: Entity<Document>,
+        git: Entity<Git>,
+        area: WeakEntity<DockArea>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let editor = document.read(cx).editor.clone();
         let changes = file_changes(&git, &document, cx);
         let gutter =
             cx.new(|cx| crate::state::documents::Gutter::new(document.clone(), git.clone(), cx));
@@ -145,7 +155,12 @@ impl EditorPanel {
         });
         let image_focus = cx.focus_handle();
         let mut subscriptions = vec![
-            cx.on_release(|this: &mut Self, cx| {
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if !window.is_window_active() {
+                    this.close_blame_card(cx);
+                }
+            }),
+            cx.on_release(|this, cx| {
                 this.gutter_marks.dispose(cx);
                 this.release_document_panel(cx);
             }),
@@ -377,6 +392,8 @@ impl BasePanel for EditorPanel {
             let target = self.document.read(cx).target.clone();
             let git = AppState::get(cx).git.clone();
             cx.defer(move |cx| git.update(cx, |git, cx| git.activate(target, cx)));
+        } else {
+            self.close_blame_card(cx);
         }
     }
     fn on_added_to(&mut self, group: WeakEntity<TabGroup>, _: &mut Window, cx: &mut Context<Self>) {

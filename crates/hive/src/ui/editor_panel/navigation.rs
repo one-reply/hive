@@ -187,7 +187,7 @@ impl ListDelegate for Symbols {
         let request = OpenFile {
             target: d.target.clone(),
             path: d.path.clone(),
-            position: Some(self.text.offset_to_position(symbol.offset)),
+            position: Some(self.text.offset_to_position(symbol.offset).into()),
             preview: false,
             placement: Default::default(),
         };

@@ -9,7 +9,7 @@ gpui-component = { path = "vendor/gpui-component" }
 core-text = { path = "vendor/core-text" }
 
 [workspace.package]
-version = "1.0.52"
+version = "1.0.53"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/one-reply/hive"
@@ -34,6 +34,8 @@ gpui-kit = { version = "0.9", features = [
 # gpui-kit's own `test-support` names gpui-fast weakly, which still enters resolution and
 # conflicts on taffy, so the feature is turned on here directly.
 gpui-pre = "=0.3.11"
+# Compare editor snapshots in constant time using the rope already linked by GPUI.
+ropey = { version = "=2.0.0-beta.1", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Official MCP lifecycle, JSON-RPC validation and cancellation; only the window-less app mode.
@@ -71,6 +73,8 @@ tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 # Already built for tree-sitter; hive-core's content search compiles queries with it.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+# Use the search engine's Unicode case-folding table for literal editor selections of any length.
+regex-syntax = { version = "0.8", default-features = false, features = ["unicode-case"] }
 # Same version gpui-component uses for its DefinitionProvider contract.
 lsp-types = "0.97"
 # The Markdown parser behind gpui-kit's TextView, already built for it: hive-core finds links the

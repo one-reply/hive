@@ -411,7 +411,7 @@ fn open_file(request: &ConflictRequest, line: Option<usize>, cx: &mut App) {
         target: request.target.clone(),
         path: request.path.clone().into(),
         position: line.map(|line| {
-            Position::new(u32::try_from(line.saturating_sub(1)).unwrap_or(u32::MAX), 0)
+            Position::new(u32::try_from(line.saturating_sub(1)).unwrap_or(u32::MAX), 0).into()
         }),
         preview: false,
         placement: Default::default(),

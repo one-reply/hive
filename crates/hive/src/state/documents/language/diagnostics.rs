@@ -125,17 +125,15 @@ impl Documents {
         self.visit_diagnostics(target, cx, |path, diagnostic| {
             hits.push(hive_core::files::excerpts::Hit {
                 column: 0,
+                end: None,
                 path: path.into(),
                 line: diagnostic.range.start.line,
-                message: format!(
-                    "{}: {}",
-                    match diagnostic.severity {
-                        Some(DiagnosticSeverity::ERROR) => "Error",
-                        Some(DiagnosticSeverity::WARNING) => "Warning",
-                        _ => "Info",
-                    },
-                    diagnostic.message
-                ),
+                note: Some(hive_core::files::excerpts::Note {
+                    severity: diagnostic
+                        .severity
+                        .unwrap_or(DiagnosticSeverity::INFORMATION),
+                    message: diagnostic.message.clone(),
+                }),
             });
         });
         hits

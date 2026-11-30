@@ -10,12 +10,17 @@ use hive_core::settings::FileIcons;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Source,
+    App,
+    Components,
+    Hooks,
     Scripts,
     Tests,
     Docs,
     Packages,
     GitHosting,
     Assets,
+    Localization,
+    Platform,
     Build,
     Secrets,
     Dependencies,
@@ -34,6 +39,9 @@ pub(super) fn kind(name: &str) -> Option<Kind> {
         .unwrap_or(name);
     Some(match stem.to_ascii_lowercase().as_str() {
         "src" | "srcs" | "source" | "sources" | "code" | "lib" | "libs" => Kind::Source,
+        "app" | "application" => Kind::App,
+        "component" | "components" | "widget" | "widgets" | "ui" => Kind::Components,
+        "hook" | "hooks" | "composable" | "composables" => Kind::Hooks,
         "script" | "scripts" | "xtask" | "tools" | "tooling" => Kind::Scripts,
         "test" | "tests" | "testing" | "spec" | "specs" | "e2e" | "fixtures" | "testdata"
         | "snapshots" => Kind::Tests,
@@ -42,12 +50,15 @@ pub(super) fn kind(name: &str) -> Option<Kind> {
         "github" | "gitlab" | "githooks" | "husky" | "circleci" | "workflows" => Kind::GitHosting,
         "assets" | "public" | "static" | "images" | "img" | "icons" | "media" | "fonts"
         | "resources" => Kind::Assets,
+        "i18n" | "l10n" | "locale" | "locales" | "localization" | "localisation" | "lang"
+        | "langs" | "language" | "languages" | "translation" | "translations" => Kind::Localization,
+        "android" | "ios" | "macos" | "linux" | "windows" => Kind::Platform,
         "dist" | "out" | "output" | "build" | "target" | "release" | "coverage" => Kind::Build,
         "secrets" | "keys" | "certs" | "certificates" | "ssh" | "gnupg" => Kind::Secrets,
         "node_modules" | "vendor" | "third_party" | "third-party" | "deps" | "venv"
         | "bower_components" => Kind::Dependencies,
-        "config" | "configs" | "conf" | "settings" | "vscode" | "idea" | "zed" | "claude"
-        | "cursor" | "codex" | "devcontainer" | "cargo" => Kind::Config,
+        "config" | "configs" | "conf" | "settings" | "devcontainer" | "vscode" | "idea" | "zed"
+        | "eas" | "claude" | "cursor" | "codex" | "opencode" | "cargo" | "expo" => Kind::Config,
         "tmp" | "temp" | "cache" | "logs" | "log" | "pycache" | "pytest_cache" => Kind::Temporary,
         _ => return None,
     })
@@ -58,6 +69,11 @@ pub(super) fn kind(name: &str) -> Option<Kind> {
 pub(super) fn glyph(kind: Option<Kind>, expanded: bool) -> Lucide {
     let emblem = kind.and_then(|kind| match kind {
         Kind::Source | Kind::Scripts => Some(Lucide::FolderCode),
+        Kind::App => Some(Lucide::FolderRoot),
+        Kind::Components => Some(Lucide::FolderKanban),
+        Kind::Hooks => Some(Lucide::FolderSync),
+        Kind::Localization => Some(Lucide::FolderBookmark),
+        Kind::Platform => Some(Lucide::FolderDot),
         Kind::Tests => Some(Lucide::FolderCheck),
         Kind::Docs => Some(Lucide::FolderPen),
         Kind::Packages => Some(Lucide::FolderTree),
@@ -83,11 +99,11 @@ pub(super) fn color(kind: Option<Kind>, mode: FileIcons, theme: &ThemeColor) -> 
         return theme.muted_foreground;
     }
     match kind {
-        Some(Kind::Source) => theme.green,
-        Some(Kind::Scripts | Kind::Dependencies) => theme.yellow,
-        Some(Kind::Tests) => theme.cyan,
-        Some(Kind::Docs | Kind::Packages) => theme.blue,
-        Some(Kind::GitHosting | Kind::Assets) => theme.magenta,
+        Some(Kind::Source | Kind::App) => theme.green,
+        Some(Kind::Scripts | Kind::Dependencies | Kind::Components) => theme.yellow,
+        Some(Kind::Tests | Kind::Hooks) => theme.cyan,
+        Some(Kind::Docs | Kind::Packages | Kind::Platform) => theme.blue,
+        Some(Kind::GitHosting | Kind::Assets | Kind::Localization) => theme.magenta,
         Some(Kind::Build | Kind::Secrets) => theme.red,
         Some(Kind::Config | Kind::Temporary) | None => theme.muted_foreground,
     }
@@ -130,6 +146,23 @@ mod tests {
     }
 
     #[test]
+    fn matches_app_project_folder_names() {
+        assert_eq!(kind("app"), Some(Kind::App));
+        assert_eq!(kind("apps"), Some(Kind::Packages));
+        assert_eq!(kind("components"), Some(Kind::Components));
+        assert_eq!(kind("UI"), Some(Kind::Components));
+        assert_eq!(kind("hooks"), Some(Kind::Hooks));
+        assert_eq!(kind(".githooks"), Some(Kind::GitHosting));
+        assert_eq!(kind("android"), Some(Kind::Platform));
+        assert_eq!(kind("ios"), Some(Kind::Platform));
+        assert_eq!(kind("localization"), Some(Kind::Localization));
+        assert_eq!(kind("locales"), Some(Kind::Localization));
+        assert_eq!(kind(".expo"), Some(Kind::Config));
+        assert_eq!(kind(".eas"), Some(Kind::Config));
+        assert_eq!(kind(".opencode"), Some(Kind::Config));
+    }
+
+    #[test]
     fn leaves_unknown_and_degenerate_names_plain() {
         for name in [
             "artifacts",
@@ -145,6 +178,8 @@ mod tests {
             "__src",
             "src-old",
             "source code",
+            "eas-hooks",
+            "today-tasks",
         ] {
             assert_eq!(kind(name), None, "{name:?}");
         }
@@ -176,6 +211,11 @@ mod tests {
         assert_eq!(colored(Kind::GitHosting), theme.magenta);
         assert_eq!(colored(Kind::Build), theme.red);
         assert_eq!(colored(Kind::Dependencies), theme.yellow);
+        assert_eq!(colored(Kind::App), theme.green);
+        assert_eq!(colored(Kind::Components), theme.yellow);
+        assert_eq!(colored(Kind::Hooks), theme.cyan);
+        assert_eq!(colored(Kind::Platform), theme.blue);
+        assert_eq!(colored(Kind::Localization), theme.magenta);
     }
 
     #[test]
@@ -206,12 +246,17 @@ mod tests {
         let theme = palette();
         let kinds = [
             Kind::Source,
+            Kind::App,
+            Kind::Components,
+            Kind::Hooks,
             Kind::Scripts,
             Kind::Tests,
             Kind::Docs,
             Kind::Packages,
             Kind::GitHosting,
             Kind::Assets,
+            Kind::Localization,
+            Kind::Platform,
             Kind::Build,
             Kind::Secrets,
             Kind::Dependencies,

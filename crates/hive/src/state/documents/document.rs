@@ -19,6 +19,7 @@ mod io;
 mod navigation;
 mod packages;
 mod relocation;
+mod selection_highlights;
 pub(crate) use blame::LineBlame;
 pub(crate) use image::{Content, PreviewState, SvgMode};
 pub(crate) use io::{Changes, SaveBlocker};
@@ -48,6 +49,7 @@ pub(crate) struct Document {
     pub(crate) indentation: Indentation,
     needs_indentation_detection: bool,
     selection_commands: editing::SelectionCommands,
+    selection_highlights: selection_highlights::SelectionHighlights,
     completions: Rc<Completions>,
     pub(crate) symbols: Arc<Vec<hive_core::symbols::Symbol>>,
     pub(crate) symbols_text: Option<gpui_kit::component::input::Rope>,
@@ -76,7 +78,7 @@ pub(crate) struct Document {
     /// Starts language tools for this document; it owns the shared servers.
     pub(super) registry: WeakEntity<Documents>,
     recovery_key: String,
-    pending_position: Option<Position>,
+    pending_position: Option<FileLocation>,
     position: Option<([u32; 2], [f32; 2])>,
     _read: Option<Task<()>>,
     _save: Option<Task<()>>,
@@ -154,6 +156,7 @@ impl Document {
             editor
         });
         let editor_focus = editor.read(cx).focus_handle(cx);
+        let selection_highlights = selection_highlights::SelectionHighlights::new(&editor, cx);
         let blame = LineBlame::new(store.read(cx).state.settings.files.inline_blame);
         let subscriptions = vec![
             cx.on_release(|this, cx| this.close_language(cx)),
@@ -227,6 +230,7 @@ impl Document {
             indentation,
             needs_indentation_detection: true,
             selection_commands: Default::default(),
+            selection_highlights,
             completions,
             symbols: Arc::default(),
             symbols_text: None,
@@ -319,7 +323,7 @@ impl Document {
         OpenFile {
             target: self.target.clone(),
             path: self.path.clone(),
-            position: Some(self.editor.read(cx).cursor_position()),
+            position: Some(self.editor.read(cx).cursor_position().into()),
             preview: false,
             placement: Default::default(),
         }

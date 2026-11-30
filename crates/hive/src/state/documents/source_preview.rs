@@ -117,7 +117,7 @@ impl SourcePreview {
         Some(OpenFile {
             target: self.target.clone(),
             path: self.path.strip_prefix(&self.target.path).ok()?.into(),
-            position: Some(self.position),
+            position: Some(self.position.into()),
             preview: false,
             placement: Default::default(),
         })

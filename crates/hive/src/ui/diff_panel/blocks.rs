@@ -213,7 +213,7 @@ fn open(request: &DiffRequest, position: Option<Position>, cx: &mut App) {
                 OpenFile {
                     target: request.target.clone(),
                     path: request.path.clone().into(),
-                    position,
+                    position: position.map(Into::into),
                     preview: false,
                     placement: Default::default(),
                 },

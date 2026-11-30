@@ -10,20 +10,8 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
 };
 
-/// Tint behind matched text, in both modes. Strong enough to scan a long result list at a glance.
-const HIGHLIGHT_OPACITY: f32 = 0.4;
-
-/// How matched text is drawn in file names and in content results: the editors' yellow
-/// find-match marker, because a primary-colored tint is barely visible where primary is
-/// close to the foreground (dark themes).
-pub(super) fn match_highlight(cx: &App) -> HighlightStyle {
-    HighlightStyle {
-        color: Some(cx.theme().foreground),
-        background_color: Some(cx.theme().yellow.opacity(HIGHLIGHT_OPACITY)),
-        font_weight: Some(FontWeight::SEMIBOLD),
-        ..Default::default()
-    }
-}
+/// Room between a mode's icon and its name.
+const MODE_ICON_GAP: Pixels = px(6.);
 
 pub(super) fn input(
     window: &mut Window,
@@ -122,19 +110,39 @@ impl FilesPanel {
     /// `Files | Content`: what the field searches.
     pub(super) fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.files.read(cx).search_mode();
-        let tab = |label: &'static str| Tab::new().label(label).flex_1().cursor_pointer();
+        let theme = cx.theme();
+        let (accent, idle) = (theme.blue, theme.muted_foreground);
+        // The chosen mode reads at a glance: its icon takes the accent, the other mode recedes.
+        let tab = |icon: Lucide, label: &'static str, shown: SearchMode| {
+            let selected = mode == shown;
+            Tab::new()
+                .aria_label(label)
+                .flex_1()
+                .cursor_pointer()
+                .child(
+                    h_flex()
+                        .gap(MODE_ICON_GAP)
+                        .when(!selected, |content| content.text_color(idle))
+                        .when(selected, |content| content.font_weight(FontWeight::MEDIUM))
+                        .child(
+                            Icon::new(icon)
+                                .small()
+                                .when(selected, |icon| icon.text_color(accent)),
+                        )
+                        .child(label),
+                )
+        };
         let panel = cx.entity();
         div().px_2().pb_2().child(
             TabBar::new("files-search-mode")
                 .segmented()
-                .small()
                 .w_full()
                 .selected_index(match mode {
                     SearchMode::Names => 0,
                     SearchMode::Content => 1,
                 })
-                .child(tab("Files"))
-                .child(tab("Content"))
+                .child(tab(Lucide::Files, "Files", SearchMode::Names))
+                .child(tab(Lucide::TextSearch, "Content", SearchMode::Content))
                 .on_click(move |ix, window, cx| {
                     let mode = if *ix == 0 {
                         SearchMode::Names

@@ -184,7 +184,7 @@ pub(super) fn show_document(
             let request = OpenFile {
                 target,
                 path,
-                position: params.selection.map(|selection| selection.start),
+                position: params.selection.map(|selection| selection.start.into()),
                 preview: false,
                 placement: if window.modifiers().shift {
                     TabPlacement::Beside(source)

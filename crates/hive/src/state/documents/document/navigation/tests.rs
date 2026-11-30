@@ -2,6 +2,7 @@ use super::{
     Document, OpenFile, STICKY_BORDER_WIDTH, STICKY_SCROLL_ROWS, Snapshot, Store,
     reveal_below_sticky, sticky_row_limit,
 };
+use crate::state::documents::FileLocation;
 use gpui::{
     AppContext as _, Bounds, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
     TestAppContext, VisualTestContext, WeakEntity, Window, div, point, px, size,
@@ -22,7 +23,11 @@ impl Render for Harness {
     }
 }
 
-fn setup(cx: &mut TestAppContext, sticky: bool) -> (Entity<Document>, &mut VisualTestContext) {
+fn empty_editor(
+    cx: &mut TestAppContext,
+    sticky: bool,
+    position: Option<FileLocation>,
+) -> (Entity<Document>, &mut VisualTestContext) {
     cx.update(gpui::init);
     let mut document = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -39,28 +44,36 @@ fn setup(cx: &mut TestAppContext, sticky: bool) -> (Entity<Document>, &mut Visua
                 path: "/unused".into(),
             },
             path: "source.txt".into(),
-            position: None,
-            preview: false,
+            position,
+            preview: true,
             placement: Default::default(),
         };
         let entity = cx.new(|cx| {
             Document::isolated_for_test(request, store, WeakEntity::new_invalid(), window, cx)
-        });
-        let source: String = (0..100)
-            .map(|line| format!("line {line}: {}\n", "x".repeat(160)))
-            .collect();
-        entity.update(cx, |document, cx| {
-            document.base =
-                Some(Snapshot::parse(Path::new("source.txt"), source.as_bytes()).unwrap());
-            document
-                .editor
-                .update(cx, |editor, cx| editor.set_value(source, window, cx));
         });
         document = Some(entity.clone());
         Harness(entity)
     });
     draw(cx);
     (document.unwrap(), cx)
+}
+
+fn setup(cx: &mut TestAppContext, sticky: bool) -> (Entity<Document>, &mut VisualTestContext) {
+    let (document, cx) = empty_editor(cx, sticky, None);
+    let source: String = (0..100)
+        .map(|line| format!("line {line}: {}\n", "x".repeat(160)))
+        .collect();
+    cx.update(|window, cx| {
+        document.update(cx, |document, cx| {
+            document.accept_snapshot(
+                Snapshot::parse(Path::new("source.txt"), source.as_bytes()).unwrap(),
+                window,
+                cx,
+            );
+        });
+    });
+    draw(cx);
+    (document, cx)
 }
 
 fn draw(cx: &mut VisualTestContext) {
@@ -138,6 +151,78 @@ fn navigation_without_sticky_scroll_keeps_the_editors_minimal_padding(cx: &mut T
             caret.top()
                 < editor.input_bounds().top() + editor.line_height().unwrap() * STICKY_SCROLL_ROWS
         );
+    });
+}
+
+#[gpui::test]
+fn preview_reveals_the_search_match_when_the_file_finishes_loading(cx: &mut TestAppContext) {
+    let prefix = "перед 🐝 ".repeat(20);
+    let needle = "збіг🔍";
+    let source = format!("{}{prefix}{needle} suffix\n", "other line\n".repeat(112));
+    let start = source.find(needle).unwrap();
+    let expected = start..start + needle.len();
+    let first = Position::new(112, prefix.chars().count() as u32);
+    let last = Position::new(first.line, first.character + needle.chars().count() as u32);
+    let target = FileLocation::Selection(lsp_types::Range::new(first, last));
+    let (document, cx) = empty_editor(cx, false, Some(target));
+    let focus = cx.update(|window, cx| {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        document.update(cx, |document, cx| {
+            document.accept_snapshot(
+                Snapshot::parse(Path::new("source.txt"), source.as_bytes()).unwrap(),
+                window,
+                cx,
+            );
+        });
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+        focus
+    });
+    draw(cx);
+    cx.update(|window, cx| {
+        assert!(focus.is_focused(window));
+        let editor = document.read(cx).editor.read(cx);
+        assert_eq!(editor.selected_range(), expected);
+        let hit = editor
+            .range_to_bounds(&expected)
+            .expect("search hit is visible");
+        let viewport = editor.input_bounds();
+        assert!(hit.top() >= viewport.top() && hit.bottom() <= viewport.bottom());
+        assert!(hit.left() >= viewport.left() && hit.right() <= viewport.right());
+    });
+}
+
+#[gpui::test]
+fn choosing_another_match_in_an_open_file_replaces_the_pending_selection(cx: &mut TestAppContext) {
+    let (document, cx) = setup(cx, true);
+    let range = |line, start, end| {
+        FileLocation::Selection(lsp_types::Range::new(
+            Position::new(line, start),
+            Position::new(line, end),
+        ))
+    };
+    cx.update(|window, cx| {
+        document.update(cx, |document, cx| {
+            document.goto(range(20, 0, 7), window, cx);
+            document.goto(range(90, 0, 7), window, cx);
+        });
+        window.simulate_next_frame(cx);
+        window.draw(cx).clear(cx);
+    });
+    draw(cx);
+    cx.read(|cx| {
+        let editor = document.read(cx).editor.read(cx);
+        let selection = editor.selected_range();
+        assert_eq!(
+            editor.text().slice(selection.clone()).to_string(),
+            "line 90"
+        );
+        let hit = editor
+            .range_to_bounds(&selection)
+            .expect("latest match is visible");
+        let viewport = editor.input_bounds();
+        assert!(hit.top() >= viewport.top() && hit.bottom() <= viewport.bottom());
     });
 }
 

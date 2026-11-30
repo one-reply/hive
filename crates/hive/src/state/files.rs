@@ -3,7 +3,7 @@
 //! One navigator lists one worktree for its whole life, so the expanded folders and the
 //! search of a worktree survive while another one is shown.
 use super::{
-    documents::{DocumentEvent, OpenFile},
+    documents::{DocumentEvent, FileLocation, OpenFile},
     git::GitEvent,
 };
 use crate::app::AppState;
@@ -271,6 +271,7 @@ impl Files {
         let was_visible = std::mem::replace(&mut self.visible, visible);
         if !visible {
             self._poll = None;
+            self.content.pending_open = None;
             return;
         }
         if self._poll.is_none() {
@@ -354,28 +355,15 @@ impl Files {
 
     pub fn open(&self, path: PathBuf, preview: bool, cx: &mut Context<Self>) {
         let position = self.search_location().map(|location| {
-            gpui_kit::component::input::Position::new(location.line, location.column)
+            gpui_kit::component::input::Position::new(location.line, location.column).into()
         });
         self.request_open(path, position, preview, cx);
-    }
-
-    /// Open a file with the cursor at a zero-based line and char column.
-    pub fn open_at(
-        &self,
-        path: PathBuf,
-        line: u32,
-        column: u32,
-        preview: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let position = gpui_kit::component::input::Position::new(line, column);
-        self.request_open(path, Some(position), preview, cx);
     }
 
     fn request_open(
         &self,
         path: PathBuf,
-        position: Option<gpui_kit::component::input::Position>,
+        position: Option<FileLocation>,
         preview: bool,
         cx: &mut Context<Self>,
     ) {

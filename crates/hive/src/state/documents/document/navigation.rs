@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::component::input::Rope;
+use std::ops::Range;
 
 pub(crate) const STICKY_SCROLL_ROWS: usize = 2;
 pub(crate) const STICKY_BORDER_WIDTH: Pixels = px(1.);
@@ -15,57 +16,116 @@ pub(crate) fn sticky_row_limit(viewport_height: Pixels, line_height: Pixels) -> 
 }
 
 impl Document {
-    pub fn goto(&mut self, position: Position, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn goto(
+        &mut self,
+        location: impl Into<FileLocation>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.content.is_raster() {
             return;
         }
-        self.set_svg_mode(SvgMode::Code, window, cx);
+        let location = location.into();
         if self.base.is_none() {
-            self.pending_position = Some(position);
+            self.pending_position = Some(location);
             return;
         }
+        self.set_svg_mode(SvgMode::Code, window, cx);
         self.selection_commands = Default::default();
-        let (cursor, text) = self.editor.update(cx, |editor, cx| {
-            editor.unfold_at(position, cx);
-            editor.set_cursor_position(position, window, cx);
-            (editor.cursor(), editor.text().clone())
+        let (selection, text) = self.editor.update(cx, |editor, cx| {
+            match location {
+                FileLocation::Cursor(position) => {
+                    editor.unfold_at(position, cx);
+                    editor.set_cursor_position(position, window, cx);
+                }
+                FileLocation::Selection(range) => {
+                    editor.unfold_at(range.start, cx);
+                    editor.unfold_at(range.end, cx);
+                    let start = editor.text().position_to_offset(&range.start);
+                    let end = editor.text().position_to_offset(&range.end);
+                    editor.set_selected_range_with_direction(start..end, true, cx);
+                }
+            }
+            (editor.selected_range(), editor.text().clone())
         });
-        if !self.store.read(cx).state.settings.files.sticky_scroll {
-            return;
-        }
         let document = cx.weak_entity();
-        // Native next-frame callbacks run before draw. Let one frame apply the editor's
-        // pending scroll/fold layout, then use its bounds without replacing horizontal reveal.
-        window.on_next_frame(move |window, _| {
-            window.on_next_frame(move |_, cx| {
-                let _ = document.update(cx, |document, cx| {
-                    document.reveal_navigation(cursor, &text, cx);
-                });
+        after_layout(window, move |window, cx| {
+            let moved_to_line = document.update(cx, |document, cx| {
+                document.reveal_navigation(&selection, &text, cx)
             });
+            if matches!(moved_to_line, Ok(true)) {
+                // Only visible lines have glyph bounds. Align the match once its line is drawn.
+                after_layout(window, move |_, cx| {
+                    let _ = document.update(cx, |document, cx| {
+                        document.reveal_navigation(&selection, &text, cx)
+                    });
+                });
+            }
         });
     }
 
-    fn reveal_navigation(&mut self, cursor: usize, text: &Rope, cx: &mut Context<Self>) {
-        if !self.store.read(cx).state.settings.files.sticky_scroll {
-            return;
-        }
+    /// Returns true when the target line still needs to be laid out at the new scroll offset.
+    fn reveal_navigation(
+        &self,
+        selection: &Range<usize>,
+        text: &Rope,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let sticky = self.store.read(cx).state.settings.files.sticky_scroll;
         self.editor.update(cx, |editor, cx| {
-            if editor.cursor() != cursor || editor.text() != text {
-                return;
+            let cursor = selection.start;
+            if editor.cursor() != cursor
+                || editor.selected_range() != *selection
+                || editor.text() != text
+            {
+                return false;
             }
-            let Some(caret) = editor.range_to_bounds(&(cursor..cursor)) else {
-                return;
-            };
-            let Some(height) = editor.line_height() else {
-                return;
+            let Some((caret, height)) = editor.cursor_layout() else {
+                return false;
             };
             let offset = editor.scroll_offset();
-            let revealed = reveal_below_sticky(offset, editor.input_bounds(), caret, height);
+            let viewport = editor.input_bounds();
+            // The caret's layout Y is in content coordinates, even for an unshaped row.
+            let top = caret.top() + offset.y - (height - caret.size.height) / 2.;
+            if top.round() < viewport.top().round()
+                || (top + height).round() > viewport.bottom().round()
+            {
+                let center = viewport.top() + (viewport.size.height - height) / 2.;
+                editor.set_scroll_offset(point(offset.x, offset.y + center - top), cx);
+                return true;
+            }
+            let Some(start) = editor.range_to_bounds(&(cursor..cursor)) else {
+                return false;
+            };
+            let mut revealed = if sticky {
+                reveal_below_sticky(offset, viewport, start, height)
+            } else {
+                offset
+            };
+            if !selection.is_empty() {
+                // Keep both ends visible when they fit, and the beginning for wider matches.
+                let line = editor.cursor_position().line as usize;
+                let line_start = text.line_start_offset(line);
+                let end = selection.end.min(text.line_end_offset(line));
+                if let Some(origin) = editor.range_to_bounds(&(line_start..line_start))
+                    && let Some(last) = editor.range_to_bounds(&(end..end))
+                {
+                    let left = origin.left() - offset.x;
+                    let shift_left = (last.right() - viewport.right()).max(px(0.));
+                    revealed.x += (left - start.left()).max(-shift_left);
+                }
+            }
             if revealed != offset {
                 editor.set_scroll_offset(revealed, cx);
             }
-        });
+            false
+        })
     }
+}
+
+// Native next-frame callbacks precede draw. The second callback sees the completed layout.
+fn after_layout(window: &Window, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
+    window.on_next_frame(move |window, _| window.on_next_frame(callback));
 }
 
 fn reveal_below_sticky(

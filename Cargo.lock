@@ -3019,7 +3019,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hive"
-version = "1.0.52"
+version = "1.0.53"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -3035,6 +3035,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "rmcp",
+ "ropey",
  "serde",
  "serde_json",
  "tokio",
@@ -3045,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "hive-core"
-version = "1.0.52"
+version = "1.0.53"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -3059,6 +3060,7 @@ dependencies = [
  "node-semver",
  "polling",
  "regex",
+ "regex-syntax",
  "resvg 0.46.0",
  "rustix",
  "rustix-openpty",

@@ -3,7 +3,8 @@ use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 /// Maximum input locations retained in an excerpt snapshot.
 pub const MAX_HITS: usize = 5_000;
-const CONTEXT: u32 = 3;
+/// Lines shown before and after each location.
+pub const CONTEXT_LINES: u32 = 3;
 
 /// One source location and an optional diagnostic explanation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +15,18 @@ pub struct Hit {
     pub line: u32,
     /// Scalar column of the match, or zero for a line-level result.
     pub column: u32,
-    /// Empty for references and text matches.
+    /// Exclusive end of a content-search match, in scalar columns.
+    pub end: Option<lsp_types::Position>,
+    /// What a diagnostic says here; `None` for references and text matches.
+    pub note: Option<Note>,
+}
+
+/// A diagnostic's verdict on its line, kept typed so a view can rank and color it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Note {
+    /// How serious the server considers it; servers that omit it are read as information.
+    pub severity: lsp_types::DiagnosticSeverity,
+    /// The server's explanation, as published.
     pub message: String,
 }
 
@@ -33,7 +45,8 @@ pub struct File {
 /// Returns whether the caller must narrow the query to see all locations.
 pub fn group(mut hits: Vec<Hit>) -> (Vec<File>, bool) {
     hits.sort_by(|a, b| {
-        (&a.path, a.line, a.column, &a.message).cmp(&(&b.path, b.line, b.column, &b.message))
+        (&a.path, a.line, a.column, a.end, &a.note)
+            .cmp(&(&b.path, b.line, b.column, b.end, &b.note))
     });
     hits.dedup();
     let truncated = hits.len() > MAX_HITS;
@@ -45,7 +58,8 @@ pub fn group(mut hits: Vec<Hit>) -> (Vec<File>, bool) {
             hits: Vec::new(),
             windows: Vec::new(),
         });
-        let range = hit.line.saturating_sub(CONTEXT)..hit.line.saturating_add(CONTEXT + 1);
+        let range =
+            hit.line.saturating_sub(CONTEXT_LINES)..hit.line.saturating_add(CONTEXT_LINES + 1);
         if let Some(last) = file
             .windows
             .last_mut()
@@ -68,7 +82,8 @@ mod tests {
             path: path.into(),
             line,
             column: 0,
-            message: String::new(),
+            end: None,
+            note: None,
         }
     }
     #[test]

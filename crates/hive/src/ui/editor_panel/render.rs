@@ -127,7 +127,6 @@ impl Render for EditorPanel {
                 crate::ui::excerpts::open(
                     crate::state::excerpts::Query::References(this.document.downgrade()),
                     target,
-                    "References",
                     window,
                     cx,
                 );
@@ -137,7 +136,6 @@ impl Render for EditorPanel {
                 crate::ui::excerpts::open(
                     crate::state::excerpts::Query::Problems,
                     target,
-                    "Problems",
                     window,
                     cx,
                 );
@@ -202,7 +200,6 @@ impl Render for EditorPanel {
                                 crate::ui::excerpts::open(
                                     crate::state::excerpts::Query::Problems,
                                     target,
-                                    "Problems",
                                     window,
                                     cx,
                                 );

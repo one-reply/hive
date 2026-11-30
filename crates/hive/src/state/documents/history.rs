@@ -97,7 +97,7 @@ mod tests {
                 path: "/project".into(),
             },
             path: format!("{n}.rs").into(),
-            position: Some(Default::default()),
+            position: Some(lsp_types::Position::default().into()),
             preview: false,
             placement: Default::default(),
         }
@@ -189,7 +189,7 @@ mod edit_history_tests {
                 host: hive_core::host::Host::Local,
             },
             path: "dir/foo.rs".into(),
-            position: Some(Position::new(4, 6)),
+            position: Some(Position::new(4, 6).into()),
             preview: false,
             placement: Default::default(),
         };

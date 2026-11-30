@@ -11,6 +11,7 @@ hive-core.workspace = true
 image.workspace = true
 async-channel.workspace = true
 gpui-kit.workspace = true
+ropey.workspace = true
 lsp-types.workspace = true
 tree-sitter.workspace = true
 serde.workspace = true
