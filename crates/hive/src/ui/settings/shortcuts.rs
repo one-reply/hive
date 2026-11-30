@@ -123,6 +123,12 @@ impl ShortcutsPage {
     }
 
     /// Shows only the shortcuts `text` finds, as if it had been typed into the filter.
+    /// Leaves the page as it opens: nothing recording, no filter. The window calls this on
+    /// every move to another page or a project.
+    pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_filter("", window, cx);
+    }
+
     pub(super) fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.filter
@@ -339,6 +345,11 @@ fn keys_label(keys: &str, os: OperatingSystem) -> String {
 }
 
 /// A shortcut's keys as a button: clicking records new keys, or cancels while recording.
+///
+/// The click also takes the keyboard from any text field. A button does not take focus, so
+/// a filter or the search that had it would keep it while the recorder swallows every key,
+/// and clicking back into it would not count as focusing it, which is what cancels the
+/// recording.
 fn key_chip(
     id: impl Into<ElementId>,
     keys: SharedString,
@@ -359,7 +370,10 @@ fn key_chip(
         } else {
             "Record new keys"
         })
-        .on_click(on_click)
+        .on_click(move |event, window, cx| {
+            window.blur(cx);
+            on_click(event, window, cx);
+        })
         .smooth_hover(
             if listening {
                 ButtonLook::Info
@@ -377,6 +391,7 @@ mod tests {
     use crate::ui::keymap::{Assignment, Rejection, SHORTCUTS};
     use crate::ui::settings::search::Query;
     use gpui_kit as gpui;
+    use gpui_kit::component::input::{Input, InputEvent, InputState};
     use gpui_kit::prelude::*;
     use gpui_kit::{
         Context, Keystroke, Modifiers, OperatingSystem, TestAppContext, Window, div, point, px,
@@ -451,6 +466,68 @@ mod tests {
                 cx,
             ))
         }
+    }
+
+    struct FocusHarness {
+        filter: gpui::Entity<InputState>,
+        _focus: gpui::Subscription,
+    }
+
+    impl Render for FocusHarness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(div().h(px(40.)).w(px(200.)).child(Input::new(&self.filter)))
+                .child(div().h(px(40.)).child(key_chip(
+                    "chip",
+                    "⌘D".into(),
+                    false,
+                    |_, _, _| {},
+                    window,
+                    cx,
+                )))
+        }
+    }
+
+    // A filter focused before the chip was clicked must report focus again when clicked
+    // back into: that focus is what cancels the recording before the filter gets keys.
+    #[gpui::test]
+    fn clicking_a_key_chip_takes_the_keyboard_from_a_text_field(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let focused = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let filter = cx.new(|cx| InputState::new(window, cx));
+            let count = focused.clone();
+            let focus = cx.subscribe(&filter, move |_, _, event: &InputEvent, _| {
+                if matches!(event, InputEvent::Focus) {
+                    count.set(count.get() + 1);
+                }
+            });
+            FocusHarness {
+                filter,
+                _focus: focus,
+            }
+        });
+        // Focus listeners run when a frame is drawn.
+        let click = |cx: &mut gpui::VisualTestContext, y: f32| {
+            cx.simulate_click(point(px(20.), px(y)), Modifiers::default());
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        };
+        // Focus events reach only the active window.
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        click(cx, 20.);
+        assert_eq!(focused.get(), 1, "the filter took focus");
+        click(cx, 52.);
+        click(cx, 20.);
+        assert_eq!(
+            focused.get(),
+            2,
+            "clicking the filter again focused it again"
+        );
     }
 
     #[gpui::test]

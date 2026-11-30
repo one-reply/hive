@@ -186,9 +186,13 @@ impl SettingsWindow {
         let search_events = cx.subscribe_in(&search, window, {
             let shortcuts = shortcuts.clone();
             move |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
+                // The shortcut recorder takes every key of the window, so text that reaches the
+                // search anyway (a paste from the Edit menu) or focus moving there ends it.
+                InputEvent::Change => {
+                    shortcuts.update(cx, |shortcuts, cx| shortcuts.cancel(cx));
+                    cx.notify();
+                }
                 InputEvent::PressEnter { .. } => this.open_first_hit(window, cx),
-                // The shortcut recorder takes every key of the window, typing included.
                 InputEvent::Focus => shortcuts.update(cx, |shortcuts, cx| shortcuts.cancel(cx)),
                 InputEvent::Blur => {}
             }
@@ -245,7 +249,7 @@ impl SettingsWindow {
             return;
         }
         self.shortcuts
-            .update(cx, |shortcuts, cx| shortcuts.cancel(cx));
+            .update(cx, |shortcuts, cx| shortcuts.reset(window, cx));
         self.git.update(cx, |git, cx| {
             git.save(cx);
             if page == Page::Git {
@@ -271,7 +275,7 @@ impl SettingsWindow {
             return;
         }
         self.shortcuts
-            .update(cx, |shortcuts, cx| shortcuts.cancel(cx));
+            .update(cx, |shortcuts, cx| shortcuts.reset(window, cx));
         self.git.update(cx, |git, cx| git.save(cx));
         self.ai.update(cx, |ai, cx| ai.clear(window, cx));
         self.view = View::Project(cx.new(|cx| ProjectPage::new(path.0, path.1, window, cx)));

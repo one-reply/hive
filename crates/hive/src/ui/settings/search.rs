@@ -1,9 +1,10 @@
 //! The settings search: one matching rule for every setting, shortcut and project, which the
 //! Shortcuts filter shares. `results` finds them and shows where they lead.
 
+mod rank;
 mod results;
 
-pub(super) use results::{Destination, Findable};
+pub(super) use rank::{Destination, Findable};
 
 use gpui_kit::{Keystroke, OperatingSystem};
 

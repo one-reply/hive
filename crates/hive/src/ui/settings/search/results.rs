@@ -1,162 +1,19 @@
-//! What the settings search finds: every setting, shortcut and project, ranked and grouped
-//! by where it leads, and the results that stand in for the page while searching.
-
-use std::path::PathBuf;
+//! What the settings search can find, gathered from every page, and the results that stand
+//! in for the page while the search field holds a query.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
-use hive_core::host::Host;
 
-use super::{Entry, Query};
+use super::Query;
+use super::rank::{Destination, Findable, find};
 use crate::app::AppState;
 use crate::ui::hover::{Hover, SmoothHoverBg as _};
 use crate::ui::settings::page::Page;
-use crate::ui::settings::section::{Item, Section, label, page_header};
+use crate::ui::settings::section::{Section, label, page_header};
 use crate::ui::settings::{SettingsWindow, Target};
 
 const HIT_HOVER_OPACITY: f32 = 0.05;
-
-/// Where a result leads.
-#[derive(Clone, PartialEq, Debug)]
-pub(in crate::ui::settings) enum Destination {
-    Page(Page),
-    /// The Shortcuts page, filtered to the shortcut with this name.
-    Shortcut(&'static str),
-    Project(Host, PathBuf),
-}
-
-impl Destination {
-    /// Results are grouped by where they lead, in the order of the navigation.
-    fn group(&self) -> Option<Page> {
-        match self {
-            Destination::Page(page) => Some(*page),
-            Destination::Shortcut(_) => Some(Page::Shortcuts),
-            Destination::Project(..) => None,
-        }
-    }
-}
-
-/// Something the settings search can find: what its result shows and where it leads.
-pub(in crate::ui::settings) struct Findable {
-    pub(in crate::ui::settings) title: SharedString,
-    pub(in crate::ui::settings) detail: SharedString,
-    /// The shortcut's keys, shown beside its result.
-    pub(in crate::ui::settings) keys: Option<SharedString>,
-    pub(in crate::ui::settings) destination: Destination,
-    /// A page itself, rather than something on it: found by its name, it leads the results.
-    is_page: bool,
-    entry: Entry,
-}
-
-impl Findable {
-    /// A page itself, by its name and description.
-    pub(in crate::ui::settings) fn page(page: Page) -> Self {
-        Self {
-            is_page: true,
-            ..Self::new(
-                page.label(),
-                page.description(),
-                &[],
-                Destination::Page(page),
-            )
-        }
-    }
-
-    /// A setting of `page`, by the words of its row.
-    pub(in crate::ui::settings) fn setting(page: Page, item: &Item) -> Self {
-        Self::new(
-            item.title,
-            item.description,
-            item.keywords,
-            Destination::Page(page),
-        )
-    }
-
-    pub(in crate::ui::settings) fn new(
-        title: impl Into<SharedString>,
-        detail: impl Into<SharedString>,
-        keywords: &[&str],
-        destination: Destination,
-    ) -> Self {
-        let (title, detail): (SharedString, SharedString) = (title.into(), detail.into());
-        let entry = keywords.iter().fold(
-            Entry::default().title(&title).text(&detail),
-            |entry, word| entry.text(word),
-        );
-        Self {
-            title,
-            detail,
-            keys: None,
-            destination,
-            is_page: false,
-            entry,
-        }
-    }
-
-    /// A shortcut, found by the words and keys of `entry`.
-    pub(in crate::ui::settings) fn shortcut(
-        label: &'static str,
-        category: &'static str,
-        keys: Option<SharedString>,
-        entry: Entry,
-    ) -> Self {
-        Self {
-            title: label.into(),
-            detail: category.into(),
-            keys,
-            destination: Destination::Shortcut(label),
-            is_page: false,
-            entry,
-        }
-    }
-}
-
-/// How directly a result answers the query: a page found by its name, a setting by its
-/// name, or something found by its description.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Tier {
-    PageName,
-    Name,
-    Description,
-}
-
-/// The findables `query` matches, grouped by where they lead. Groups come by their best
-/// result's tier, then in the order of the navigation with projects last; within a group,
-/// by tier, then in their own order.
-fn find<'a>(query: &Query, findables: &'a [Findable]) -> Vec<&'a Findable> {
-    let order: Vec<Page> = Page::SECTIONS
-        .iter()
-        .flat_map(|(_, pages)| pages.iter().copied())
-        .collect();
-    let group = |findable: &Findable| {
-        findable
-            .destination
-            .group()
-            .and_then(|page| order.iter().position(|listed| *listed == page))
-            .unwrap_or(order.len())
-    };
-    let hits: Vec<(usize, Tier, usize, &Findable)> = findables
-        .iter()
-        .enumerate()
-        .filter(|(_, findable)| findable.entry.matches(query))
-        .map(|(ix, findable)| {
-            let tier = match (findable.entry.matches_title(query), findable.is_page) {
-                (true, true) => Tier::PageName,
-                (true, false) => Tier::Name,
-                (false, _) => Tier::Description,
-            };
-            (group(findable), tier, ix, findable)
-        })
-        .collect();
-    let mut best = vec![Tier::Description; order.len() + 1];
-    for (group, tier, ..) in &hits {
-        best[*group] = best[*group].min(*tier);
-    }
-    let mut hits = hits;
-    hits.sort_by_key(|(group, tier, ix, _)| (best[*group], *group, *tier, *ix));
-    hits.into_iter().map(|(.., findable)| findable).collect()
-}
 
 /// Every findable setting, shortcut and project, page by page.
 fn findables(cx: &App) -> Vec<Findable> {
@@ -329,81 +186,9 @@ impl SettingsWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Destination, Findable, find, static_findables};
+    use super::static_findables;
     use crate::ui::settings::page::Page;
-    use crate::ui::settings::search::Query;
-    use gpui_kit::OperatingSystem;
-
-    const MAC: OperatingSystem = OperatingSystem::Mac;
-
-    fn query(text: &str) -> Query {
-        Query::parse(text, MAC).expect("a query that is not blank")
-    }
-
-    #[test]
-    fn results_follow_the_navigation_and_put_names_first() {
-        let findables = vec![
-            Findable::new(
-                "Project zeta",
-                "Font",
-                &[],
-                Destination::Project(Default::default(), "/zeta".into()),
-            ),
-            Findable::new(
-                "Option as Meta",
-                "Uses the font of the terminal",
-                &[],
-                Destination::Page(Page::Terminal),
-            ),
-            Findable::new(
-                "Font size",
-                "Text size in every terminal tab",
-                &[],
-                Destination::Page(Page::Terminal),
-            ),
-            Findable::new(
-                "UI font",
-                "Menus, panels and dialogs",
-                &[],
-                Destination::Page(Page::Appearance),
-            ),
-        ];
-        let titles: Vec<_> = find(&query("font"), &findables)
-            .iter()
-            .map(|hit| hit.title.to_string())
-            .collect();
-        assert_eq!(
-            titles,
-            ["UI font", "Font size", "Option as Meta", "Project zeta"]
-        );
-    }
-
-    #[test]
-    fn a_page_found_by_its_name_leads_and_description_matches_trail() {
-        let findables = vec![
-            Findable::new(
-                "Copy lines for agent",
-                "Workspace",
-                &[],
-                Destination::Shortcut("Copy lines for agent"),
-            ),
-            Findable::new(
-                "Software updates",
-                "Finish active agent sessions first",
-                &[],
-                Destination::Page(Page::Updates),
-            ),
-            Findable::page(Page::Agents),
-        ];
-        let titles: Vec<_> = find(&query("agent"), &findables)
-            .iter()
-            .map(|hit| hit.title.to_string())
-            .collect();
-        assert_eq!(
-            titles,
-            ["Agents", "Copy lines for agent", "Software updates"]
-        );
-    }
+    use crate::ui::settings::search::Destination;
 
     #[test]
     fn every_page_has_findable_settings_with_distinct_names() {
