@@ -1,0 +1,157 @@
+//! The settings navigation: the fixed pages by section, then one item per project.
+
+use gpui_kit::component::{ActiveTheme as _, Icon, TITLE_BAR_HEIGHT, h_flex, v_flex};
+use gpui_kit::*;
+
+use super::{Page, SettingsWindow, View};
+use crate::app::AppState;
+use crate::ui::hover::{Hover, SmoothHoverBg as _};
+use crate::ui::project_badge;
+
+const NAV_WIDTH: Pixels = px(232.);
+const NAV_BADGE: Pixels = px(14.);
+const NAV_HOVER_OPACITY: f32 = 0.05;
+const NAV_SELECTED_OPACITY: f32 = 0.09;
+
+impl SettingsWindow {
+    pub(super) fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let mut sections: Vec<Div> = Page::SECTIONS
+            .iter()
+            .map(|(title, pages)| {
+                nav_section(title, cx).children(
+                    pages
+                        .iter()
+                        .map(|page| self.render_nav_item(*page, window, cx)),
+                )
+            })
+            .collect();
+        let projects = self.render_nav_projects(window, cx);
+        if !projects.is_empty() {
+            sections.push(nav_section("Projects", cx).children(projects));
+        }
+        let theme = cx.theme();
+        v_flex()
+            .id("settings-navigation")
+            .w(NAV_WIDTH)
+            .h_full()
+            .flex_none()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            // The window's traffic lights and the draggable title bar sit over this strip.
+            .child(div().h(TITLE_BAR_HEIGHT).flex_none())
+            .child(
+                v_flex()
+                    .id("settings-navigation-list")
+                    .tab_group()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .pt_1()
+                    .pb_3()
+                    .gap_4()
+                    .children(sections),
+            )
+    }
+
+    fn render_nav_item(
+        &self,
+        page: Page,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = ("settings-nav-page", page as usize);
+        let hover = Hover::new(id, window, cx);
+        let selected = matches!(self.view, View::Page(shown) if shown == page);
+        nav_item(id, selected, &hover, cx)
+            .role(Role::Button)
+            .aria_label(page.label())
+            .tab_index(0)
+            .child(Icon::new(page.icon()).size_4())
+            .child(page.label())
+            // Enter and Space on the focused item arrive as this click too.
+            .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
+    }
+
+    /// One item per project, the Projects section of the navigation.
+    fn render_nav_projects(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let shown = self.shown_project(cx);
+        let projects = AppState::get(cx).projects.read(cx);
+        let items: Vec<_> = projects
+            .items
+            .iter()
+            .enumerate()
+            .map(|(ix, project)| {
+                let selected = shown
+                    .as_ref()
+                    .is_some_and(|(host, path)| *host == project.host && *path == project.path);
+                let badge = project_badge::render(
+                    &project.identity,
+                    &project.name,
+                    project_badge::color(&project.identity, ix),
+                    NAV_BADGE,
+                );
+                (
+                    ix,
+                    (project.host.clone(), project.path.clone()),
+                    project.name.clone(),
+                    badge,
+                    selected,
+                )
+            })
+            .collect();
+        items
+            .into_iter()
+            .map(|(ix, path, name, badge, selected)| {
+                let id = ("settings-nav-project", ix);
+                let hover = Hover::new(id, window, cx);
+                nav_item(id, selected, &hover, cx)
+                    .child(badge)
+                    .child(div().min_w_0().truncate().child(name))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_project(path.clone(), window, cx)
+                    }))
+            })
+            .collect()
+    }
+}
+
+/// A titled group of navigation items.
+fn nav_section(title: &str, cx: &App) -> Div {
+    v_flex().flex_none().gap_0p5().child(
+        div()
+            .px_2()
+            .pb_1()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(cx.theme().muted_foreground)
+            .child(title.to_owned()),
+    )
+}
+
+/// The row every navigation item shares: a selected item keeps its surface, the others are
+/// clear until hovered.
+fn nav_item(id: impl Into<ElementId>, selected: bool, hover: &Hover, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let fg = theme.sidebar_foreground;
+    h_flex()
+        .id(id)
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .cursor_pointer()
+        .text_sm()
+        .text_color(if selected { fg } else { theme.muted_foreground })
+        .hover_bg(
+            hover,
+            fg.opacity(if selected { NAV_SELECTED_OPACITY } else { 0. }),
+            fg.opacity(NAV_HOVER_OPACITY),
+        )
+        .focus_visible(move |style| style.bg(fg.opacity(NAV_SELECTED_OPACITY)))
+}

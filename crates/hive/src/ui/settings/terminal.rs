@@ -16,7 +16,8 @@ use hive_core::settings::{
     TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
 };
 
-use super::{font_size_stepper, setting_row, setting_title};
+use super::stepper::stepper;
+use super::{setting_row, setting_title};
 use crate::app::AppState;
 use crate::state::notifications::Notifications;
 use crate::ui::agent_logo;
@@ -59,7 +60,7 @@ pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     )
                 })
         });
-    let stepper = font_size_stepper(
+    let font_size_stepper = stepper(
         "terminal-font-size",
         font_size,
         TERMINAL_FONT_SIZE_MIN..=TERMINAL_FONT_SIZE_MAX,
@@ -110,7 +111,7 @@ pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
         cx,
     )).child(setting_row(
         setting_title("Font size", "Text size in every terminal tab.", cx),
-        stepper,
+        font_size_stepper,
         cx,
     ))
 }

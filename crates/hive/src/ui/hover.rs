@@ -19,6 +19,9 @@ const HOVER_DURATION: Duration = Duration::from_millis(140);
 pub(crate) const WIDE_HOVER_DURATION: Duration = Duration::from_millis(240);
 /// How much of the primary color stays under the pointer; the rest is the page background.
 const PRIMARY_HOVER_WEIGHT: f32 = 0.85;
+/// The surface an unselected segment gets under the pointer and while pressed.
+const SEGMENT_HOVER_OPACITY: f32 = 0.06;
+const SEGMENT_ACTIVE_OPACITY: f32 = 0.1;
 
 /// The eased hover state of one element, sampled for the frame being rendered.
 #[derive(Clone)]
@@ -148,6 +151,11 @@ pub(crate) enum ButtonLook {
     Primary,
     Danger,
     Info,
+    /// One choice of a segmented control: the selected one is raised on the page background,
+    /// the others are muted text on the track.
+    Segment {
+        selected: bool,
+    },
 }
 
 impl ButtonLook {
@@ -203,6 +211,24 @@ impl ButtonLook {
                 active_bg: theme.button_primary_active,
                 border: None,
             },
+            Self::Segment { selected: true } => ButtonColors {
+                idle_bg: theme.background,
+                hover_bg: theme.background,
+                idle_fg: theme.foreground,
+                hover_fg: theme.foreground,
+                active_bg: theme.background,
+                border: Some(theme.border),
+            },
+            // The transparent border keeps every segment the size of the selected one, so the
+            // labels do not shift when the choice moves.
+            Self::Segment { selected: false } => ButtonColors {
+                idle_bg: theme.transparent,
+                hover_bg: theme.foreground.opacity(SEGMENT_HOVER_OPACITY),
+                idle_fg: theme.muted_foreground,
+                hover_fg: theme.foreground,
+                active_bg: theme.foreground.opacity(SEGMENT_ACTIVE_OPACITY),
+                border: Some(theme.transparent),
+            },
         }
     }
 
@@ -213,6 +239,8 @@ impl ButtonLook {
             Self::Primary => button.primary(),
             Self::Danger => button.danger(),
             Self::Info => button.info(),
+            Self::Segment { selected: true } => button.outline(),
+            Self::Segment { selected: false } => button.ghost(),
         }
     }
 }

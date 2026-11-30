@@ -1,4 +1,5 @@
-use super::{font_size_stepper, setting_row, setting_title};
+use super::stepper::stepper;
+use super::{setting_row, setting_title};
 use crate::{
     app::AppState,
     ui::hover::{ButtonLook, Hover, SmoothButton as _},
@@ -62,7 +63,7 @@ pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
             }
         });
     let font_store = store.clone();
-    let font = font_size_stepper(
+    let font = stepper(
         "files-font-size",
         settings.font_size(),
         11.0..=20.0,

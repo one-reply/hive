@@ -5,47 +5,40 @@ mod ai;
 mod appearance;
 mod files;
 mod git;
+mod nav;
+mod page;
 mod pipelines;
 mod project;
+mod section;
+mod segmented;
 mod shortcuts;
+mod stepper;
 mod terminal;
 mod updates;
 
 use hive_core::host::Host;
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Root;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, TitleBar, h_flex, v_flex,
-};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppState;
-use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _};
-use crate::ui::project_badge;
 use ai::AiPage;
 use appearance::AppearancePage;
+use page::Page;
 use project::ProjectPage;
 use shortcuts::ShortcutsPage;
 
 actions!(hive, [OpenSettings]);
 
-const WINDOW_WIDTH: Pixels = px(880.);
-const WINDOW_HEIGHT: Pixels = px(600.);
+const WINDOW_WIDTH: Pixels = px(960.);
+const WINDOW_HEIGHT: Pixels = px(680.);
 const WINDOW_MIN_WIDTH: Pixels = px(640.);
 const WINDOW_MIN_HEIGHT: Pixels = px(420.);
-const NAV_WIDTH: Pixels = px(220.);
-const NAV_BADGE: Pixels = px(14.);
-const NAV_HOVER_OPACITY: f32 = 0.05;
-const NAV_SELECTED_OPACITY: f32 = 0.09;
-const PAGE_MAX_WIDTH: Pixels = px(680.);
-const STEPPER_VALUE_WIDTH: Pixels = px(32.);
-/// Font sizes change by whole pixels.
-const FONT_SIZE_STEP: f32 = 1.;
+/// The page is a column of text, so its width follows the UI font size (rem); the
+/// navigation keeps a fixed width like the main window's panels.
+const PAGE_MAX_WIDTH: Rems = rems(44.);
 
 /// `cmd-,` (bound in `ui::keymap`) opens the settings from any window.
 pub fn init(cx: &mut App) {
@@ -146,83 +139,6 @@ fn settings_window(cx: &App) -> Option<WindowHandle<Root>> {
             root.read(cx)
                 .is_ok_and(|root| root.view().clone().downcast::<SettingsWindow>().is_ok())
         })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Appearance,
-    Shortcuts,
-    Terminal,
-    Ai,
-    Git,
-    Pipelines,
-    Files,
-    Updates,
-}
-
-impl Page {
-    /// The navigation: section titles and their pages, in order.
-    const SECTIONS: [(&'static str, &'static [Page]); 2] = [
-        (
-            "Application",
-            &[Page::Appearance, Page::Shortcuts, Page::Updates],
-        ),
-        (
-            "Workspace",
-            &[
-                Page::Terminal,
-                Page::Ai,
-                Page::Git,
-                Page::Pipelines,
-                Page::Files,
-            ],
-        ),
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Page::Appearance => "Appearance",
-            Page::Shortcuts => "Shortcuts",
-            Page::Terminal => "Terminal",
-            Page::Ai => "AI",
-            Page::Git => "Git",
-            Page::Pipelines => "Pipelines",
-            Page::Files => "Files",
-            Page::Updates => "Updates",
-        }
-    }
-
-    fn description(self) -> &'static str {
-        match self {
-            Page::Appearance => "Theme, fonts and scrollbars of every Hive window.",
-            Page::Shortcuts => {
-                "Keyboard shortcuts of the main window. Click Edit and press new keys."
-            }
-            Page::Terminal => "Terminal appearance and the default CLI agent.",
-            Page::Git => "Hosting accounts and commit generation.",
-            Page::Pipelines => {
-                "Dictation of tasks, and reusable prompts for the stages of your templates."
-            }
-            Page::Files => "File appearance and navigation for every local worktree.",
-            Page::Updates => "Your version of Hive and software updates.",
-            Page::Ai => {
-                "Connect LLM providers. Keys are verified online and stored in macOS Keychain."
-            }
-        }
-    }
-
-    fn icon(self) -> Lucide {
-        match self {
-            Page::Appearance => Lucide::Palette,
-            Page::Shortcuts => Lucide::Keyboard,
-            Page::Terminal => Lucide::SquareTerminal,
-            Page::Ai => Lucide::Sparkles,
-            Page::Git => Lucide::GitBranch,
-            Page::Pipelines => Lucide::Workflow,
-            Page::Files => Lucide::Folder,
-            Page::Updates => Lucide::Download,
-        }
-    }
 }
 
 /// What the right side shows: a fixed page or one project's page.
@@ -350,134 +266,7 @@ impl SettingsWindow {
         }
     }
 
-    fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut sections: Vec<Div> = Page::SECTIONS
-            .iter()
-            .map(|(title, pages)| {
-                nav_section(title, cx).children(
-                    pages
-                        .iter()
-                        .map(|page| self.render_nav_item(*page, window, cx)),
-                )
-            })
-            .collect();
-        let projects = self.render_nav_projects(window, cx);
-        if !projects.is_empty() {
-            sections.push(nav_section("Projects", cx).children(projects));
-        }
-        let theme = cx.theme();
-        v_flex()
-            .id("settings-navigation")
-            .tab_group()
-            .w(NAV_WIDTH)
-            .h_full()
-            .overflow_y_scroll()
-            .flex_none()
-            .px_2()
-            .py_3()
-            .gap_5()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
-            .children(sections)
-    }
-
-    fn render_nav_item(
-        &self,
-        page: Page,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let hover = Hover::new(page.label(), window, cx);
-        let theme = cx.theme();
-        let (fg, muted) = (theme.sidebar_foreground, theme.muted_foreground);
-        let selected = matches!(self.view, View::Page(shown) if shown == page);
-        h_flex()
-            .id(page.label())
-            .role(Role::Button)
-            .aria_label(page.label())
-            .tab_index(0)
-            .gap_2()
-            .px_3()
-            .py_1p5()
-            .rounded_lg()
-            .cursor_pointer()
-            .text_sm()
-            .text_color(if selected { fg } else { muted })
-            .hover_bg(
-                &hover,
-                nav_idle_bg(selected, fg),
-                fg.opacity(NAV_HOVER_OPACITY),
-            )
-            .focus_visible(|style| style.bg(fg.opacity(NAV_SELECTED_OPACITY)))
-            .child(Icon::new(page.icon()).size_4())
-            .child(page.label())
-            // Enter and Space on the focused item arrive as this click too.
-            .on_click(cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)))
-    }
-
-    /// One nav item per project, the Projects section of the navigation.
-    fn render_nav_projects(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        let shown = self.shown_project(cx);
-        let theme = cx.theme();
-        let (fg, muted) = (theme.sidebar_foreground, theme.muted_foreground);
-        let projects = AppState::get(cx).projects.read(cx);
-        let items: Vec<_> = projects
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, project)| {
-                let selected = shown
-                    .as_ref()
-                    .is_some_and(|(host, path)| *host == project.host && *path == project.path);
-                let badge = project_badge::render(
-                    &project.identity,
-                    &project.name,
-                    project_badge::color(&project.identity, ix),
-                    NAV_BADGE,
-                );
-                (
-                    ix,
-                    (project.host.clone(), project.path.clone()),
-                    project.name.clone(),
-                    badge,
-                    selected,
-                )
-            })
-            .collect();
-        items
-            .into_iter()
-            .map(|(ix, path, name, badge, selected)| {
-                let hover = Hover::new(("nav-project", ix), window, cx);
-                h_flex()
-                    .id(("nav-project", ix))
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .rounded_lg()
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(if selected { fg } else { muted })
-                    .hover_bg(
-                        &hover,
-                        nav_idle_bg(selected, fg),
-                        fg.opacity(NAV_HOVER_OPACITY),
-                    )
-                    .child(badge)
-                    .child(div().min_w_0().truncate().child(name))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_project(path.clone(), window, cx)
-                    }))
-            })
-            .collect()
-    }
-
-    fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = cx.theme().muted_foreground;
+    fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (title, description, body): (SharedString, SharedString, AnyElement) = match &self.view
         {
             View::Page(page) => {
@@ -505,78 +294,58 @@ impl SettingsWindow {
                 (name.into(), path.into(), project.clone().into_any_element())
             }
         };
-        div()
-            .id("settings-page")
+        v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
+            // Under the draggable title bar: nothing to click there.
+            .child(div().h(TITLE_BAR_HEIGHT).flex_none())
             .child(
-                v_flex()
-                    .w_full()
-                    .max_w(PAGE_MAX_WIDTH)
-                    .px_8()
-                    .py_6()
-                    .gap_4()
+                div()
+                    .id("settings-page")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .child(
                         v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(div().text_sm().text_color(muted).child(description)),
-                    )
-                    .child(body),
+                            .w_full()
+                            .max_w(PAGE_MAX_WIDTH)
+                            .mx_auto()
+                            .px_8()
+                            .pt_2()
+                            .pb_10()
+                            .gap_6()
+                            .child(section::page_header(title, description, None, cx))
+                            .child(body),
+                    ),
             )
     }
 }
 
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let nav = self.render_nav(window, cx).into_any_element();
+        let nav = self.render_nav(window, cx);
+        let page = self.render_page(window, cx);
         let theme = cx.theme();
-        let (bg, fg) = (theme.background, theme.foreground);
-        v_flex()
+        div()
+            .relative()
             .size_full()
-            .bg(bg)
-            .text_color(fg)
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(h_flex().size_full().child(nav).child(page))
+            // Last, so it lies over both columns' top strips: it moves and zooms the window
+            // and makes room for the traffic lights, as in the main window.
             .child(
-                TitleBar::new()
-                    .bg(bg)
-                    .child(div().text_sm().child("Settings")),
-            )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(nav)
-                    .child(self.render_page(window, cx)),
+                div().absolute().top_0().left_0().right_0().occlude().child(
+                    TitleBar::new()
+                        .bg(theme.transparent)
+                        .border_color(theme.transparent),
+                ),
             )
     }
 }
 
-/// A titled group of navigation items.
-fn nav_section(title: &str, cx: &App) -> Div {
-    v_flex().flex_none().gap_0p5().child(
-        div()
-            .px_3()
-            .pb_1()
-            .text_xs()
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(cx.theme().muted_foreground)
-            .child(title.to_uppercase()),
-    )
-}
-
 /// One setting: its title block on the left, its control on the right.
-/// A selected nav item keeps its surface; the others are clear until hovered.
-fn nav_idle_bg(selected: bool, fg: Hsla) -> Hsla {
-    fg.opacity(if selected { NAV_SELECTED_OPACITY } else { 0. })
-}
-
 fn setting_row(title: impl IntoElement, control: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .justify_between()
@@ -605,70 +374,4 @@ fn setting_title(
                 .text_color(cx.theme().muted_foreground)
                 .child(description.into()),
         )
-}
-
-/// `− 16 +` with a reset button while the size differs from `default`.
-fn font_size_stepper(
-    id: &'static str,
-    value: f32,
-    range: RangeInclusive<f32>,
-    default: f32,
-    set: impl Fn(f32, &mut App) + Clone + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) -> Div {
-    let [decrease_hover, increase_hover, reset_hover] =
-        [0usize, 1, 2].map(|ix| Hover::new((id, ix), window, cx));
-    let step = |delta: f32, ix: usize, icon: Lucide, disabled: bool, hover: &Hover| {
-        let set = set.clone();
-        Button::new((id, ix))
-            .cursor_pointer()
-            .small()
-            .icon(icon)
-            .tooltip(if delta < 0. {
-                "Decrease font size"
-            } else {
-                "Increase font size"
-            })
-            .disabled(disabled)
-            .on_click(move |_, _, cx| set(value + delta, cx))
-            .smooth_hover(ButtonLook::Ghost, &hover.clone().enabled(!disabled), cx)
-    };
-    let (at_min, at_max) = (value <= *range.start(), value >= *range.end());
-    h_flex()
-        .gap_1()
-        .items_center()
-        .child(step(
-            -FONT_SIZE_STEP,
-            0,
-            Lucide::Minus,
-            at_min,
-            &decrease_hover,
-        ))
-        .child(
-            div()
-                .w(STEPPER_VALUE_WIDTH)
-                .text_center()
-                .text_sm()
-                .child(format!("{value:.0}")),
-        )
-        .child(step(
-            FONT_SIZE_STEP,
-            1,
-            Lucide::Plus,
-            at_max,
-            &increase_hover,
-        ))
-        .when(value != default, |el| {
-            let set = set.clone();
-            el.child(
-                Button::new((id, 2usize))
-                    .cursor_pointer()
-                    .small()
-                    .icon(Lucide::RotateCcw)
-                    .tooltip("Reset to default")
-                    .on_click(move |_, _, cx| set(default, cx))
-                    .smooth_hover(ButtonLook::Ghost, &reset_hover, cx),
-            )
-        })
 }
