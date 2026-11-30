@@ -1,166 +1,153 @@
 //! One keyboard-first destination list for workspaces and agent attention.
 use super::*;
+use crate::ui::key_hint;
 use gpui_kit::component::{
     IndexPath,
     list::{List, ListDelegate, ListItem, ListState},
-    tooltip::Tooltip,
 };
 
 pub(super) mod attention;
+mod destinations;
+mod row;
 use attention::Attention;
+use destinations::{Header, Row, Section, Target};
+use hive_core::projects::Worktree;
+use std::path::Path;
 
 pub(super) const WIDTH: Pixels = px(600.);
 pub(super) const HEIGHT: Pixels = px(420.);
 
-struct Destination {
-    host: Host,
-    label: String,
-    project: PathBuf,
-    worktree: Option<PathBuf>,
-    session: Option<EntityId>,
-    pipeline: Option<u64>,
-    attention: Option<Attention>,
-}
-
 struct Destinations {
     attention: bool,
     query: String,
-    entries: Vec<Destination>,
+    sections: Vec<Section>,
     selected: Option<IndexPath>,
 }
 
 impl Destinations {
     fn refresh(&mut self, cx: &App) {
-        let app = AppState::get(cx);
-        let agents = app.agents.read(cx);
-        self.entries.clear();
-        for project in &app.projects.read(cx).items {
-            if !self.attention {
-                self.entries.push(Destination {
-                    host: project.host.clone(),
-                    label: format!("Project · {}", project.name),
-                    project: project.path.clone(),
-                    worktree: project.worktrees.first().map(|w| w.path.clone()),
-                    session: None,
-                    pipeline: None,
-                    attention: None,
-                });
-            }
-            let paths: Vec<_> = if project.worktrees.is_empty() {
-                vec![(&project.path, None)]
-            } else {
-                project
-                    .worktrees
-                    .iter()
-                    .map(|w| (&w.path, Some(w)))
-                    .collect()
-            };
-            for (path, worktree) in paths {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                if !self.attention && worktree.is_some() {
-                    self.entries.push(Destination {
-                        host: project.host.clone(),
-                        label: format!("{} / {name}", project.name),
-                        project: project.path.clone(),
-                        worktree: worktree.map(|w| w.path.clone()),
-                        session: None,
-                        pipeline: None,
-                        attention: None,
-                    });
-                }
-                for session in agents.sessions(&project.host, path) {
-                    if app
-                        .pipelines
-                        .read(cx)
-                        .ticket_for_session(session.session)
-                        .is_some()
-                        || (self.attention && !session.unread)
-                    {
-                        continue;
-                    }
-                    let status = if !project.host.is_local() {
-                        "SSH · status unavailable".to_owned()
-                    } else if session.reported {
-                        session.status.label().to_owned()
-                    } else {
-                        format!("{} · estimated", session.status.label())
-                    };
-                    let title = session.title.as_deref().unwrap_or(session.kind.name());
-                    let attention = self
-                        .attention
-                        .then(|| Attention::new(project, worktree, session));
-                    let label = attention.as_ref().map_or_else(
-                        || format!("{} / {name} · {title} · {status}", project.name),
-                        Attention::label,
-                    );
-                    self.entries.push(Destination {
-                        host: project.host.clone(),
-                        label,
-                        project: project.path.clone(),
-                        worktree: worktree.map(|w| w.path.clone()),
-                        session: Some(session.session),
-                        pipeline: None,
-                        attention,
-                    });
-                }
-            }
-        }
-        let pipelines = app.pipelines.read(cx);
-        let library = &app.store.read(cx).state.pipelines;
-        for (_, session) in agents.all() {
-            if self.attention && !session.unread {
-                continue;
-            }
-            let Some(t) = pipelines.ticket_for_session(session.session) else {
-                continue;
-            };
-            let Some(run) = library.runs.iter().find(|r| r.id() == t.run) else {
-                continue;
-            };
-            let Some(project) = app.projects.read(cx).project(&Host::Local, run.owner()) else {
-                continue;
-            };
-            self.entries.push(Destination {
-                host: Host::Local,
-                project: run.owner().to_path_buf(),
-                worktree: None,
-                session: Some(session.session),
-                pipeline: None,
-                label: format!(
-                    "Pipeline · {} · {} · {} · {}",
-                    project.name,
-                    run.task(),
-                    session.kind.name(),
-                    session.status.label()
-                ),
-                attention: None,
-            });
-        }
-        if self.attention {
-            for (id, path, status) in app.pipelines.read(cx).attention(cx) {
-                if let Some(project) = app.projects.read(cx).project(&Host::Local, &path) {
-                    self.entries.push(Destination {
-                        host: Host::Local,
-                        project: path,
-                        worktree: None,
-                        session: None,
-                        label: format!("Pipeline · {} · {status}", project.name),
-                        pipeline: Some(id),
-                        attention: None,
-                    });
-                }
-            }
-        }
-        let query = self.query.to_lowercase();
-        self.entries
-            .retain(|entry| entry.label.to_lowercase().contains(&query));
+        let sections = match self.attention {
+            true => attention_sections(cx),
+            false => workspace_sections(cx),
+        };
+        self.sections = destinations::filter(sections, &self.query);
     }
+
+    fn row(&self, ix: IndexPath) -> Option<&Row> {
+        self.sections.get(ix.section)?.rows.get(ix.row)
+    }
+}
+
+/// One section per project, as in the sidebar, then the agents working on pipeline steps.
+fn workspace_sections(cx: &App) -> Vec<Section> {
+    let app = AppState::get(cx);
+    let projects = app.projects.read(cx);
+    let agents = app.agents.read(cx);
+    let pipelines = app.pipelines.read(cx);
+    let mut sections: Vec<Section> = projects
+        .items
+        .iter()
+        .enumerate()
+        .map(|(position, project)| {
+            destinations::project_section(
+                position,
+                project,
+                |worktree| projects.is_selected(&project.host, &project.path, worktree),
+                |path| {
+                    agents
+                        .sessions(&project.host, path)
+                        .iter()
+                        .filter(|session| pipelines.ticket_for_session(session.session).is_none())
+                        .collect()
+                },
+            )
+        })
+        .collect();
+    let rows = pipeline_rows(false, cx);
+    if !rows.is_empty() {
+        sections.push(Section {
+            header: Some(Header::Pipelines),
+            rows,
+        });
+    }
+    sections
+}
+
+/// Unread agent reports, then pipeline agents and gates waiting for the user.
+fn attention_sections(cx: &App) -> Vec<Section> {
+    let app = AppState::get(cx);
+    let agents = app.agents.read(cx);
+    let pipelines = app.pipelines.read(cx);
+    let projects = app.projects.read(cx);
+    let mut rows = Vec::new();
+    for project in &projects.items {
+        let checkouts: Vec<(&Path, Option<&Worktree>)> = if project.worktrees.is_empty() {
+            vec![(&project.path, None)]
+        } else {
+            project
+                .worktrees
+                .iter()
+                .map(|worktree| (worktree.path.as_path(), Some(worktree)))
+                .collect()
+        };
+        for (path, worktree) in checkouts {
+            for session in agents.sessions(&project.host, path) {
+                if !session.unread || pipelines.ticket_for_session(session.session).is_some() {
+                    continue;
+                }
+                let attention = Attention::new(project, worktree, session);
+                rows.push(destinations::attention_row(attention, session.session));
+            }
+        }
+    }
+    rows.extend(pipeline_rows(true, cx));
+    for (id, path, status) in pipelines.attention(cx) {
+        if let Some(project) = projects.project(&Host::Local, &path) {
+            rows.push(destinations::gate_row(
+                id,
+                &project.name,
+                &status.to_string(),
+            ));
+        }
+    }
+    vec![Section { header: None, rows }]
+}
+
+fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
+    let app = AppState::get(cx);
+    let pipelines = app.pipelines.read(cx);
+    let library = &app.store.read(cx).state.pipelines;
+    let projects = app.projects.read(cx);
+    let mut rows = Vec::new();
+    for (_, session) in app.agents.read(cx).all() {
+        if unread_only && !session.unread {
+            continue;
+        }
+        let Some(ticket) = pipelines.ticket_for_session(session.session) else {
+            continue;
+        };
+        let Some(run) = library.runs.iter().find(|r| r.id() == ticket.run) else {
+            continue;
+        };
+        let Some(project) = projects.project(&Host::Local, run.owner()) else {
+            continue;
+        };
+        rows.push(destinations::pipeline_row(
+            &project.name,
+            run.task(),
+            session,
+        ));
+    }
+    rows
 }
 
 impl ListDelegate for Destinations {
     type Item = ListItem;
-    fn items_count(&self, _: usize, _: &App) -> usize {
-        self.entries.len()
+    fn sections_count(&self, _: &App) -> usize {
+        self.sections.len().max(1)
+    }
+    fn items_count(&self, section: usize, _: &App) -> usize {
+        self.sections.get(section).map_or(0, |s| s.rows.len())
     }
     fn render_item(
         &mut self,
@@ -168,17 +155,17 @@ impl ListDelegate for Destinations {
         _: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
-        let entry = self.entries.get(ix.row)?;
-        let item = ListItem::new(ix.row).accessibility_label(entry.label.clone());
-        let tooltip = entry.label.clone();
-        Some(match &entry.attention {
-            Some(attention) => item
-                .cursor_pointer()
-                .py_0()
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-                .child(attention.render(cx)),
-            None => item.child(div().truncate().child(entry.label.clone())),
-        })
+        let id = SharedString::from(format!("destination:{}:{}", ix.section, ix.row));
+        Some(row::render(self.row(ix)?, id, cx))
+    }
+    fn render_section_header(
+        &mut self,
+        section: usize,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<impl IntoElement> {
+        let header = self.sections.get(section)?.header.as_ref()?;
+        Some(row::header(header, cx))
     }
     fn set_selected_index(
         &mut self,
@@ -199,29 +186,36 @@ impl ListDelegate for Destinations {
         Task::ready(())
     }
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
-        let Some(entry) = self.selected.and_then(|ix| self.entries.get(ix.row)) else {
+        let Some(target) = self
+            .selected
+            .and_then(|ix| self.row(ix))
+            .map(|row| row.target.clone())
+        else {
             return;
         };
-        let project = entry.project.clone();
-        let host = entry.host.clone();
-        let worktree = entry.worktree.clone();
-        let session = entry.session;
-        let pipeline = entry.pipeline;
         window.close_dialog(cx);
         // Run after the dialog returns focus; otherwise it would steal focus from the pane.
         window.defer(cx, move |_, cx| {
             let app = AppState::get(cx);
-            if let Some(id) = pipeline {
-                app.pipelines.clone().update(cx, |p, cx| p.reveal(id, cx));
-                return;
-            }
-            let (projects, agents) = (app.projects.clone(), app.agents.clone());
-            if let Some(session) = session {
-                agents.update(cx, |agents, cx| agents.reveal(session, cx));
-            } else {
-                projects.update(cx, |projects, cx| {
-                    projects.select(&host, &project, worktree.as_deref(), cx)
-                });
+            match target {
+                Target::Pipeline(id) => {
+                    let pipelines = app.pipelines.clone();
+                    pipelines.update(cx, |p, cx| p.reveal(id, cx));
+                }
+                Target::Session(session) => {
+                    let agents = app.agents.clone();
+                    agents.update(cx, |agents, cx| agents.reveal(session, cx));
+                }
+                Target::Workspace {
+                    host,
+                    project,
+                    worktree,
+                } => {
+                    let projects = app.projects.clone();
+                    projects.update(cx, |projects, cx| {
+                        projects.select(&host, &project, worktree.as_deref(), cx)
+                    });
+                }
             }
         });
     }
@@ -243,7 +237,7 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
     let mut delegate = Destinations {
         attention,
         query: String::new(),
-        entries: Vec::new(),
+        sections: Vec::new(),
         selected: None,
     };
     delegate.refresh(cx);
@@ -289,15 +283,36 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
             } else {
                 "Search projects, worktrees, agents…"
             }))
-            .when(attention, |dialog| {
-                dialog.child(
+            .map(|dialog| match attention {
+                true => dialog.child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child("Select a notification to open the run or terminal."),
-                )
+                ),
+                false => dialog.child(key_hints(cx)),
             })
     });
+}
+
+/// How to move through the list and open a row, under it; the dialog has its own close button.
+fn key_hints(cx: &App) -> impl IntoElement {
+    let hint = |keys: &'static [&'static str], text: &'static str| {
+        h_flex()
+            .gap_1()
+            .children(
+                keys.iter()
+                    .filter_map(|key| Keystroke::parse(key).ok())
+                    .map(|key| key_hint::render(&key, cx)),
+            )
+            .child(text)
+    };
+    h_flex()
+        .gap_4()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(hint(&["up", "down"], "Move"))
+        .child(hint(&["enter"], "Open"))
 }
 
 fn empty_message(attention: bool, query: &str) -> &'static str {

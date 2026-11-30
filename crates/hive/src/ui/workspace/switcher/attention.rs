@@ -1,5 +1,4 @@
 //! The task, agent and workspace behind an unread status report.
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
 use hive_core::agent::{AgentKind, AgentStatus};
@@ -81,15 +80,8 @@ impl Attention {
     }
 
     pub(super) fn render(&self, cx: &App) -> impl IntoElement {
+        let (icon, color) = super::row::status_icon(self.status, cx);
         let theme = cx.theme();
-        let (icon, color) = match self.status {
-            AgentStatus::WaitingInput | AgentStatus::WaitingApproval => {
-                (Lucide::CircleAlert, theme.warning)
-            }
-            AgentStatus::Done => (Lucide::CircleCheck, theme.success),
-            AgentStatus::Failed => (Lucide::CircleX, theme.danger),
-            AgentStatus::Working | AgentStatus::Idle => (Lucide::Circle, theme.muted_foreground),
-        };
         v_flex()
             .w_full()
             .h(ROW_HEIGHT)
