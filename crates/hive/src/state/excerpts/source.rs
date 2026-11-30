@@ -113,11 +113,15 @@ mod tests {
         // "ab\ncd\nef": lines at 0..2, 3..5, 6..8; a comment runs from "b" to "e".
         let lines = [0..2, 3..5, 6..8];
         let split = split_lines(vec![(0..1, bold()), (1..7, bold())], &lines);
-        let ranges: Vec<Vec<_>> = split
+        let bounds: Vec<Vec<_>> = split
             .iter()
-            .map(|line| line.iter().map(|(range, _)| range.clone()).collect())
+            .map(|line| {
+                line.iter()
+                    .map(|(range, _)| (range.start, range.end))
+                    .collect()
+            })
             .collect();
-        assert_eq!(ranges, [vec![0..1, 1..2], vec![0..2], vec![0..1]]);
+        assert_eq!(bounds, [vec![(0, 1), (1, 2)], vec![(0, 2)], vec![(0, 1)]]);
     }
 
     #[test]
@@ -136,10 +140,18 @@ mod tests {
             &[1..4, 9..12],
             HighlightTheme::default_dark(),
         );
-        assert!(source.syntax(0, usize::MAX).is_empty(), "outside every window");
+        assert!(
+            source.syntax(0, usize::MAX).is_empty(),
+            "outside every window"
+        );
         let comment = source.syntax(1, usize::MAX);
         assert_eq!(comment.first().map(|(range, _)| range.clone()), Some(0..15));
-        assert!(source.syntax(3, usize::MAX).iter().any(|(range, _)| *range == (0..2)));
+        assert!(
+            source
+                .syntax(3, usize::MAX)
+                .iter()
+                .any(|(range, _)| *range == (0..2))
+        );
         assert_eq!(source.syntax(1, 5)[0].0, 0..5, "clipped to the shown text");
         assert!(source.syntax(1, 0).is_empty());
     }
@@ -150,7 +162,7 @@ mod tests {
         let source = Source::highlight(
             Rope::from("fn main() {}\n"),
             Path::new("notes.txt"),
-            &[0..5],
+            &[0..1, 1..5],
             theme.clone(),
         );
         assert!(source.syntax(0, usize::MAX).is_empty());

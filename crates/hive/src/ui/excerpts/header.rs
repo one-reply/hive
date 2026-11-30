@@ -343,7 +343,10 @@ mod tests {
             ]
         );
         assert_eq!(texts(Kind::References, tally)[0].0, "2 references");
-        assert_eq!(texts(Kind::Search, Tally::default()), [("0 matches".into(), Tone::Plain)]);
+        assert_eq!(
+            texts(Kind::Search, Tally::default()),
+            [("0 matches".into(), Tone::Plain)]
+        );
     }
 
     #[test]

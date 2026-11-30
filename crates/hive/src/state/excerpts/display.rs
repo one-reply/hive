@@ -57,7 +57,11 @@ pub(super) fn tally(files: &[File]) -> Tally {
         files: files.len(),
         ..Tally::default()
     };
-    for note in files.iter().flat_map(|file| &file.hits).map(|hit| &hit.note) {
+    for note in files
+        .iter()
+        .flat_map(|file| &file.hits)
+        .map(|hit| &hit.note)
+    {
         tally.hits += 1;
         match note.as_ref().map(|note| note.severity) {
             Some(DiagnosticSeverity::ERROR) => tally.errors += 1,
@@ -155,7 +159,10 @@ mod tests {
                 hit(1, Some(DiagnosticSeverity::WARNING)),
                 hit(4, Some(DiagnosticSeverity::HINT)),
             ]),
-            file(vec![hit(2, Some(DiagnosticSeverity::INFORMATION)), hit(3, None)]),
+            file(vec![
+                hit(2, Some(DiagnosticSeverity::INFORMATION)),
+                hit(3, None),
+            ]),
         ];
         assert_eq!(
             tally(&files),

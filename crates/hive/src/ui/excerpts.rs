@@ -8,8 +8,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _, h_flex, scroll::ScrollableElement as _, v_flex,
 };
-use gpui_kit::*;
-use hive_core::projects::Target;
+use gpui_kit::{prelude::FluentBuilder as _, *};
+use hive_core::{files::excerpts::CONTEXT_LINES, projects::Target};
 
 mod header;
 mod row;
@@ -212,15 +212,15 @@ impl Results {
             .size_full()
             // The dialog binds Enter to Confirm, and bindings run before on_key_down: take
             // the action here, below the dialog, or Enter only closes the list.
-            .on_action(cx.listener(
-                |this, _: &gpui_kit::base::actions::Confirm, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &gpui_kit::base::actions::Confirm, window, cx| {
                     if this.selected.is_some() {
                         this.open_selected(window, cx)
                     } else {
                         cx.propagate()
                     }
-                },
-            ))
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if this.move_selection(event.keystroke.key.as_str(), cx) {
                     cx.stop_propagation();
@@ -254,9 +254,9 @@ impl Render for Results {
             },
             truncated: state.truncated,
         };
-        let empty = state.rows.is_empty().then(|| {
-            row::empty(kind, state.loading, state.error.as_deref(), cx)
-        });
+        let has_rows = !state.rows.is_empty();
+        let empty =
+            (!has_rows).then(|| row::empty(kind, state.loading, state.error.as_deref(), cx));
         let theme = cx.theme();
         let frame = v_flex()
             .flex_1()
@@ -275,11 +275,12 @@ impl Render for Results {
                 Some(empty) => frame.child(empty),
                 None => frame.child(self.render_list(cx)),
             })
-            .child(footer(cx))
+            .child(footer(has_rows, cx))
     }
 }
 
-fn footer(cx: &App) -> impl IntoElement {
+/// Key hints while there is something to move through and open.
+fn footer(has_rows: bool, cx: &App) -> impl IntoElement {
     let hint = |keys: &'static [&'static str], label: &'static str| {
         h_flex()
             .gap_1()
@@ -298,12 +299,19 @@ fn footer(cx: &App) -> impl IntoElement {
         .child(
             h_flex()
                 .gap_4()
-                .child(hint(&["up", "down"], "Move"))
-                .child(hint(&["enter"], "Open"))
+                .when(has_rows, |hints| {
+                    hints
+                        .child(hint(&["up", "down"], "Move"))
+                        .child(hint(&["enter"], "Open"))
+                })
                 .child(hint(&["escape"], "Close"))
-                .child("Double-click a line to open it"),
+                .when(has_rows, |hints| {
+                    hints.child("Double-click a line to open it")
+                }),
         )
-        .child("3 lines of context around each result")
+        .child(format!(
+            "{CONTEXT_LINES} lines of context around each result"
+        ))
 }
 
 #[cfg(test)]

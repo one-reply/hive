@@ -256,7 +256,12 @@ impl Excerpts {
         }
     }
 
-    fn finish_read(&mut self, index: usize, result: Result<Source, String>, cx: &mut Context<Self>) {
+    fn finish_read(
+        &mut self,
+        index: usize,
+        result: Result<Source, String>,
+        cx: &mut Context<Self>,
+    ) {
         self.reads.remove(&index);
         if let Err(error) = &result {
             tracing::warn!(%error, "excerpt source read failed");
@@ -464,7 +469,8 @@ mod tests {
                     let LineText::Source { text, matches, .. } = line.text else {
                         panic!("the dirty buffer was read");
                     };
-                    assert_eq!((text.as_str(), matches), ("draft.rs", vec![0..5]));
+                    let bounds: Vec<_> = matches.iter().map(|m| (m.start, m.end)).collect();
+                    assert_eq!((text.as_str(), bounds), ("draft.rs", vec![(0, 5)]));
                     assert_eq!(tab.first_hit(), Some(1));
                 });
             }

@@ -10,7 +10,9 @@ use crate::{
     ui::{files_panel::icons, hover::Hover, theme::match_highlight},
 };
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, spinner::Spinner, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex,
+};
 use gpui_kit::{prelude::FluentBuilder as _, *};
 use hive_core::files::excerpts::Note;
 use lsp_types::DiagnosticSeverity;
@@ -131,12 +133,10 @@ pub(super) fn line(
     cx: &mut App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let marker = entry
-        .is_hit
-        .then(|| match entry.notes.first() {
-            Some(note) => severity_color(note.severity, cx),
-            None => theme.yellow,
-        });
+    let marker = entry.is_hit.then(|| match entry.notes.first() {
+        Some(note) => severity_color(note.severity, cx),
+        None => theme.yellow,
+    });
     let idle = match (place.selected, marker) {
         (true, _) => theme.primary.opacity(SELECTED_TINT_OPACITY),
         (false, Some(marker)) => marker.opacity(HIT_TINT_OPACITY),
@@ -144,7 +144,7 @@ pub(super) fn line(
     };
     let number = (u64::from(entry.number) + 1).to_string();
     let mono = theme.mono_font_family.clone();
-    let label = format!("Line {number}");
+    let label = line_label(&number, &entry.text, &entry.notes);
     shell(place.index, idle, window, cx)
         .aria_label(label)
         .when(place.starts_window, |row| {
@@ -152,16 +152,14 @@ pub(super) fn line(
                 .border_dashed()
                 .border_color(cx.theme().border)
         })
-        .child(
-            div()
-                .flex_none()
-                .w(MARKER_WIDTH)
-                .h_full()
-                .when_some(
-                    if place.selected { Some(cx.theme().primary) } else { marker },
-                    |bar, color| bar.bg(color),
-                ),
-        )
+        .child(div().flex_none().w(MARKER_WIDTH).h_full().when_some(
+            if place.selected {
+                Some(cx.theme().primary)
+            } else {
+                marker
+            },
+            |bar, color| bar.bg(color),
+        ))
         .child(
             div()
                 .flex_none()
@@ -190,7 +188,7 @@ pub(super) fn line(
                 .when(!entry.is_hit, |code| code.opacity(CONTEXT_OPACITY))
                 .child(code(entry.text, cx)),
         )
-        .children(entry.notes.first().map(|note| notes(note, entry.notes.len(), cx)))
+        .children((!entry.notes.is_empty()).then(|| notes(place.index, &entry.notes, cx)))
 }
 
 /// What the list area shows before there are rows, or when there will be none.
@@ -295,12 +293,17 @@ fn code(text: LineText, cx: &App) -> AnyElement {
     }
 }
 
-/// The most serious diagnostic on the line, and how many more there are.
-fn notes(first: &Note, count: usize, cx: &App) -> impl IntoElement {
+/// The most serious diagnostic on the line and how many more there are; the tooltip reads
+/// them all in full.
+fn notes(index: usize, notes: &[Note], cx: &App) -> impl IntoElement {
+    let (first, count) = (&notes[0], notes.len());
     let tone = severity_tone(first.severity);
     let color = tone_color(tone, cx);
     let message = first.message.lines().next().unwrap_or_default().to_owned();
+    let full: SharedString = notes_text(notes).into();
     h_flex()
+        .id(("excerpt-notes", index))
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
         .min_w_0()
         .max_w(NOTE_MAX_WIDTH)
         .mr_2()
@@ -323,6 +326,36 @@ fn notes(first: &Note, count: usize, cx: &App) -> impl IntoElement {
         })
 }
 
+/// What a screen reader announces for a source line: its number, text and diagnostics.
+fn line_label(number: &str, text: &LineText, notes: &[Note]) -> String {
+    let mut label = format!("Line {number}");
+    if let LineText::Source { text, .. } = text {
+        label.push_str(": ");
+        label.push_str(text.trim());
+    }
+    if !notes.is_empty() {
+        label.push_str(". ");
+        label.push_str(&notes_text(notes).replace('\n', ". "));
+    }
+    label
+}
+
+/// Every diagnostic on a line, one per line, each led by its severity.
+fn notes_text(notes: &[Note]) -> String {
+    notes
+        .iter()
+        .map(|note| {
+            let word = match severity_tone(note.severity) {
+                Tone::Error => "Error",
+                Tone::Warning => "Warning",
+                Tone::Notice | Tone::Plain => "Notice",
+            };
+            format!("{word}: {}", note.message.trim())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn severity_tone(severity: DiagnosticSeverity) -> Tone {
     match severity {
         DiagnosticSeverity::ERROR => Tone::Error,
@@ -338,7 +371,7 @@ fn severity_color(severity: DiagnosticSeverity, cx: &App) -> Hsla {
 #[cfg(test)]
 mod tests {
     // Named imports: a glob of `super` would bring in GPUI's `test` attribute.
-    use super::{DiagnosticSeverity, Tone, severity_tone};
+    use super::{DiagnosticSeverity, LineText, Note, Tone, line_label, severity_tone};
 
     #[test]
     fn hints_and_information_read_as_notices() {
@@ -346,5 +379,29 @@ mod tests {
         assert_eq!(severity_tone(DiagnosticSeverity::WARNING), Tone::Warning);
         assert_eq!(severity_tone(DiagnosticSeverity::INFORMATION), Tone::Notice);
         assert_eq!(severity_tone(DiagnosticSeverity::HINT), Tone::Notice);
+    }
+
+    #[test]
+    fn a_line_is_announced_with_its_text_and_every_diagnostic() {
+        let source = LineText::Source {
+            text: "    let x = 1;".into(),
+            syntax: Vec::new(),
+            matches: Vec::new(),
+        };
+        let notes = [
+            Note {
+                severity: DiagnosticSeverity::ERROR,
+                message: "mismatched types\nexpected u32".into(),
+            },
+            Note {
+                severity: DiagnosticSeverity::HINT,
+                message: "unused".into(),
+            },
+        ];
+        assert_eq!(
+            line_label("4", &source, &notes),
+            "Line 4: let x = 1;. Error: mismatched types. expected u32. Notice: unused"
+        );
+        assert_eq!(line_label("9", &LineText::Loading, &[]), "Line 9");
     }
 }

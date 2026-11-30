@@ -3,7 +3,8 @@ use std::{collections::BTreeMap, ops::Range, path::PathBuf};
 
 /// Maximum input locations retained in an excerpt snapshot.
 pub const MAX_HITS: usize = 5_000;
-const CONTEXT: u32 = 3;
+/// Lines shown before and after each location.
+pub const CONTEXT_LINES: u32 = 3;
 
 /// One source location and an optional diagnostic explanation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,9 +45,8 @@ pub struct File {
 /// Returns whether the caller must narrow the query to see all locations.
 pub fn group(mut hits: Vec<Hit>) -> (Vec<File>, bool) {
     hits.sort_by(|a, b| {
-        (&a.path, a.line, a.column, a.end, &a.note).cmp(&(
-            &b.path, b.line, b.column, b.end, &b.note,
-        ))
+        (&a.path, a.line, a.column, a.end, &a.note)
+            .cmp(&(&b.path, b.line, b.column, b.end, &b.note))
     });
     hits.dedup();
     let truncated = hits.len() > MAX_HITS;
@@ -58,7 +58,8 @@ pub fn group(mut hits: Vec<Hit>) -> (Vec<File>, bool) {
             hits: Vec::new(),
             windows: Vec::new(),
         });
-        let range = hit.line.saturating_sub(CONTEXT)..hit.line.saturating_add(CONTEXT + 1);
+        let range =
+            hit.line.saturating_sub(CONTEXT_LINES)..hit.line.saturating_add(CONTEXT_LINES + 1);
         if let Some(last) = file
             .windows
             .last_mut()
