@@ -46,7 +46,11 @@ const PAGE_MAX_WIDTH: Rems = rems(44.);
 
 /// `cmd-,` (bound in `ui::keymap`) opens the settings from any window.
 pub fn init(cx: &mut App) {
-    cx.on_action(|_: &OpenSettings, cx| open(cx));
+    // A menu action runs inside the active window's update, and a window being updated is
+    // missing from `cx.windows()`: from an active Settings window, `open` would not find it
+    // and open a second one. Deferred, it runs once the window is back. See
+    // wiki/gotchas/gpui-entity-leases.md.
+    cx.on_action(|_: &OpenSettings, cx| cx.defer(open));
 }
 
 /// Brings the settings window to the front, opening it if it isn't open yet.
