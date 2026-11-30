@@ -16,7 +16,7 @@ const FOLDER_ICON_SCALE: f32 = 0.85;
 /// fallback for unsupported files is shrunk to match the height of the file-type icons.
 const FALLBACK_FILE_ICON_SCALE: f32 = 0.7;
 
-pub(super) fn render(
+pub(crate) fn render(
     path: &Path,
     folder: bool,
     expanded: bool,

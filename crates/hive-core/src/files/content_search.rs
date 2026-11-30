@@ -112,6 +112,27 @@ pub fn contains_match(text: &str, query: &Query, range: lsp_types::Range) -> Res
     }))
 }
 
+/// A query compiled once to mark every match inside text the caller already holds, such as
+/// a whole source line shown next to its search result.
+#[derive(Clone, Debug)]
+pub struct Matcher(Regex);
+
+impl Matcher {
+    /// Compiles `query` exactly as [`search`] does, so both agree on what matches.
+    pub fn new(query: &Query) -> Result<Self, Error> {
+        compile(query).map(Self)
+    }
+
+    /// Sorted, non-overlapping byte ranges of the non-empty matches in `text`.
+    pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
+        self.0
+            .find_iter(text)
+            .filter(|found| !found.is_empty())
+            .map(|found| found.range())
+            .collect()
+    }
+}
+
 /// Searches an immutable snapshot of open editor buffers before falling back to disk.
 /// Both sources use the same matcher, result order, limits and column convention.
 pub fn search_with_buffers(

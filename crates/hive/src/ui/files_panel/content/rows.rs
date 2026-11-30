@@ -1,5 +1,6 @@
 //! The content results list as plain data: its rows, keyboard moves and status line.
 use crate::state::files::ContentStatus;
+use crate::ui::count::{grouped, plural};
 use hive_core::files::content_search::{FileMatches, MAX_MATCHED_LINES};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -140,23 +141,6 @@ pub(super) fn status_text(
     }
 }
 
-fn plural(count: usize, one: &'static str, many: &'static str) -> &'static str {
-    if count == 1 { one } else { many }
-}
-
-/// `5000` as `5,000`.
-fn grouped(count: usize) -> String {
-    let digits = count.to_string();
-    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
-    for (ix, digit) in digits.chars().enumerate() {
-        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,7 +246,5 @@ mod tests {
             ("bad".into(), Tone::Danger)
         );
         assert_eq!(status(ContentStatus::Remote, 0, 0).1, Tone::Muted);
-        assert_eq!(grouped(1_000_000), "1,000,000");
-        assert_eq!(grouped(999), "999");
     }
 }

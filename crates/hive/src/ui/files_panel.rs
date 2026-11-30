@@ -22,7 +22,7 @@ use std::{
 mod actions;
 mod content;
 mod editing;
-mod icons;
+pub(crate) mod icons;
 mod motion;
 mod moving;
 mod pasting;
@@ -528,7 +528,6 @@ impl Render for FilesPanel {
                                         files.content_folder().map(Path::to_owned),
                                     ),
                                     target,
-                                    "Search results",
                                     window,
                                     cx,
                                 );

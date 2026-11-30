@@ -42,7 +42,7 @@ pub(super) fn render(
         .cloned();
     let target = state.target().cloned();
     let busy = state.busy;
-    let style = search::match_highlight(cx);
+    let style = crate::ui::theme::match_highlight(cx);
     let highlights = state
         .search_highlights(&path)
         .iter()

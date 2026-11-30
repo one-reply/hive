@@ -32,7 +32,7 @@ impl Query {
                                     line: location.range.start.line,
                                     column: 0,
                                     end: None,
-                                    message: String::new(),
+                                    note: None,
                                 })
                             })
                             .collect(),
@@ -69,7 +69,7 @@ impl Query {
                                     line: line.line,
                                     column: line.column,
                                     end: line.end,
-                                    message: String::new(),
+                                    note: None,
                                 }));
                             },
                         )

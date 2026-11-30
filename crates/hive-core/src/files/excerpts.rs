@@ -16,7 +16,16 @@ pub struct Hit {
     pub column: u32,
     /// Exclusive end of a content-search match, in scalar columns.
     pub end: Option<lsp_types::Position>,
-    /// Empty for references and text matches.
+    /// What a diagnostic says here; `None` for references and text matches.
+    pub note: Option<Note>,
+}
+
+/// A diagnostic's verdict on its line, kept typed so a view can rank and color it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Note {
+    /// How serious the server considers it; servers that omit it are read as information.
+    pub severity: lsp_types::DiagnosticSeverity,
+    /// The server's explanation, as published.
     pub message: String,
 }
 
@@ -35,8 +44,9 @@ pub struct File {
 /// Returns whether the caller must narrow the query to see all locations.
 pub fn group(mut hits: Vec<Hit>) -> (Vec<File>, bool) {
     hits.sort_by(|a, b| {
-        (&a.path, a.line, a.column, a.end, &a.message)
-            .cmp(&(&b.path, b.line, b.column, b.end, &b.message))
+        (&a.path, a.line, a.column, a.end, &a.note).cmp(&(
+            &b.path, b.line, b.column, b.end, &b.note,
+        ))
     });
     hits.dedup();
     let truncated = hits.len() > MAX_HITS;
@@ -72,7 +82,7 @@ mod tests {
             line,
             column: 0,
             end: None,
-            message: String::new(),
+            note: None,
         }
     }
     #[test]

@@ -199,6 +199,49 @@ fn case_and_whole_word_options_narrow_matches() {
 }
 
 #[test]
+fn matcher_marks_every_match_of_a_whole_line_with_the_search_options() {
+    let line = "  Foo київ foo foobar 🍎 FOO";
+    let ranges = |query: &Query| -> Vec<&str> {
+        Matcher::new(query)
+            .unwrap()
+            .ranges(line)
+            .into_iter()
+            .map(|range| &line[range])
+            .collect()
+    };
+    assert_eq!(ranges(&literal("foo")), ["Foo", "foo", "foo", "FOO"]);
+    let word = Query {
+        whole_word: true,
+        case_sensitive: true,
+        ..literal("foo")
+    };
+    assert_eq!(ranges(&word), ["foo"]);
+    assert_eq!(ranges(&literal("київ")), ["київ"]);
+    let pattern = Query {
+        regex: true,
+        ..literal("fo+$")
+    };
+    assert_eq!(ranges(&pattern), ["FOO"]);
+}
+
+#[test]
+fn matcher_skips_empty_matches_and_rejects_invalid_patterns() {
+    let empty = Query {
+        regex: true,
+        ..literal("x*")
+    };
+    assert!(Matcher::new(&empty).unwrap().ranges("abc").is_empty());
+    let invalid = Query {
+        regex: true,
+        ..literal("(foo")
+    };
+    assert!(matches!(
+        Matcher::new(&invalid),
+        Err(Error::InvalidPattern(_))
+    ));
+}
+
+#[test]
 fn invalid_pattern_reports_one_line() {
     let query = Query {
         text: "(foo".into(),
