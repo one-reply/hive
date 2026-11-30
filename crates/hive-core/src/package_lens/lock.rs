@@ -1,5 +1,5 @@
-//! Resolve a direct dependency in the lockfile for this specific importer.
-use super::{Dependency, Error};
+//! Resolve a manifest requirement against its lockfile descriptor or importer.
+use super::{Dependency, Error, RESOLUTIONS};
 use node_semver::{Range, Version};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path};
@@ -49,6 +49,8 @@ impl Lock {
         let group = &d.group;
         let spec = &d.spec;
         let version = match self {
+            Self::Yarn(entries) => entries.get(&(name.clone(), spec.clone()))?,
+            _ if group == RESOLUTIONS => return None,
             Self::Npm(lock) => {
                 if let Some(packages) = lock.get("packages") {
                     if packages.get(path)?.get(group)?.get(name)?.as_str()? != spec {
@@ -92,7 +94,6 @@ impl Lock {
                     .split(['(', '_'])
                     .next()?
             }
-            Self::Yarn(entries) => entries.get(&(name.clone(), spec.clone()))?,
             Self::Bun(lock) => {
                 let workspace = lock.get("workspaces")?.get(path)?;
                 if workspace.get(group)?.get(name)?.as_str()? != spec {
@@ -122,6 +123,21 @@ impl Lock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_direct_package_in_a_legacy_npm_lock_does_not_resolve_a_yarn_selector() {
+        let lock = Lock::parse(
+            "package-lock.json",
+            br#"{"lockfileVersion":1,"dependencies":{"pkg":{"version":"1.2.3"}}}"#,
+        )
+        .unwrap();
+        let manifest = super::super::Manifest::parse(
+            r#"{"dependencies":{"pkg":"^1"},"resolutions":{"**/parent/pkg":"^1"}}"#,
+        )
+        .unwrap();
+        assert!(lock.resolved(Path::new(""), &manifest.entries[0]).is_some());
+        assert!(lock.resolved(Path::new(""), &manifest.entries[1]).is_none());
+    }
+
     #[test]
     fn berry_maps_the_npm_descriptor_to_its_pinned_version() {
         let lock = Lock::parse("yarn.lock", include_bytes!("fixtures/berry.lock")).unwrap();

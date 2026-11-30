@@ -201,34 +201,45 @@ fn a_file_deleted_on_disk_fails_the_save_with_the_reason(cx: &mut TestAppContext
 fn an_upgrade_rewrites_only_the_requirement_its_row_offers(cx: &mut TestAppContext) {
     use hive_core::package_lens::{Change, Channel, Lens, Manifest, Upgrade, Version, Versions};
     let worktree = Worktree::new();
-    let source = r#"{"name":"тест","dependencies":{"a":"^1.0.0","b":"1"}}"#;
+    let source = r#"{"name":"тест","dependencies":{"minimatch":"3.1.5"},"resolutions":{
+        "**/eslint-plugin-import/minimatch":"3.1.5",
+        "**/eslint-plugin-react/minimatch":"3.1.5"
+    }}"#;
     let (doc, cx) = open(cx, &worktree, "package.json", [source, source, source]);
     let entries = Manifest::parse(source).unwrap().entries;
-    let (a, b) = (&entries[0], &entries[1]);
-    // The entry where `a` stood before a byte was typed in front of it.
-    let mut moved = a.clone();
+    let [direct, import, react] = entries.as_slice() else {
+        panic!("expected the direct dependency and both resolution rules");
+    };
+    let mut moved = react.clone();
     moved.pair = moved.pair.start + 1..moved.pair.end + 1;
     moved.value = moved.value.start + 1..moved.value.end + 1;
     cx.update(|window, cx| {
         doc.update(cx, |d, cx| {
             d.packages.answer(Lens {
-                dependency: a.clone(),
+                dependency: react.clone(),
                 resolved: None,
                 versions: Versions::Found(vec![Upgrade {
                     channel: Channel::Latest,
-                    version: Version::parse("2.0.0").unwrap(),
+                    version: Version::parse("11.0.4").unwrap(),
                     change: Some(Change::Major),
-                    spec: "^2.0.0".into(),
+                    spec: "11.0.4".into(),
                 }]),
                 advisories: Vec::new(),
                 more_advisories: false,
             });
-            d.apply_upgrade(&moved, "^2.0.0", window, cx);
-            d.apply_upgrade(a, "^9.0.0", window, cx);
-            d.apply_upgrade(b, "2", window, cx);
+            d.apply_upgrade(&moved, "11.0.4", window, cx);
+            d.apply_upgrade(react, "9.0.0", window, cx);
+            d.apply_upgrade(direct, "11.0.4", window, cx);
+            d.apply_upgrade(import, "11.0.4", window, cx);
             assert_eq!(d.text(cx), source, "no row offers these");
-            d.apply_upgrade(a, "^2.0.0", window, cx);
-            assert_eq!(d.text(cx), source.replace("^1.0.0", "^2.0.0"));
+            d.apply_upgrade(react, "11.0.4", window, cx);
+            assert_eq!(
+                d.text(cx),
+                source.replace(
+                    r#"react/minimatch":"3.1.5""#,
+                    r#"react/minimatch":"11.0.4""#
+                )
+            );
         })
     });
     assert_eq!(

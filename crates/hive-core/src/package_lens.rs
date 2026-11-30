@@ -9,6 +9,8 @@ mod registry;
 mod workspace;
 pub use registry::{Cache, inspect};
 
+const RESOLUTIONS: &str = "resolutions";
+
 /// One replacement in the manifest text, as byte offsets and zero-based lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextEdit {
@@ -39,11 +41,13 @@ pub enum Error {
     Tool(String),
 }
 
-/// A direct dependency and its byte positions in the parsed source.
+/// A dependency or selective resolution and its byte positions in the parsed source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dependency {
     /// Registry package name.
     pub name: String,
+    /// The manifest key when a Yarn selector qualifies the package name.
+    selector: Option<String>,
     /// Dependency group in the manifest.
     pub group: String,
     /// Original requirement.
@@ -57,6 +61,10 @@ pub struct Dependency {
 }
 
 impl Dependency {
+    fn manifest_key(&self) -> &str {
+        self.selector.as_deref().unwrap_or(&self.name)
+    }
+
     /// Keep the positions on the same entry across `edit`. False when the edit touched the entry
     /// itself: its name or requirement may no longer be what was looked up.
     pub fn follow(&mut self, edit: &TextEdit) -> bool {
@@ -108,10 +116,10 @@ impl Dependency {
     }
 }
 
-/// Parsed direct dependencies, in source order.
+/// Parsed dependencies and selective resolutions, in source order.
 #[derive(Debug)]
 pub struct Manifest {
-    /// Dependencies from the four standard groups.
+    /// Entries from the four standard dependency groups and Yarn resolutions.
     pub entries: Vec<Dependency>,
 }
 
@@ -135,23 +143,49 @@ impl Manifest {
             let (group, object) = fields(pair, text)?;
             if !matches!(
                 group.as_str(),
-                "dependencies" | "devDependencies" | "peerDependencies" | "optionalDependencies"
+                "dependencies"
+                    | "devDependencies"
+                    | "peerDependencies"
+                    | "optionalDependencies"
+                    | RESOLUTIONS
             ) {
                 continue;
             }
-            if !groups.insert(group.clone()) || object.kind() != "object" {
+            if !groups.insert(group.clone()) {
+                return Err(Error::Manifest);
+            }
+            if object.kind() != "object" {
+                if group == RESOLUTIONS {
+                    continue;
+                }
                 return Err(Error::Manifest);
             }
             let mut names = HashSet::new();
             for pair in object.named_children(&mut object.walk()) {
-                let (name, value) = fields(pair, text)?;
-                let spec =
-                    serde_json::from_str(&text[value.byte_range()]).map_err(|_| Error::Manifest)?;
-                if !names.insert(name.clone()) {
+                let (key, value) = fields(pair, text)?;
+                if !names.insert(key.clone()) {
                     return Err(Error::Manifest);
                 }
+                let (name, selector) = if group == RESOLUTIONS {
+                    let Some(name) = resolution_name(&key) else {
+                        continue;
+                    };
+                    if value.kind() != "string" {
+                        continue;
+                    }
+                    if name == key {
+                        (key, None)
+                    } else {
+                        (name.to_owned(), Some(key))
+                    }
+                } else {
+                    (key, None)
+                };
+                let spec =
+                    serde_json::from_str(&text[value.byte_range()]).map_err(|_| Error::Manifest)?;
                 entries.push(Dependency {
                     name,
+                    selector,
                     group: group.clone(),
                     spec,
                     line: value.end_position().row,
@@ -169,6 +203,10 @@ impl Manifest {
         let mut result = String::with_capacity(text.len());
         let mut offset = 0;
         for group in manifest.entries.chunk_by(|a, b| a.group == b.group) {
+            // Yarn Classic applies the first matching resolution.
+            if group[0].group == RESOLUTIONS {
+                continue;
+            }
             let mut ordered = group.iter().collect::<Vec<_>>();
             ordered.sort_by(|a, b| a.name.cmp(&b.name));
             for (old, new) in group.iter().zip(ordered) {
@@ -179,6 +217,28 @@ impl Manifest {
         }
         result.push_str(&text[offset..]);
         Ok(result)
+    }
+}
+
+fn resolution_name(mut selector: &str) -> Option<&str> {
+    loop {
+        // A scope and its package occupy one component of a Yarn dependency path.
+        let unscoped = if let Some(scoped) = selector.strip_prefix('@') {
+            let (scope, rest) = scoped.split_once('/')?;
+            if scope.is_empty() {
+                return None;
+            }
+            rest
+        } else {
+            selector
+        };
+        let Some((parent, rest)) = unscoped.split_once('/') else {
+            return Some(selector);
+        };
+        if matches!(parent, "" | "." | "..") || parent.contains([':', '\\']) {
+            return None;
+        }
+        selector = rest;
     }
 }
 
@@ -340,6 +400,69 @@ mod tests {
         let manifest = Manifest::parse(source).unwrap();
         assert_eq!(&source[manifest.entries[1].value.clone()], "\"^1.0.0\"");
         assert_eq!(manifest.entries[1].line, 2);
+    }
+
+    #[test]
+    fn resolution_rows_keep_the_selector_but_query_its_target_package() {
+        let source = r#"{"resolutions": {
+            "source-map-js": "^1.2.2",
+            "zod": "^4.6.6",
+            "glob": "14.0.3",
+            "**/eslint-plugin-import/minimatch": "3.1.5",
+            "**/eslint-plugin-react/minimatch": "3.1.5",
+            "**/eslint-plugin-jsx-a11y/minimatch": "3.1.5",
+            "minimatch": "11.0.4",
+            "@scope/pkg": "~2.0.0",
+            "@scope/parent/**/@other/pkg": "^1.0.0"
+        }, "dependencies": {"z": "1", "a": "2"}}"#;
+        let manifest = Manifest::parse(source).unwrap();
+        let names = manifest
+            .entries
+            .iter()
+            .filter(|d| d.group == RESOLUTIONS && d.is_searchable())
+            .map(|d| {
+                assert!(source[d.pair.clone()].starts_with(&format!("\"{}\"", d.manifest_key())));
+                assert_eq!(source[d.value.clone()], format!("\"{}\"", d.spec));
+                d.name.as_str()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "source-map-js",
+                "zod",
+                "glob",
+                "minimatch",
+                "minimatch",
+                "minimatch",
+                "minimatch",
+                "@scope/pkg",
+                "@other/pkg"
+            ]
+        );
+        assert_eq!(
+            Manifest::sorted(source).unwrap(),
+            source.replace(r#""z": "1", "a": "2""#, r#""a": "2", "z": "1""#)
+        );
+    }
+
+    #[test]
+    fn unsupported_resolutions_leave_other_packages_searchable() {
+        let source = r#"{"resolutions":{
+            "**/pkg":"file:../pkg", "parent/*":"1", "**/@scope":"1",
+            "./pkg":"1", "parent//pkg":"1", "parent/":"1", "pkg":{},
+            "parent/@scope/pkg":"1"
+        }, "dependencies":{"plain":"^1"}}"#;
+        let manifest = Manifest::parse(source).unwrap();
+        let names: Vec<_> = manifest
+            .entries
+            .iter()
+            .filter(|d| d.is_searchable())
+            .map(|d| d.name.as_str())
+            .collect();
+        assert_eq!(names, ["@scope/pkg", "plain"]);
+        assert!(Manifest::parse(r#"{"resolutions":{"**/pkg":"1","**/pkg":"2"}}"#).is_err());
+        assert!(Manifest::parse(r#"{"resolutions":{"pkg":"1"},"resolutions":null}"#).is_err());
     }
 
     #[test]

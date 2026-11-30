@@ -1,11 +1,14 @@
 //! Resolve versions using the workspace's own registry client and audit concrete public releases.
-use super::{Change, Channel, Dependency, Error, Lens, Manifest, Upgrade, Versions, Workspace};
+use super::{
+    Change, Channel, Dependency, Error, Lens, Manifest, Upgrade, Versions, Workspace, lock::Lock,
+};
 use crate::command::Cancellation;
 use node_semver::{Range, Version};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -137,15 +140,7 @@ pub fn inspect(
             continue;
         }
         let resolved = match &lock {
-            Ok(Some(lock))
-                if saved
-                    .as_ref()
-                    .and_then(|v| v.get(&d.group)?.get(&d.name)?.as_str())
-                    == Some(&d.spec) =>
-            {
-                lock.resolved(&ws.importer, &d)
-            }
-            Ok(Some(_)) => None,
+            Ok(Some(lock)) => saved_lock_version(lock, &ws.importer, saved.as_ref(), &d),
             Ok(None) => Version::parse(&d.spec).ok(),
             Err(_) => None,
         };
@@ -183,6 +178,22 @@ pub fn inspect(
         }
     }
     Ok(lenses)
+}
+
+fn saved_lock_version(
+    lock: &Lock,
+    importer: &Path,
+    saved: Option<&Value>,
+    dependency: &Dependency,
+) -> Option<Version> {
+    let saved_spec = saved?
+        .get(&dependency.group)?
+        .get(dependency.manifest_key())?
+        .as_str()?;
+    if saved_spec != dependency.spec {
+        return None;
+    }
+    lock.resolved(importer, dependency)
 }
 
 fn query_osv(agent: &ureq::Agent, queries: Vec<Value>) -> Result<Batch, Error> {
@@ -299,6 +310,25 @@ fn upgrades(d: &Dependency, data: &Metadata, resolved: Option<&Version>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lock_version_requires_the_saved_selector_and_its_own_spec() {
+        let text = r#"{"resolutions":{"**/parent/is-number":"^6.0.0","is-number":"^7.0.0"}}"#;
+        let manifest = Manifest::parse(text).unwrap();
+        let mut saved: Value = serde_json::from_str(text).unwrap();
+        let lock = Lock::parse("yarn.lock", include_bytes!("fixtures/yarn.lock")).unwrap();
+        let resolved = |saved: &Value, index| {
+            saved_lock_version(&lock, Path::new(""), Some(saved), &manifest.entries[index])
+                .map(|v| v.to_string())
+        };
+        assert_eq!(resolved(&saved, 0).as_deref(), Some("6.0.0"));
+        assert_eq!(resolved(&saved, 1).as_deref(), Some("7.0.0"));
+
+        saved["resolutions"]["**/parent/is-number"] = json!("^7.0.0");
+        saved["resolutions"]["is-number"] = json!("^6.0.0");
+        assert_eq!(resolved(&saved, 0), None);
+        assert_eq!(resolved(&saved, 1), None);
+    }
+
     #[test]
     fn advisory_ids_and_unknown_results_stay_with_the_queried_version() {
         let checks = [(0, "@scope/pkg".into(), "1.2.0".into())];
