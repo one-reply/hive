@@ -2,6 +2,8 @@
 //! A prompt carries the icon and color of the stage role its name speaks of, the same ones
 //! the recipe canvas uses, so the library reads at a glance.
 use super::*;
+use crate::ui::hover::SmoothHoverBg as _;
+use crate::ui::settings::section::Section;
 use crate::ui::stage_role::{self, RoleKind, TINT_OPACITY};
 use crate::ui::text_field::TextField;
 use gpui_kit::component::{
@@ -14,8 +16,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 
 /// Lines of a prompt's text shown in its library row.
 const PREVIEW_LINES: usize = 2;
-/// How far a hovered row's border moves toward the color of its role.
-const HOVER_BORDER_OPACITY: f32 = 0.6;
+/// A hovered or focused row takes on a little of its role's color.
+const ROW_HOVER_TINT: f32 = 0.07;
+const ROW_FOCUS_TINT: f32 = 0.12;
 
 impl Render for PipelinesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -38,58 +41,36 @@ impl PipelinesPage {
             "new-prompt",
             "New prompt",
             Some(Lucide::Plus),
-            ButtonLook::Primary,
+            ButtonLook::Outline,
             window,
             cx,
             |page, window, cx| page.start_new(window, cx),
         );
-        let theme = cx.theme();
-        let (muted, surface) = (theme.muted_foreground, theme.muted);
-        let count = div()
-            .px_1p5()
-            .rounded_full()
-            .bg(surface)
-            .text_xs()
-            .text_color(muted)
-            .child(prompts.len().to_string());
-        let header = h_flex()
-            .justify_between()
-            .items_start()
-            .gap_4()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Prompts"))
-                            .child(count),
-                    )
-                    .child(div().text_sm().text_color(muted).child(
-                        "A prompt tells a stage's agent who it is and how to do its work. Hive \
-                         adds the task, the lane assignments, the handoff and the report format \
-                         itself.",
-                    )),
-            )
-            .child(div().flex_none().child(new_prompt));
-        let body = if prompts.is_empty() {
-            empty_library(cx)
+        let rows: Vec<AnyElement> = if prompts.is_empty() {
+            vec![empty_library(cx).into_any_element()]
         } else {
-            v_flex().gap_2().children(
-                prompts
-                    .iter()
-                    .map(|(prompt, uses)| self.render_row(prompt, *uses, window, cx)),
-            )
+            prompts
+                .iter()
+                .map(|(prompt, uses)| {
+                    self.render_row(prompt, *uses, window, cx)
+                        .into_any_element()
+                })
+                .collect()
         };
-        v_flex()
-            .gap_4()
-            .child(self.dictation.clone())
-            .child(header)
-            .when_some(self.error.clone(), |page, error| {
-                page.child(error_line(error, cx))
-            })
-            .child(body)
+        let error = self
+            .error
+            .clone()
+            .map(|error| error_line(error, cx).px_4().py_3());
+        v_flex().gap_6().child(self.dictation.clone()).child(
+            Section::titled("Prompts")
+                .description(
+                    "A prompt tells a stage's agent who it is and how to do its work. Hive adds \
+                     the task, the lane assignments, the handoff and the report format itself.",
+                )
+                .action(new_prompt)
+                .rows(error)
+                .rows(rows),
+        )
     }
 
     /// One library prompt: its role, name, the start of its text and how many stages follow it.
@@ -122,14 +103,12 @@ impl PipelinesPage {
             .tab_index(0)
             .items_start()
             .gap_3()
-            .p_3()
+            .px_4()
+            .py_3()
             .rounded_lg()
-            .border_1()
-            .border_color(hover.mix(theme.border, color.opacity(HOVER_BORDER_OPACITY)))
-            .bg(theme.sidebar)
             .cursor_pointer()
-            .on_hover(hover.listener())
-            .focus_visible(move |style| style.border_color(color))
+            .hover_bg(&hover, theme.transparent, color.opacity(ROW_HOVER_TINT))
+            .focus_visible(move |style| style.bg(color.opacity(ROW_FOCUS_TINT)))
             .child(role_tile(role, cx))
             .child(
                 v_flex()
@@ -235,10 +214,6 @@ impl PipelinesPage {
         let fields = v_flex()
             .gap_4()
             .p_4()
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .bg(theme.sidebar)
             .child(title)
             .child(labelled("Name").child(TextField::input(
                 Input::new(&self.name).aria_label("Prompt name"),
@@ -284,7 +259,10 @@ impl PipelinesPage {
                     .child(div().children(delete))
                     .child(h_flex().gap_2().child(cancel).child(save)),
             );
-        v_flex().gap_3().child(h_flex().child(back)).child(fields)
+        v_flex()
+            .gap_3()
+            .child(h_flex().child(back))
+            .child(Section::new().row(fields))
     }
 }
 
@@ -379,15 +357,11 @@ fn error_line(error: SharedString, cx: &App) -> Div {
 }
 
 fn empty_library(cx: &App) -> Div {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let muted = cx.theme().muted_foreground;
     v_flex()
         .items_center()
         .gap_1()
         .py_8()
-        .border_1()
-        .border_color(theme.border)
-        .rounded_lg()
         .child(stage_role::tile(Lucide::MessageSquare, muted))
         .child(div().pt_2().text_sm().child("No prompts yet"))
         .child(

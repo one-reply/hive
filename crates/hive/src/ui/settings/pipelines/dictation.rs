@@ -26,11 +26,12 @@ use gpui_kit::{
 use hive_core::dictation::{DEFAULT_PROMPT, LANGUAGES, Recipe};
 use hive_core::llm::{AUDIO_PROVIDERS, Provider};
 
+use crate::ui::settings::section::Section;
+
 mod prompt;
 
-/// Side of the tinted square that holds the card's microphone.
-const BADGE_SIZE: Pixels = px(32.);
-const BADGE_TINT: f32 = 0.15;
+/// Tint behind the Ready / Needs setup label.
+const STATE_TINT: f32 = 0.15;
 
 /// A provider that takes audio, as the picker lists it.
 #[derive(Clone, IntoElement)]
@@ -342,50 +343,25 @@ fn label(text: &'static str) -> Div {
 }
 
 impl DictationCard {
-    fn header(&self, ready: bool, cx: &mut Context<Self>) -> Div {
+    /// Whether dictation can run as set up, shown beside the section's title.
+    fn state(ready: bool, cx: &App) -> Div {
         let theme = cx.theme();
         let (status, color) = if ready {
             ("Ready", theme.success)
         } else {
             ("Needs setup", theme.warning)
         };
-        let badge = div()
-            .flex_none()
-            .size(BADGE_SIZE)
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(theme.radius)
-            .bg(theme.primary.opacity(BADGE_TINT))
-            .child(Icon::new(Lucide::Mic).size_4().text_color(theme.primary));
-        let state = h_flex()
+        h_flex()
             .flex_none()
             .gap_1p5()
             .px_2()
             .py_0p5()
             .rounded_full()
-            .bg(color.opacity(BADGE_TINT))
+            .bg(color.opacity(STATE_TINT))
             .text_xs()
             .text_color(color)
             .child(div().size_1p5().rounded_full().bg(color))
-            .child(status);
-        h_flex().items_start().gap_3().child(badge).child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .gap_2()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Dictation"))
-                        .child(state),
-                )
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Dictate a task in New run: hold Space in the Task field or click the \
-                         microphone. The selected model turns the recording into text.",
-                )),
-        )
+            .child(status)
     }
 }
 
@@ -399,19 +375,14 @@ impl Render for DictationCard {
         let model = saved
             .provider()
             .map(|provider| self.model_control(provider, saved.model(), cx));
-        let header = self.header(notice.is_none(), cx);
+        let state = Self::state(notice.is_none(), cx);
         let prompt = self.prompt_section(&saved, window, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let divider = || div().h_px().bg(theme.border);
-        v_flex()
-            .gap_4()
-            .p_4()
-            .border_1()
-            .border_color(theme.border)
-            .rounded_lg()
-            .child(header)
-            .child(divider())
+        let source = v_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
             .child(
                 h_flex()
                     .items_start()
@@ -431,8 +402,8 @@ impl Render for DictationCard {
                     )
                     .children(model),
             )
-            .when_some(notice, |card, notice| {
-                card.child(
+            .when_some(notice, |source, notice| {
+                source.child(
                     h_flex()
                         .gap_2()
                         .text_sm()
@@ -440,28 +411,41 @@ impl Render for DictationCard {
                         .child(Icon::new(Lucide::Info).size_4().flex_none())
                         .child(notice),
                 )
-            })
+            });
+        let language = v_flex()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .child(label("Language"))
             .child(
-                v_flex()
-                    .gap_2()
-                    .child(label("Language"))
-                    .child(
-                        Select::new(&self.language)
-                            .placeholder("Detect automatically")
-                            .search_placeholder("Search languages…")
-                            .accessibility_label("Dictation language")
-                            .cleanable(true),
-                    )
-                    .child(div().text_xs().text_color(muted).child(
-                        "Name the language you dictate in: a model left to detect it mistakes \
-                         close languages for each other.",
-                    )),
+                Select::new(&self.language)
+                    .placeholder("Detect automatically")
+                    .search_placeholder("Search languages…")
+                    .accessibility_label("Dictation language")
+                    .cleanable(true),
             )
-            .child(divider())
-            .child(prompt)
-            .when_some(self.error.clone(), |card, error| {
-                card.child(div().text_sm().text_color(theme.danger).child(error))
-            })
+            .child(div().text_xs().text_color(muted).child(
+                "Name the language you dictate in: a model left to detect it mistakes close \
+                 languages for each other.",
+            ));
+        let error = self.error.clone().map(|error| {
+            div()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_color(theme.danger)
+                .child(error)
+        });
+        Section::titled("Dictation")
+            .description(
+                "Dictate a task in New run: hold Space in the Task field or click the \
+                 microphone. The selected model turns the recording into text.",
+            )
+            .action(state)
+            .row(source)
+            .row(language)
+            .row(div().px_4().py_3().child(prompt))
+            .rows(error)
     }
 }
 

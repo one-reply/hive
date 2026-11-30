@@ -117,6 +117,7 @@ pub(super) fn page_header(
 #[derive(IntoElement, Default)]
 pub(super) struct Section {
     title: Option<SharedString>,
+    description: Option<SharedString>,
     actions: Vec<AnyElement>,
     rows: Vec<AnyElement>,
     footer: Option<SharedString>,
@@ -133,6 +134,11 @@ impl Section {
             title: Some(title.into()),
             ..Self::default()
         }
+    }
+
+    pub(super) fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
     }
 
     /// A control beside the title, such as a reset.
@@ -173,11 +179,20 @@ impl RenderOnce for Section {
                 .gap_4()
                 .px_1()
                 .child(
-                    div()
+                    v_flex()
+                        .gap_0p5()
                         .min_w_0()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .children(self.title),
+                        .when_some(self.title, |title, text| {
+                            title.child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(text),
+                            )
+                        })
+                        .when_some(self.description, |title, text| {
+                            title.child(div().text_xs().text_color(muted).child(text))
+                        }),
                 )
                 .child(
                     h_flex()

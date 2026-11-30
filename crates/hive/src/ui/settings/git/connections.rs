@@ -4,6 +4,7 @@ use crate::{
     state::git_hosting::{GitHosting, Status},
     ui::{
         hover::{ButtonLook, Hover, SmoothButton as _},
+        settings::section::Section,
         text_field::TextField,
     },
 };
@@ -242,10 +243,8 @@ impl Connections {
         };
         v_flex()
             .gap_3()
-            .p_4()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_lg()
+            .px_4()
+            .py_3()
             .child(
                 h_flex()
                     .gap_3()
@@ -396,13 +395,21 @@ impl Connections {
 }
 impl Render for Connections {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex().gap_4()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Hosting accounts"))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                .child("Connect your accounts to see pull requests, merge requests and CI status."))
-            .children(self.inputs.iter().map(|row| self.provider(row,window,cx)).collect::<Vec<_>>())
-            .child(div().text_xs().text_color(cx.theme().muted_foreground)
-                .child("Existing CLI sign-ins are reused; credentials stay with the official CLI. These connections apply to this Mac. SSH projects use credentials on their remote host. Repository access still depends on your account permissions."))
+        let providers: Vec<Div> = self
+            .inputs
+            .iter()
+            .map(|row| self.provider(row, window, cx))
+            .collect();
+        Section::titled("Hosting accounts")
+            .description(
+                "Connect your accounts to see pull requests, merge requests and CI status.",
+            )
+            .rows(providers)
+            .footer(
+                "Existing CLI sign-ins are reused; credentials stay with the official CLI. These \
+                 connections apply to this Mac. SSH projects use credentials on their remote \
+                 host. Repository access still depends on your account permissions.",
+            )
     }
 }
 
