@@ -79,7 +79,7 @@ pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(setting_row(
             setting_title(
                 "File icons",
-                "Recognize languages and file types at a glance.",
+                "Recognize languages, file types and common folders at a glance.",
                 cx,
             ),
             icon_picker,

@@ -8,7 +8,7 @@ pub enum FileIcons {
     Monochrome,
     /// Hide file and folder icons, retaining disclosure controls.
     Off,
-    /// Language colors with neutral folders.
+    /// Language colors for files and named folders.
     #[default]
     #[serde(other)]
     Colored,
