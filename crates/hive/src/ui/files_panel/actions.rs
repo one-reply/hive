@@ -2,83 +2,194 @@ use super::*;
 use crate::state::files::FileOperation;
 use gpui_kit::component::menu::PopupMenu;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EntryAction {
     Open,
     Changes,
     FindInFolder,
+    Reveal,
     File,
     Folder,
     Paste,
     Rename,
     Move,
-    Delete,
     CopyRelative,
     CopyAbsolute,
-    Reveal,
+    Delete,
+}
+
+impl EntryAction {
+    fn label(self, local: bool) -> &'static str {
+        match self {
+            EntryAction::Open => "Open",
+            EntryAction::Changes => "Show Changes",
+            EntryAction::FindInFolder => "Find in Folder…",
+            EntryAction::Reveal => "Reveal in Finder",
+            EntryAction::File => "New File…",
+            EntryAction::Folder => "New Folder…",
+            EntryAction::Paste => pasting::menu_label(local),
+            EntryAction::Rename => "Rename…",
+            EntryAction::Move => "Move to Folder…",
+            EntryAction::CopyRelative => "Copy Relative Path",
+            EntryAction::CopyAbsolute => "Copy Absolute Path",
+            EntryAction::Delete => "Delete Permanently…",
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            EntryAction::Open => Lucide::FileText,
+            EntryAction::Changes => Lucide::FileDiff,
+            EntryAction::FindInFolder => Lucide::TextSearch,
+            EntryAction::Reveal => Lucide::SquareArrowOutUpRight,
+            EntryAction::File => Lucide::FilePlus,
+            EntryAction::Folder => Lucide::FolderPlus,
+            EntryAction::Paste => Lucide::ClipboardPaste,
+            EntryAction::Rename => Lucide::Pencil,
+            EntryAction::Move => Lucide::FolderInput,
+            EntryAction::CopyRelative | EntryAction::CopyAbsolute => Lucide::Copy,
+            EntryAction::Delete => Lucide::Trash,
+        }
+    }
+
+    /// The tree's own binding for the same action, so the menu teaches the key as remapped.
+    /// The click still runs on the right-clicked row, not the tree's selection.
+    fn shortcut(self) -> Option<Box<dyn Action>> {
+        match self {
+            EntryAction::Open => Some(Box::new(OpenSelectedFile)),
+            EntryAction::Paste => Some(Box::new(PasteFiles)),
+            EntryAction::Rename => Some(Box::new(RenameSelectedFile)),
+            EntryAction::Delete => Some(Box::new(DeleteSelectedFile)),
+            _ => None,
+        }
+    }
+}
+
+/// What the right-clicked row is on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Subject {
+    File,
+    Folder,
+    /// Listed but not a regular file or folder Hive can open or change.
+    Unsupported,
+    /// A tracked path deleted on disk, shown so its changes can be reviewed.
+    Missing,
+}
+
+/// What the entry menu depends on, read once when it opens.
+#[derive(Clone, Copy, Debug)]
+struct MenuFacts {
+    subject: Subject,
+    changed: bool,
+    local: bool,
+    busy: bool,
+    copied_in_finder: bool,
+}
+
+/// One menu line and whether it can run right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Line {
+    action: EntryAction,
+    enabled: bool,
+}
+
+/// Like a macOS context menu, it lists only what applies to the entry instead of dimming the
+/// rest. Changes that apply but must wait for a running file operation stay listed, dimmed, so
+/// the menu does not reshape while it is open. Groups go from looking at the entry, through
+/// adding to and changing it, to the one action that cannot be undone, alone at the end.
+fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
+    let on_disk = matches!(facts.subject, Subject::File | Subject::Folder);
+    let folder = facts.subject == Subject::Folder;
+    let change = |action| Line {
+        action,
+        enabled: !facts.busy,
+    };
+    let ready = |action| Line {
+        action,
+        enabled: true,
+    };
+    let mut look = Vec::new();
+    if facts.subject == Subject::File {
+        look.push(ready(EntryAction::Open));
+    }
+    if facts.changed {
+        look.push(ready(EntryAction::Changes));
+    }
+    if folder && facts.local {
+        look.push(ready(EntryAction::FindInFolder));
+    }
+    if on_disk && facts.local {
+        look.push(ready(EntryAction::Reveal));
+    }
+    let mut add = Vec::new();
+    let mut edit = Vec::new();
+    let mut remove = Vec::new();
+    if on_disk {
+        add.extend([change(EntryAction::File), change(EntryAction::Folder)]);
+        // Over SSH the line stays, dimmed, to say why the copied files cannot go there.
+        if facts.copied_in_finder {
+            add.push(Line {
+                action: EntryAction::Paste,
+                enabled: facts.local && !facts.busy,
+            });
+        }
+        edit.extend([change(EntryAction::Rename), change(EntryAction::Move)]);
+        remove.push(change(EntryAction::Delete));
+    }
+    let copy = vec![
+        ready(EntryAction::CopyRelative),
+        ready(EntryAction::CopyAbsolute),
+    ];
+    [look, add, edit, copy, remove]
+        .into_iter()
+        .filter(|group| !group.is_empty())
+        .collect()
 }
 
 pub(super) fn menu(
     mut menu: PopupMenu,
     panel: Entity<FilesPanel>,
     path: PathBuf,
-    placeholder: bool,
     cx: &App,
 ) -> PopupMenu {
     let files = panel.read(cx).files.read(cx);
-    let entry = files.entry(&path);
-    let folder = entry.is_some_and(|e| e.directory);
-    let existing = entry.is_some_and(|e| !e.unsupported);
-    let mutable = existing && !files.busy && !placeholder;
-    let changes = files
-        .decorations
-        .get(&path)
-        .is_some_and(|d| d.staged.is_some() || d.unstaged.is_some());
+    let subject = match files.entry(&path) {
+        None => Subject::Missing,
+        Some(entry) if entry.unsupported => Subject::Unsupported,
+        Some(entry) if entry.directory => Subject::Folder,
+        Some(_) => Subject::File,
+    };
     let local = files.target().is_some_and(|target| target.host.is_local());
-    let pastable = mutable && local && !pasting::copied_paths(cx).is_empty();
-    let actions = [
-        ("Open", EntryAction::Open, existing && !folder),
-        ("Show Changes", EntryAction::Changes, changes),
-        (
-            "Find in Folder…",
-            EntryAction::FindInFolder,
-            folder && local && existing,
-        ),
-        ("New File", EntryAction::File, mutable),
-        ("New Folder", EntryAction::Folder, mutable),
-        (pasting::menu_label(local), EntryAction::Paste, pastable),
-        ("Rename…", EntryAction::Rename, mutable),
-        ("Move to…", EntryAction::Move, mutable),
-        ("Delete Permanently…", EntryAction::Delete, mutable),
-        (
-            "Copy Relative Path",
-            EntryAction::CopyRelative,
-            !placeholder,
-        ),
-        (
-            "Copy Absolute Path",
-            EntryAction::CopyAbsolute,
-            !placeholder,
-        ),
-        ("Reveal in Finder", EntryAction::Reveal, existing),
-    ];
-    for (label, action, enabled) in actions {
-        if matches!(action, EntryAction::FindInFolder) && !enabled
-            || matches!(action, EntryAction::Reveal) && !local
-        {
-            continue;
-        }
-        if matches!(action, EntryAction::File | EntryAction::CopyRelative) {
+    let facts = MenuFacts {
+        subject,
+        changed: files
+            .decorations
+            .get(&path)
+            .is_some_and(|d| d.staged.is_some() || d.unstaged.is_some()),
+        local,
+        busy: files.busy,
+        copied_in_finder: matches!(subject, Subject::File | Subject::Folder)
+            && !pasting::copied_paths(cx).is_empty(),
+    };
+    for (ix, group) in lines(facts).into_iter().enumerate() {
+        if ix > 0 {
             menu = menu.separator();
         }
-        let (panel, path) = (panel.clone(), path.clone());
-        menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
-            move |_, window, cx| {
-                panel.update(cx, |panel, cx| {
-                    panel.entry_action(action, path.clone(), window, cx)
+        for Line { action, enabled } in group {
+            let (panel, path) = (panel.clone(), path.clone());
+            let item = PopupMenuItem::new(action.label(local))
+                .icon(action.icon())
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    panel.update(cx, |panel, cx| {
+                        panel.entry_action(action, path.clone(), window, cx)
+                    });
                 });
-            },
-        ));
+            menu = menu.item(match action.shortcut() {
+                Some(shortcut) => item.action(shortcut),
+                None => item,
+            });
+        }
     }
     menu
 }
@@ -254,6 +365,171 @@ fn ask_to_delete(
             },
         )
     });
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::{EntryAction, Line, MenuFacts, Subject, lines};
+    use EntryAction::*;
+
+    fn facts(subject: Subject) -> MenuFacts {
+        MenuFacts {
+            subject,
+            changed: false,
+            local: true,
+            busy: false,
+            copied_in_finder: false,
+        }
+    }
+
+    fn actions(facts: MenuFacts) -> Vec<Vec<EntryAction>> {
+        lines(facts)
+            .into_iter()
+            .map(|group| group.into_iter().map(|line| line.action).collect())
+            .collect()
+    }
+
+    fn line(facts: MenuFacts, action: EntryAction) -> Option<Line> {
+        lines(facts)
+            .into_iter()
+            .flatten()
+            .find(|l| l.action == action)
+    }
+
+    #[test]
+    fn a_clean_folder_offers_no_open_or_changes() {
+        assert_eq!(
+            actions(facts(Subject::Folder)),
+            [
+                vec![FindInFolder, Reveal],
+                vec![File, Folder],
+                vec![Rename, Move],
+                vec![CopyRelative, CopyAbsolute],
+                vec![Delete],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_opens_and_shows_changes_only_when_changed() {
+        let clean = facts(Subject::File);
+        assert_eq!(actions(clean)[0], [Open, Reveal]);
+        let changed = MenuFacts {
+            changed: true,
+            ..clean
+        };
+        assert_eq!(actions(changed)[0], [Open, Changes, Reveal]);
+    }
+
+    #[test]
+    fn paste_appears_only_with_files_copied_in_finder() {
+        let folder = facts(Subject::Folder);
+        assert_eq!(line(folder, Paste), None);
+        let copied = MenuFacts {
+            copied_in_finder: true,
+            ..folder
+        };
+        assert_eq!(actions(copied)[1], [File, Folder, Paste]);
+        assert_eq!(
+            line(copied, Paste),
+            Some(Line {
+                action: Paste,
+                enabled: true
+            })
+        );
+    }
+
+    #[test]
+    fn ssh_hides_finder_actions_and_explains_paste() {
+        let remote = MenuFacts {
+            local: false,
+            copied_in_finder: true,
+            ..facts(Subject::Folder)
+        };
+        assert_eq!(line(remote, FindInFolder), None);
+        assert_eq!(line(remote, Reveal), None);
+        assert_eq!(
+            line(remote, Paste).map(|l| l.enabled),
+            Some(false),
+            "dimmed with its explanation"
+        );
+        assert_eq!(
+            actions(remote)[0],
+            [File, Folder, Paste],
+            "no empty first group"
+        );
+    }
+
+    #[test]
+    fn a_running_operation_dims_changes_but_keeps_them() {
+        let busy = MenuFacts {
+            busy: true,
+            copied_in_finder: true,
+            ..facts(Subject::File)
+        };
+        for action in [File, Folder, Paste, Rename, Move, Delete] {
+            assert_eq!(
+                line(busy, action).map(|l| l.enabled),
+                Some(false),
+                "{action:?}"
+            );
+        }
+        for action in [Open, Reveal, CopyRelative, CopyAbsolute] {
+            assert_eq!(
+                line(busy, action).map(|l| l.enabled),
+                Some(true),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deleted_entry_offers_its_changes_and_paths_only() {
+        let missing = MenuFacts {
+            changed: true,
+            copied_in_finder: true,
+            ..facts(Subject::Missing)
+        };
+        assert_eq!(
+            actions(missing),
+            [vec![Changes], vec![CopyRelative, CopyAbsolute]]
+        );
+    }
+
+    #[test]
+    fn an_unsupported_entry_offers_its_paths_only() {
+        assert_eq!(
+            actions(facts(Subject::Unsupported)),
+            [vec![CopyRelative, CopyAbsolute]]
+        );
+    }
+
+    /// Separators go between groups, so an empty group would draw two in a row.
+    #[test]
+    fn no_combination_leaves_an_empty_group_and_delete_comes_last() {
+        for subject in [
+            Subject::File,
+            Subject::Folder,
+            Subject::Unsupported,
+            Subject::Missing,
+        ] {
+            for bits in 0..16u8 {
+                let facts = MenuFacts {
+                    subject,
+                    changed: bits & 1 != 0,
+                    local: bits & 2 != 0,
+                    busy: bits & 4 != 0,
+                    copied_in_finder: bits & 8 != 0,
+                };
+                let groups = actions(facts);
+                assert!(groups.iter().all(|g| !g.is_empty()), "{facts:?}");
+                if let Some(ix) = groups.iter().position(|g| g.contains(&Delete)) {
+                    assert_eq!(ix, groups.len() - 1, "{facts:?}");
+                    assert_eq!(groups[ix], [Delete], "{facts:?}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
