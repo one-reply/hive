@@ -1,6 +1,7 @@
 use super::*;
 
-const FORMAT_DISABLED: &str = "Formatting is off: language tools are disabled in Settings → Files.";
+const FORMAT_DISABLED: &str =
+    "Formatting is off: language tools are disabled in Settings → Editor.";
 
 impl Document {
     pub(crate) fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {

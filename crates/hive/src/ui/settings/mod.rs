@@ -1,8 +1,10 @@
 //! Settings window (Zed-style): sections of pages on the left, the selected page on the right.
 //! Settings dispatch to `Store` or `AiProviders`; views do not perform IO.
 
+mod agents;
 mod ai;
 mod appearance;
+mod editor;
 mod files;
 mod git;
 mod nav;
@@ -267,20 +269,14 @@ impl SettingsWindow {
     }
 
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let (title, description, body): (SharedString, SharedString, AnyElement) = match &self.view
-        {
+        let header = match &self.view {
             View::Page(page) => {
-                let body = match page {
-                    Page::Appearance => self.appearance.clone().into_any_element(),
-                    Page::Shortcuts => self.shortcuts.clone().into_any_element(),
-                    Page::Terminal => terminal::render(window, cx).into_any_element(),
-                    Page::Ai => self.ai.clone().into_any_element(),
-                    Page::Git => self.git.clone().into_any_element(),
-                    Page::Pipelines => self.pipelines.clone().into_any_element(),
-                    Page::Files => files::render(window, cx).into_any_element(),
-                    Page::Updates => self.updates.clone().into_any_element(),
+                let actions = match page {
+                    Page::Editor => editor::reset_action(window, cx),
+                    Page::Files => files::reset_action(window, cx),
+                    _ => None,
                 };
-                (page.label().into(), page.description().into(), body)
+                section::page_header(page.label(), page.description(), actions, cx)
             }
             View::Project(project) => {
                 let path = project.read(cx).path();
@@ -290,9 +286,23 @@ impl SettingsWindow {
                     .project(&project.read(cx).host, path)
                     .map(|project| project.name.clone())
                     .unwrap_or_default();
-                let path = path.display().to_string();
-                (name.into(), path.into(), project.clone().into_any_element())
+                section::page_header(name, path.display().to_string(), None, cx)
             }
+        };
+        let body = match &self.view {
+            View::Page(page) => match page {
+                Page::Appearance => self.appearance.clone().into_any_element(),
+                Page::Shortcuts => self.shortcuts.clone().into_any_element(),
+                Page::Updates => self.updates.clone().into_any_element(),
+                Page::Agents => agents::render(window, cx).into_any_element(),
+                Page::Terminal => terminal::render(window, cx).into_any_element(),
+                Page::Editor => editor::render(cx).into_any_element(),
+                Page::Files => files::render(window, cx).into_any_element(),
+                Page::Git => self.git.clone().into_any_element(),
+                Page::Pipelines => self.pipelines.clone().into_any_element(),
+                Page::Ai => self.ai.clone().into_any_element(),
+            },
+            View::Project(project) => project.clone().into_any_element(),
         };
         v_flex()
             .flex_1()
@@ -315,7 +325,7 @@ impl SettingsWindow {
                             .pt_2()
                             .pb_10()
                             .gap_6()
-                            .child(section::page_header(title, description, None, cx))
+                            .child(header)
                             .child(body),
                     ),
             )

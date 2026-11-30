@@ -5,7 +5,10 @@ mod files;
 mod hosting;
 pub use hosting::HostingServers;
 mod themes;
-pub use files::{FILES_FONT_SIZE_DEFAULT, FileDensity, FileIcons, FilesSettings};
+pub use files::{
+    FILES_FONT_SIZE_DEFAULT, FILES_FONT_SIZE_MAX, FILES_FONT_SIZE_MIN, FileDensity, FileIcons,
+    FilesSettings,
+};
 pub use themes::{DarkTheme, LightTheme};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]

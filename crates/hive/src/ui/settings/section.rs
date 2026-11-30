@@ -1,6 +1,7 @@
 //! The layout every settings page is built from: a page header, then titled groups whose
 //! rows sit on a card, divided by hairlines.
 
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -51,6 +52,14 @@ pub(super) fn label(
                     .child(description),
             )
         })
+}
+
+/// The switch of an on/off setting, named after it for assistive technology.
+pub(super) fn switch(item: &Item, checked: bool, set: impl Fn(bool, &mut App) + 'static) -> Switch {
+    Switch::new(item.title)
+        .accessibility_label(item.title)
+        .checked(checked)
+        .on_click(move |checked, _, cx| set(*checked, cx))
 }
 
 /// One setting: its label on the left, its control on the right. Flex wrapping keeps the

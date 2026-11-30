@@ -15,7 +15,7 @@ pub(in crate::ui::editor_panel) fn toggle(cx: &mut App) {
     store.update(cx, |store, cx| store.set_files_settings(settings, cx));
 }
 
-/// The toolbar's switch for the versions, the same one Settings → Files has.
+/// The toolbar's switch for the versions, the same one Settings → Editor has.
 pub(in crate::ui::editor_panel) fn switch(
     document: &Entity<Document>,
     window: &mut Window,

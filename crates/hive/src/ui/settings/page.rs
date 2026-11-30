@@ -7,12 +7,14 @@ use gpui_kit::assets::IconName as Lucide;
 pub(super) enum Page {
     Appearance,
     Shortcuts,
+    Updates,
+    Agents,
     Terminal,
-    Ai,
+    Editor,
+    Files,
     Git,
     Pipelines,
-    Files,
-    Updates,
+    Ai,
 }
 
 impl Page {
@@ -25,11 +27,13 @@ impl Page {
         (
             "Workspace",
             &[
+                Page::Agents,
                 Page::Terminal,
-                Page::Ai,
+                Page::Editor,
+                Page::Files,
                 Page::Git,
                 Page::Pipelines,
-                Page::Files,
+                Page::Ai,
             ],
         ),
     ];
@@ -38,7 +42,9 @@ impl Page {
         match self {
             Page::Appearance => "Appearance",
             Page::Shortcuts => "Shortcuts",
+            Page::Agents => "Agents",
             Page::Terminal => "Terminal",
+            Page::Editor => "Editor",
             Page::Ai => "AI",
             Page::Git => "Git",
             Page::Pipelines => "Pipelines",
@@ -53,12 +59,14 @@ impl Page {
             Page::Shortcuts => {
                 "Keyboard shortcuts of the main window. Click Edit and press new keys."
             }
-            Page::Terminal => "Terminal appearance and the default CLI agent.",
+            Page::Agents => "How Hive starts, watches and closes CLI agents.",
+            Page::Terminal => "Text size and keyboard behavior in terminal tabs.",
+            Page::Editor => "Editing and code intelligence in open files.",
             Page::Git => "Hosting accounts and commit generation.",
             Page::Pipelines => {
                 "Dictation of tasks, and reusable prompts for the stages of your templates."
             }
-            Page::Files => "File appearance and navigation for every local worktree.",
+            Page::Files => "The file tree of every local worktree.",
             Page::Updates => "Your version of Hive and software updates.",
             Page::Ai => {
                 "Connect LLM providers. Keys are verified online and stored in macOS Keychain."
@@ -70,7 +78,9 @@ impl Page {
         match self {
             Page::Appearance => Lucide::Palette,
             Page::Shortcuts => Lucide::Keyboard,
+            Page::Agents => Lucide::Bot,
             Page::Terminal => Lucide::SquareTerminal,
+            Page::Editor => Lucide::SquareCode,
             Page::Ai => Lucide::Sparkles,
             Page::Git => Lucide::GitBranch,
             Page::Pipelines => Lucide::Workflow,
@@ -86,26 +96,30 @@ mod tests {
 
     /// Every page; the match below stops compiling when a page is added, so this list and
     /// the navigation get updated together.
-    fn every_page() -> [Page; 8] {
+    fn every_page() -> [Page; 10] {
         let _exhaustive = |page: Page| match page {
             Page::Appearance
             | Page::Shortcuts
+            | Page::Updates
+            | Page::Agents
             | Page::Terminal
-            | Page::Ai
+            | Page::Editor
+            | Page::Files
             | Page::Git
             | Page::Pipelines
-            | Page::Files
-            | Page::Updates => (),
+            | Page::Ai => (),
         };
         [
             Page::Appearance,
             Page::Shortcuts,
+            Page::Updates,
+            Page::Agents,
             Page::Terminal,
-            Page::Ai,
+            Page::Editor,
+            Page::Files,
             Page::Git,
             Page::Pipelines,
-            Page::Files,
-            Page::Updates,
+            Page::Ai,
         ]
     }
 

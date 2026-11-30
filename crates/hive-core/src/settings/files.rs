@@ -28,6 +28,10 @@ pub enum FileDensity {
 
 /// Files font size before the user changes it, in logical pixels.
 pub const FILES_FONT_SIZE_DEFAULT: f32 = 14.;
+/// Smallest Files font size, in logical pixels at the default UI scale.
+pub const FILES_FONT_SIZE_MIN: f32 = 11.;
+/// Largest Files font size, in logical pixels at the default UI scale.
+pub const FILES_FONT_SIZE_MAX: f32 = 20.;
 /// Font size the row heights are designed at; rows scale relative to it.
 const ROW_REFERENCE_FONT_SIZE: f32 = 13.;
 
@@ -87,14 +91,62 @@ impl Default for FilesSettings {
 }
 
 impl FilesSettings {
-    /// Font size clamped to 11–20 logical pixels at the default UI scale.
+    /// Font size clamped to `FILES_FONT_SIZE_MIN..=FILES_FONT_SIZE_MAX` logical pixels at the
+    /// default UI scale.
     pub fn font_size(&self) -> f32 {
-        super::clamp_or_default(self.font_size, 11., 20., FILES_FONT_SIZE_DEFAULT)
+        super::clamp_or_default(
+            self.font_size,
+            FILES_FONT_SIZE_MIN,
+            FILES_FONT_SIZE_MAX,
+            FILES_FONT_SIZE_DEFAULT,
+        )
     }
 
     /// Store a finite, bounded font size.
     pub fn set_font_size(&mut self, size: f32) {
-        self.font_size = super::clamp_or_default(size, 11., 20., FILES_FONT_SIZE_DEFAULT);
+        self.font_size = super::clamp_or_default(
+            size,
+            FILES_FONT_SIZE_MIN,
+            FILES_FONT_SIZE_MAX,
+            FILES_FONT_SIZE_DEFAULT,
+        );
+    }
+
+    /// The file tree's preferences back to their defaults; the editor's stay as they are.
+    pub fn reset_tree(&mut self) {
+        let defaults = Self::default();
+        self.icons = defaults.icons;
+        self.density = defaults.density;
+        self.font_size = defaults.font_size;
+        self.git_decorations = defaults.git_decorations;
+        self.auto_reveal = defaults.auto_reveal;
+        self.show_hidden = defaults.show_hidden;
+        self.show_ignored = defaults.show_ignored;
+    }
+
+    /// The editor's preferences back to their defaults; the file tree's stay as they are.
+    pub fn reset_editor(&mut self) {
+        let defaults = Self::default();
+        self.save_on_focus_change = defaults.save_on_focus_change;
+        self.code_completion = defaults.code_completion;
+        self.inline_blame = defaults.inline_blame;
+        self.sticky_scroll = defaults.sticky_scroll;
+        self.language_tools = defaults.language_tools;
+        self.package_versions = defaults.package_versions;
+    }
+
+    /// Whether every file tree preference is at its default.
+    pub fn is_tree_default(&self) -> bool {
+        let mut reset = self.clone();
+        reset.reset_tree();
+        reset == *self
+    }
+
+    /// Whether every editor preference is at its default.
+    pub fn is_editor_default(&self) -> bool {
+        let mut reset = self.clone();
+        reset.reset_editor();
+        reset == *self
     }
 
     /// Row height scaled proportionally to the Files font size.
@@ -110,6 +162,57 @@ impl FilesSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every preference away from its default. A literal without `..`, so a new field does
+    /// not compile here until it is given a value, and then fails the tests below until it
+    /// joins the tree's or the editor's group.
+    fn nothing_default() -> FilesSettings {
+        FilesSettings {
+            icons: FileIcons::Off,
+            density: FileDensity::Comfortable,
+            git_decorations: false,
+            auto_reveal: false,
+            show_hidden: false,
+            show_ignored: false,
+            save_on_focus_change: false,
+            code_completion: false,
+            inline_blame: false,
+            sticky_scroll: false,
+            language_tools: false,
+            package_versions: false,
+            font_size: 18.,
+        }
+    }
+
+    #[test]
+    fn resetting_the_tree_keeps_the_editor_preferences() {
+        let mut settings = nothing_default();
+        settings.reset_tree();
+        assert!(settings.is_tree_default());
+        assert!(!settings.is_editor_default());
+        assert!(!settings.language_tools && !settings.inline_blame);
+    }
+
+    #[test]
+    fn resetting_the_editor_keeps_the_tree_preferences() {
+        let mut settings = nothing_default();
+        settings.reset_editor();
+        assert!(settings.is_editor_default());
+        assert!(!settings.is_tree_default());
+        assert_eq!(settings.icons, FileIcons::Off);
+        assert_eq!(settings.font_size(), 18.);
+    }
+
+    #[test]
+    fn the_tree_and_the_editor_groups_cover_every_preference() {
+        let mut settings = nothing_default();
+        assert!(!settings.is_tree_default() && !settings.is_editor_default());
+        settings.reset_tree();
+        settings.reset_editor();
+        assert_eq!(settings, FilesSettings::default());
+        assert!(FilesSettings::default().is_tree_default());
+        assert!(FilesSettings::default().is_editor_default());
+    }
 
     #[test]
     fn old_settings_and_future_enum_values_keep_defaults() {
