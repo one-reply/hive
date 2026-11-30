@@ -21,6 +21,8 @@ use std::{
 };
 
 mod lines;
+mod selection;
+pub use selection::selection_occurrences;
 
 /// Matched lines kept per search; a broader query must be narrowed to see more.
 pub const MAX_MATCHED_LINES: usize = 5_000;
