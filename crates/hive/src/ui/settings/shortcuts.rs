@@ -1,17 +1,26 @@
-//! Shortcuts page: Hive's shortcuts grouped by category, with their keys, and recording new
-//! keys for one.
+//! Shortcuts page: Hive's shortcuts by category, one line each, with a filter. Clicking a
+//! shortcut's keys records new ones.
+
+use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hive_core::settings::Settings;
 
-use super::{setting_row, setting_title};
+use super::search::{Entry, Query};
+use super::section::{Section, label, row};
 use crate::app::AppState;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::key_hint;
-use crate::ui::keymap::{self, Assignment, Category, Rejection, SHORTCUTS};
+use crate::ui::keymap::{self, Assignment, Category, Rejection, SHORTCUTS, Shortcut};
+use crate::ui::text_field::TextField;
+
+/// Key chips share a width so the column of keys lines up.
+const CHIP_MIN_WIDTH: Rems = rems(4.5);
 
 /// Whether a row is waiting for keys.
 enum Recording {
@@ -24,17 +33,60 @@ enum Recording {
     },
 }
 
+/// What a key pressed while recording does.
+#[derive(Debug, PartialEq)]
+enum Decision {
+    Cancel,
+    Reject(Rejection),
+    Assign(Assignment),
+}
+
+/// Esc alone cancels; anything else is checked as the new keys of `SHORTCUTS[ix]`.
+fn decide(
+    ix: usize,
+    keystroke: &Keystroke,
+    keybindings: &BTreeMap<String, String>,
+    os: OperatingSystem,
+) -> Decision {
+    if keystroke.key == "escape" && keystroke.modifiers == Modifiers::none() {
+        return Decision::Cancel;
+    }
+    match keymap::assign(ix, keystroke, keybindings, os) {
+        Ok(assignment) => Decision::Assign(assignment),
+        Err(rejection) => Decision::Reject(rejection),
+    }
+}
+
 pub(super) struct ShortcutsPage {
     recording: Recording,
+    filter: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ShortcutsPage {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = AppState::get(cx).store.clone();
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter by name or keys")
+                .clean_on_escape()
+        });
+        let subscriptions = vec![
+            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.subscribe(&filter, |this, _, event, cx| match event {
+                // The recorder takes every key of the window, the filter's typing included.
+                InputEvent::Focus => this.cancel(cx),
+                InputEvent::Change => {
+                    this.cancel_if_hidden(cx);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {}
+            }),
+        ];
         Self {
             recording: Recording::Idle,
-            _subscriptions: vec![cx.observe(&store, |_, _, cx| cx.notify())],
+            filter,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -61,31 +113,45 @@ impl ShortcutsPage {
         cx.notify();
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.recording = Recording::Idle;
-        cx.notify();
+    /// Stops waiting for keys; nothing changes. The window calls this when it leaves the
+    /// page, so keys typed elsewhere never become a hidden row's shortcut.
+    pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.recording, Recording::Listening { .. }) {
+            self.recording = Recording::Idle;
+            cx.notify();
+        }
+    }
+
+    fn cancel_if_hidden(&mut self, cx: &mut Context<Self>) {
+        let Recording::Listening { ix, .. } = self.recording else {
+            return;
+        };
+        let os = cx.platform_info().os;
+        let query = Query::parse(&self.filter.read(cx).value(), os);
+        let settings = &AppState::get(cx).store.read(cx).state.settings;
+        if !visible(&SHORTCUTS[ix], settings, query.as_ref(), os) {
+            self.cancel(cx);
+        }
     }
 
     fn record(&mut self, ix: usize, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        if keystroke.key == "escape" && keystroke.modifiers == Modifiers::none() {
-            return self.cancel(cx);
-        }
         let store = AppState::get(cx).store.clone();
         let os = cx.platform_info().os;
-        let assignment = keymap::assign(
+        let decision = decide(
             ix,
             keystroke,
             store.read(cx).state.settings.keybindings(),
             os,
         );
-        let assignment = match assignment {
-            Ok(assignment) => assignment,
-            Err(err) => {
+        let assignment = match decision {
+            Decision::Cancel => return self.cancel(cx),
+            Decision::Reject(err) => {
                 if let Recording::Listening { rejection, .. } = &mut self.recording {
                     *rejection = Some(err);
                 }
                 return cx.notify();
             }
+            Decision::Assign(assignment) => assignment,
         };
         let name = SHORTCUTS[ix].name();
         store.update(cx, |store, cx| match assignment {
@@ -95,45 +161,17 @@ impl ShortcutsPage {
         self.cancel(cx);
     }
 
-    /// A category header above its shortcuts, in registry order.
-    fn render_category(
-        &self,
-        category: Category,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let rows = SHORTCUTS
-            .iter()
-            .enumerate()
-            .filter(|(_, shortcut)| shortcut.category == category)
-            .map(|(ix, _)| self.render_row(ix, window, cx))
-            .collect::<Vec<_>>();
-        v_flex()
-            .child(
-                div()
-                    .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(muted)
-                    .child(category.label().to_uppercase()),
-            )
-            .children(rows)
-    }
-
     fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let edit_hover = Hover::new(("edit-shortcut", ix), window, cx);
         let reset_hover = Hover::new(("reset-shortcut", ix), window, cx);
         let shortcut = &SHORTCUTS[ix];
         let theme = cx.theme();
         let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let store = AppState::get(cx).store.clone();
-        let settings = &store.read(cx).state.settings;
+        let settings = &AppState::get(cx).store.read(cx).state.settings;
         let is_custom = settings.keybinding(shortcut.name()).is_some();
         let keys = shortcut.keystrokes(settings).to_owned();
         let os = cx.platform_info().os;
 
-        let (is_listening, rejection) = match &self.recording {
+        let (listening, rejection) = match &self.recording {
             Recording::Listening {
                 ix: active,
                 rejection,
@@ -141,68 +179,263 @@ impl ShortcutsPage {
             } if *active == ix => (true, rejection.as_ref().map(Rejection::message)),
             _ => (false, None),
         };
-        let description: SharedString = if is_listening {
-            "Press the new keys. Esc cancels.".into()
+        let title = label(shortcut.label, "", cx).when(listening, |title| {
+            let (note, color): (SharedString, _) = match rejection {
+                Some(message) => (message, danger),
+                None => ("Press the new keys. Esc cancels.".into(), muted),
+            };
+            title.child(div().text_xs().text_color(color).child(note))
+        });
+        let chip_text: SharedString = if listening {
+            "Press keys…".into()
         } else {
-            match Keystroke::parse_with_os(shortcut.default, os) {
-                Ok(default) => format!("Default: {}", key_hint::label(&default)).into(),
-                Err(_) => SharedString::default(),
-            }
+            keys_label(&keys, os).into()
         };
-        let title = setting_title(shortcut.label, description, cx)
-            .when_some(rejection, |el, message| {
-                el.child(div().text_xs().text_color(danger).child(message))
-            });
-
-        let current: AnyElement = match Keystroke::parse_with_os(&keys, os) {
-            Ok(keystroke) => key_hint::render(&keystroke, cx).into_any_element(),
-            Err(_) => div()
-                .text_xs()
-                .text_color(muted)
-                .child(keys)
-                .into_any_element(),
-        };
-        let edit = Button::new(("edit-shortcut", ix))
-            .cursor_pointer()
-            .small()
-            .label(if is_listening { "Cancel" } else { "Edit" })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if is_listening {
+        let chip = key_chip(
+            ("shortcut-keys", ix),
+            chip_text,
+            listening,
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                if listening {
                     this.cancel(cx);
                 } else {
                     this.start(ix, window, cx);
                 }
-            }))
-            .smooth_hover(ButtonLook::Ghost, &edit_hover, cx);
-        let controls = h_flex()
-            .gap_2()
-            .items_center()
-            .when(!is_listening, |el| el.child(current))
-            .child(edit)
-            .when(is_custom && !is_listening, |el| {
-                el.child(
-                    Button::new(("reset-shortcut", ix))
-                        .cursor_pointer()
+            }),
+            window,
+            cx,
+        );
+        let reset = (is_custom && !listening).then(|| {
+            Button::new(("reset-shortcut", ix))
+                .cursor_pointer()
+                .small()
+                .icon(Lucide::RotateCcw)
+                .tooltip(format!("Reset to {}", keys_label(shortcut.default, os)))
+                .on_click(move |_, _, cx| {
+                    AppState::get(cx)
+                        .store
+                        .clone()
+                        .update(cx, |store, cx| store.reset_keybinding(shortcut.name(), cx))
+                })
+                .smooth_hover(ButtonLook::Ghost, &reset_hover, cx)
+        });
+        row(
+            title,
+            h_flex().gap_1().items_center().children(reset).child(chip),
+        )
+    }
+
+    fn render_filter(&self, cx: &App) -> TextField {
+        TextField::input(
+            Input::new(&self.filter)
+                .prefix(
+                    Icon::new(Lucide::Search)
                         .small()
-                        .icon(Lucide::RotateCcw)
-                        .tooltip("Reset to default")
-                        .on_click(move |_, _, cx| {
-                            AppState::get(cx)
-                                .store
-                                .clone()
-                                .update(cx, |store, cx| store.reset_keybinding(shortcut.name(), cx))
-                        })
-                        .smooth_hover(ButtonLook::Ghost, &reset_hover, cx),
+                        .text_color(cx.theme().muted_foreground),
                 )
-            });
-        setting_row(title, controls, cx)
+                .cleanable(true)
+                .aria_label("Filter shortcuts"),
+            &self.filter,
+            cx,
+        )
     }
 }
 
 impl Render for ShortcutsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let os = cx.platform_info().os;
+        let text = self.filter.read(cx).value();
+        let query = Query::parse(&text, os);
+        let settings = &AppState::get(cx).store.read(cx).state.settings;
+        let groups: Vec<(Category, Vec<usize>)> = Category::ALL
+            .into_iter()
+            .map(|category| {
+                let shown = SHORTCUTS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, shortcut)| shortcut.category == category)
+                    .filter(|(_, shortcut)| visible(shortcut, settings, query.as_ref(), os))
+                    .map(|(ix, _)| ix)
+                    .collect();
+                (category, shown)
+            })
+            .filter(|(_, shown): &(Category, Vec<usize>)| !shown.is_empty())
+            .collect();
+        let sections: Vec<Section> = groups
+            .into_iter()
+            .map(|(category, shown)| {
+                Section::titled(category.label())
+                    .rows(shown.into_iter().map(|ix| self.render_row(ix, window, cx)))
+            })
+            .collect();
+        let nothing_found = sections.is_empty().then(|| {
+            div()
+                .py_6()
+                .text_sm()
+                .text_center()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("No shortcuts match “{}”", text.trim()))
+        });
         v_flex()
             .gap_6()
-            .children(Category::ALL.map(|category| self.render_category(category, window, cx)))
+            .child(self.render_filter(cx))
+            .children(sections)
+            .children(nothing_found)
+    }
+}
+
+/// Whether the row of `shortcut` passes the filter, by its name, category or current keys.
+fn visible(
+    shortcut: &Shortcut,
+    settings: &Settings,
+    query: Option<&Query>,
+    os: OperatingSystem,
+) -> bool {
+    query.is_none_or(|query| entry(shortcut, shortcut.keystrokes(settings), os).matches(query))
+}
+
+/// What a shortcut can be found by: its name, its category and the keys it has now.
+fn entry(shortcut: &Shortcut, keys: &str, os: OperatingSystem) -> Entry {
+    let entry = Entry::default()
+        .text(shortcut.label)
+        .text(shortcut.category.label());
+    match Keystroke::parse_with_os(keys, os) {
+        Ok(keystroke) => entry.keys(&key_hint::label(&keystroke), &keystroke.unparse(os)),
+        Err(_) => entry,
+    }
+}
+
+/// Keys as the keymap shows them (`⌘⇧P`), or as stored when they do not parse.
+fn keys_label(keys: &str, os: OperatingSystem) -> String {
+    Keystroke::parse_with_os(keys, os)
+        .map(|keystroke| key_hint::label(&keystroke))
+        .unwrap_or_else(|_| keys.to_owned())
+}
+
+/// A shortcut's keys as a button: clicking records new keys, or cancels while recording.
+fn key_chip(
+    id: impl Into<ElementId>,
+    keys: SharedString,
+    listening: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = id.into();
+    let hover = Hover::new(id.clone(), window, cx);
+    Button::new(id)
+        .cursor_pointer()
+        .small()
+        .min_w(CHIP_MIN_WIDTH)
+        .label(keys)
+        .tooltip(if listening {
+            "Cancel recording"
+        } else {
+            "Record new keys"
+        })
+        .on_click(on_click)
+        .smooth_hover(
+            if listening {
+                ButtonLook::Info
+            } else {
+                ButtonLook::Outline
+            },
+            &hover,
+            cx,
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Decision, decide, entry, key_chip, visible};
+    use crate::ui::keymap::{Assignment, Rejection, SHORTCUTS};
+    use crate::ui::settings::search::Query;
+    use gpui_kit as gpui;
+    use gpui_kit::prelude::*;
+    use gpui_kit::{
+        Context, Keystroke, Modifiers, OperatingSystem, TestAppContext, Window, div, point, px,
+    };
+    use hive_core::settings::Settings;
+    use std::collections::BTreeMap;
+    use std::{cell::Cell, rc::Rc};
+
+    const MAC: OperatingSystem = OperatingSystem::Mac;
+
+    fn keystroke(keys: &'static str) -> Keystroke {
+        Keystroke::parse(keys).expect("valid keystroke")
+    }
+
+    #[test]
+    fn escape_alone_cancels_and_other_keys_are_checked() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            decide(0, &keystroke("escape"), &none, MAC),
+            Decision::Cancel
+        );
+        assert_eq!(
+            decide(0, &keystroke("j"), &none, MAC),
+            Decision::Reject(Rejection::NeedsModifier)
+        );
+        assert_eq!(
+            decide(0, &keystroke(SHORTCUTS[0].default), &none, MAC),
+            Decision::Assign(Assignment::Default)
+        );
+        assert!(matches!(
+            decide(0, &keystroke("cmd-alt-shift-escape"), &none, MAC),
+            Decision::Assign(Assignment::Custom(_))
+        ));
+    }
+
+    #[test]
+    fn a_rebound_shortcut_is_found_by_its_current_keys() {
+        let palette = &SHORTCUTS[0];
+        let mut settings = Settings::default();
+        settings.set_keybinding(palette.name(), "ctrl-alt-p");
+        let query = |text| Query::parse(text, MAC).expect("a query");
+        assert!(visible(palette, &settings, Some(&query("ctrl-alt-p")), MAC));
+        assert!(visible(palette, &settings, Some(&query("⌃⌥p")), MAC));
+        assert!(!visible(
+            palette,
+            &settings,
+            Some(&query(palette.default)),
+            MAC
+        ));
+        assert!(visible(palette, &settings, None, MAC));
+    }
+
+    #[test]
+    fn a_shortcut_with_unparseable_keys_is_still_found_by_name() {
+        let entry = entry(&SHORTCUTS[0], "not keys at all", MAC);
+        assert!(entry.matches(&Query::parse(SHORTCUTS[0].label, MAC).expect("a query")));
+    }
+
+    struct Harness {
+        clicks: Rc<Cell<u32>>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            div().child(key_chip(
+                "chip",
+                "⌘D".into(),
+                false,
+                move |_, _, _| clicks.set(clicks.get() + 1),
+                window,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui::test]
+    fn clicking_a_key_chip_starts_recording_once(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| Harness {
+            clicks: clicks.clone(),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
     }
 }

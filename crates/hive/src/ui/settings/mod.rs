@@ -11,6 +11,7 @@ mod nav;
 mod page;
 mod pipelines;
 mod project;
+mod search;
 mod section;
 mod segmented;
 mod shortcuts;
@@ -169,7 +170,7 @@ impl SettingsWindow {
         Self {
             view: View::Page(Page::Appearance),
             appearance: cx.new(|cx| AppearancePage::new(window, cx)),
-            shortcuts: cx.new(ShortcutsPage::new),
+            shortcuts: cx.new(|cx| ShortcutsPage::new(window, cx)),
             ai: cx.new(|cx| AiPage::new(window, cx)),
             git: cx.new(|cx| git::GitPage::new(window, cx)),
             pipelines: cx.new(|cx| pipelines::PipelinesPage::new(window, cx)),
@@ -213,6 +214,8 @@ impl SettingsWindow {
         if matches!(self.view, View::Page(shown) if shown == page) {
             return;
         }
+        self.shortcuts
+            .update(cx, |shortcuts, cx| shortcuts.cancel(cx));
         self.git.update(cx, |git, cx| {
             git.save(cx);
             if page == Page::Git {
@@ -236,6 +239,8 @@ impl SettingsWindow {
         if self.shown_project(cx).is_some_and(|shown| shown == path) {
             return;
         }
+        self.shortcuts
+            .update(cx, |shortcuts, cx| shortcuts.cancel(cx));
         self.git.update(cx, |git, cx| git.save(cx));
         self.ai.update(cx, |ai, cx| ai.clear(window, cx));
         self.view = View::Project(cx.new(|cx| ProjectPage::new(path.0, path.1, window, cx)));
@@ -353,35 +358,4 @@ impl Render for SettingsWindow {
                 ),
             )
     }
-}
-
-/// One setting: its title block on the left, its control on the right.
-fn setting_row(title: impl IntoElement, control: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .justify_between()
-        .items_center()
-        .gap_6()
-        .py_3()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(title)
-        .child(div().flex_none().child(control))
-}
-
-/// A setting's name with a muted line explaining it.
-fn setting_title(
-    title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
-    cx: &App,
-) -> Div {
-    v_flex()
-        .gap_0p5()
-        .min_w_0()
-        .child(div().text_sm().child(title.into()))
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(description.into()),
-        )
 }

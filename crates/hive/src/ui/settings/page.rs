@@ -57,7 +57,7 @@ impl Page {
         match self {
             Page::Appearance => "Theme, fonts and scrollbars of every Hive window.",
             Page::Shortcuts => {
-                "Keyboard shortcuts of the main window. Click Edit and press new keys."
+                "Keyboard shortcuts of the main window. Click a shortcut's keys to record new ones."
             }
             Page::Agents => "How Hive starts, watches and closes CLI agents.",
             Page::Terminal => "Text size and keyboard behavior in terminal tabs.",
