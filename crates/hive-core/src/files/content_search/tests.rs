@@ -60,6 +60,7 @@ fn several_matches_on_one_line_share_one_row() {
     let found = lines_of("a foo b foo\nnone\nfoo", &literal("foo"));
     assert_eq!(found.len(), 2);
     assert_eq!((found[0].line, found[0].column), (0, 2));
+    assert_eq!(found[0].end, Some(lsp_types::Position::new(0, 5)));
     assert_eq!(highlighted(&found[0]), ["foo", "foo"]);
     assert_eq!((found[1].line, found[1].column), (2, 0));
 }
@@ -125,6 +126,53 @@ fn long_lines_are_windowed_around_the_first_match() {
     assert!(preview.len() <= 240 + 2 * '…'.len_utf8());
     assert_eq!(highlighted(&found[0]), ["needle"]);
     assert_eq!(found[0].column, 200);
+}
+
+#[test]
+fn navigation_selects_the_full_match_across_a_clipped_preview_and_crlf() {
+    let fixture = Fixture::new();
+    let path = fixture.write(
+        "source.js",
+        format!("\u{feff}one\r\n  🎉 {}\r\nвікно!\r\n", "界".repeat(150)),
+    );
+    let query = Query {
+        text: r"界+\r?\nвік".into(),
+        regex: true,
+        ..Query::default()
+    };
+    let (found, _) = fixture.search(&[path], &query);
+    let line = &found[0].lines[0];
+    assert!(line.preview.ends_with('…'));
+    assert_eq!((line.line, line.column), (1, 4));
+    assert_eq!(line.end, Some(lsp_types::Position::new(2, 3)));
+}
+
+#[test]
+fn a_result_without_a_selection_end_keeps_its_cursor_target() {
+    let line: LineMatch =
+        serde_json::from_str(r#"{"line":112,"column":3,"preview":"foo","ranges":[]}"#).unwrap();
+    assert_eq!((line.line, line.column, line.end), (112, 3, None));
+}
+
+#[test]
+fn newly_loaded_text_must_still_match_at_both_ends_of_the_selected_range() {
+    let range = lsp_types::Range::new(
+        lsp_types::Position::new(1, 2),
+        lsp_types::Position::new(1, 5),
+    );
+    let query = Query {
+        text: "界+".into(),
+        regex: true,
+        ..Default::default()
+    };
+    assert!(contains_match("header\n🎉 界界界!", &query, range).unwrap());
+    for changed in [
+        "header\n🎉 moved 界界界!",
+        "header\n🎉 界界界界!",
+        "no match",
+    ] {
+        assert!(!contains_match(changed, &query, range).unwrap());
+    }
 }
 
 #[test]

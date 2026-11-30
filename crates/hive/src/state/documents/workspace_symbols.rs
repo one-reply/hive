@@ -129,7 +129,7 @@ impl Documents {
                 Ok(OpenFile {
                     target,
                     path,
-                    position: Some(position),
+                    position: Some(position.into()),
                     preview: false,
                     placement: Default::default(),
                 })

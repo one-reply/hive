@@ -169,6 +169,7 @@ mod tests {
                 .map(|line| LineMatch {
                     line: line as u32,
                     column: 0,
+                    end: None,
                     preview: String::new(),
                     ranges: Vec::new(),
                 })

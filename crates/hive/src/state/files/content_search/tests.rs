@@ -1,6 +1,7 @@
 use super::{
     Buffers, ContentSearch, ContentStatus, Finished, Rope, SearchBuffer, SearchOption, run,
 };
+use gpui_kit as gpui;
 use hive_core::{
     command::Cancellation,
     files::content_search::{FileMatches, LineMatch, Query},
@@ -44,6 +45,7 @@ fn file(path: &str, lines: usize) -> FileMatches {
             .map(|line| LineMatch {
                 line: line as u32,
                 column: 0,
+                end: None,
                 preview: "x".into(),
                 ranges: Vec::new(),
             })
@@ -189,6 +191,24 @@ fn clearing_cancels_the_run_and_keeps_options() {
     assert!(search.query.regex && search.query.case_sensitive && !search.query.whole_word);
 }
 
+#[gpui::test]
+fn a_new_query_click_or_hidden_panel_cancels_a_pending_match_open(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let files =
+        cx.new(|cx| super::Files::listed_for_test(Default::default(), Default::default(), cx));
+    files.update(cx, |files, cx| {
+        files.content.pending_open = Some(gpui::Task::ready(()));
+        files.content.begin();
+        assert!(files.content.pending_open.is_none());
+        files.content.pending_open = Some(gpui::Task::ready(()));
+        files.open_match(0, 0, true, cx);
+        assert!(files.content.pending_open.is_none());
+        files.content.pending_open = Some(gpui::Task::ready(()));
+        files.set_visible(false, cx);
+        assert!(files.content.pending_open.is_none());
+    });
+}
+
 #[test]
 fn run_searches_a_plain_directory_in_path_order() {
     let f = Fixture::new();
@@ -281,6 +301,10 @@ fn scoped_search_uses_dirty_text_once_and_counts_unicode_columns() {
     assert_eq!(results[1].path, Path::new("pkg/draft.ts"));
     assert_eq!(results[0].path, Path::new("pkg/a.tsx"));
     assert_eq!(results[0].lines[0].column, 1);
+    assert_eq!(
+        results[0].lines[0].end,
+        Some(lsp_types::Position::new(0, 7))
+    );
 }
 
 #[test]

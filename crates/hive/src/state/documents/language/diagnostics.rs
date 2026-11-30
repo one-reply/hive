@@ -125,6 +125,7 @@ impl Documents {
         self.visit_diagnostics(target, cx, |path, diagnostic| {
             hits.push(hive_core::files::excerpts::Hit {
                 column: 0,
+                end: None,
                 path: path.into(),
                 line: diagnostic.range.start.line,
                 message: format!(

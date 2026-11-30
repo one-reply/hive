@@ -76,7 +76,7 @@ pub(crate) struct Document {
     /// Starts language tools for this document; it owns the shared servers.
     pub(super) registry: WeakEntity<Documents>,
     recovery_key: String,
-    pending_position: Option<Position>,
+    pending_position: Option<FileLocation>,
     position: Option<([u32; 2], [f32; 2])>,
     _read: Option<Task<()>>,
     _save: Option<Task<()>>,
@@ -319,7 +319,7 @@ impl Document {
         OpenFile {
             target: self.target.clone(),
             path: self.path.clone(),
-            position: Some(self.editor.read(cx).cursor_position()),
+            position: Some(self.editor.read(cx).cursor_position().into()),
             preview: false,
             placement: Default::default(),
         }

@@ -94,7 +94,7 @@ pub(super) fn render(
         let request = OpenFile {
             target: target.clone(),
             path: path.clone(),
-            position: Some(position),
+            position: Some(position.into()),
             preview: false,
             placement: Default::default(),
         };

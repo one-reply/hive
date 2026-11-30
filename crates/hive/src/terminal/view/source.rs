@@ -60,7 +60,7 @@ fn open(target: &Target, path: PathBuf, position: Position, cx: &mut App) {
             OpenFile {
                 target: target.clone(),
                 path,
-                position: Some(position),
+                position: Some(position.into()),
                 preview: false,
                 placement: Default::default(),
             },

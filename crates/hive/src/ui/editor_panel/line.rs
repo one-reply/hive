@@ -47,7 +47,7 @@ pub(crate) fn goto_line(document: &Entity<Document>, window: &mut Window, cx: &m
                         let request = OpenFile {
                             target: d.target.clone(),
                             path: d.path.clone(),
-                            position: Some(Position::new(location.line, location.column)),
+                            position: Some(Position::new(location.line, location.column).into()),
                             preview: false,
                             placement: Default::default(),
                         };

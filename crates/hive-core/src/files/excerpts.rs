@@ -14,6 +14,8 @@ pub struct Hit {
     pub line: u32,
     /// Scalar column of the match, or zero for a line-level result.
     pub column: u32,
+    /// Exclusive end of a content-search match, in scalar columns.
+    pub end: Option<lsp_types::Position>,
     /// Empty for references and text matches.
     pub message: String,
 }
@@ -33,7 +35,8 @@ pub struct File {
 /// Returns whether the caller must narrow the query to see all locations.
 pub fn group(mut hits: Vec<Hit>) -> (Vec<File>, bool) {
     hits.sort_by(|a, b| {
-        (&a.path, a.line, a.column, &a.message).cmp(&(&b.path, b.line, b.column, &b.message))
+        (&a.path, a.line, a.column, a.end, &a.message)
+            .cmp(&(&b.path, b.line, b.column, b.end, &b.message))
     });
     hits.dedup();
     let truncated = hits.len() > MAX_HITS;
@@ -68,6 +71,7 @@ mod tests {
             path: path.into(),
             line,
             column: 0,
+            end: None,
             message: String::new(),
         }
     }

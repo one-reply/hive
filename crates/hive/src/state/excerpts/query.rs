@@ -31,6 +31,7 @@ impl Query {
                                     )?,
                                     line: location.range.start.line,
                                     column: 0,
+                                    end: None,
                                     message: String::new(),
                                 })
                             })
@@ -67,6 +68,7 @@ impl Query {
                                     path: target.path.join(&file.path),
                                     line: line.line,
                                     column: line.column,
+                                    end: line.end,
                                     message: String::new(),
                                 }));
                             },

@@ -296,11 +296,8 @@ impl Excerpts {
         let path = self.files[row.file].path.clone();
         let hits = &self.files[row.file].hits;
         let line = row.line.unwrap_or(hits[0].line);
-        let column = hits
-            .iter()
-            .find(|hit| hit.line == line)
-            .map_or(0, |hit| hit.column);
-        let position = Position::new(line, column);
+        let hit = hits.iter().find(|hit| hit.line == line);
+        let position = Position::new(line, hit.map_or(0, |hit| hit.column));
         AppState::get(cx)
             .documents
             .clone()
@@ -310,7 +307,10 @@ impl Excerpts {
                         OpenFile {
                             target: self.target.clone(),
                             path: relative.into(),
-                            position: Some(position),
+                            position: Some(content_search::match_location(
+                                position,
+                                hit.and_then(|hit| hit.end),
+                            )),
                             preview: false,
                             placement: Default::default(),
                         },
@@ -381,6 +381,10 @@ mod tests {
                 assert_eq!(tab.buffers.len(), expected);
                 if expected == 1 {
                     assert_eq!(tab.files[0].path, root.join("draft.rs"));
+                    assert_eq!(
+                        tab.files[0].hits[0].end,
+                        Some(lsp_types::Position::new(0, 5))
+                    );
                     tab.load_visible(0..tab.rows.len(), cx);
                 }
             });
@@ -404,6 +408,7 @@ mod tests {
                 path: "/work/a.rs".into(),
                 line: 2,
                 column: 0,
+                end: None,
                 message: String::new(),
             }],
             windows: vec![0..6, 10..14],

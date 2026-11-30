@@ -33,10 +33,23 @@ pub(crate) use workspace_symbols::SymbolLocation;
 pub(crate) struct OpenFile {
     pub target: Target,
     pub path: PathBuf,
-    /// Zero-based cursor target, applied once the text is loaded.
-    pub position: Option<Position>,
+    /// Applied once the text is loaded.
+    pub position: Option<FileLocation>,
     pub preview: bool,
     pub placement: TabPlacement,
+}
+
+/// Editor coordinates count zero-based lines and Unicode scalar columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileLocation {
+    Cursor(Position),
+    Selection(lsp_types::Range),
+}
+
+impl From<Position> for FileLocation {
+    fn from(position: Position) -> Self {
+        Self::Cursor(position)
+    }
 }
 
 /// Where a newly opened file's tab goes; a file that already has a tab is focused instead.

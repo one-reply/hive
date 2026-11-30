@@ -19,21 +19,30 @@ struct Line {
 }
 
 impl Line {
-    /// Keep the part of a match that lies on this line; a multi-line match is cut at its end.
+    /// The preview clips multiline matches; navigation needs their original end.
     fn add(&mut self, range: Range<usize>) {
-        let end = range.end.min(self.end);
-        if range.start < end {
-            self.ranges.push(range.start - self.start..end - self.start);
+        if range.start < self.end {
+            self.ranges
+                .push(range.start - self.start..range.end - self.start);
         }
     }
 
     fn finish(self, text: &str) -> Option<LineMatch> {
-        let first = self.ranges.first()?.start;
+        let first = self.ranges.first()?;
         let line = &text[self.start..self.end];
+        let (extra_lines, last_line) = text[self.start..self.start + first.end]
+            .split('\n')
+            .enumerate()
+            .last()?;
         let (preview, ranges) = preview(line, &self.ranges);
         Some(LineMatch {
             line: self.number,
-            column: u32::try_from(line[..first].chars().count()).unwrap_or(u32::MAX),
+            column: u32::try_from(line[..first.start].chars().count()).unwrap_or(u32::MAX),
+            end: Some(lsp_types::Position::new(
+                self.number
+                    .saturating_add(u32::try_from(extra_lines).unwrap_or(u32::MAX)),
+                u32::try_from(last_line.chars().count()).unwrap_or(u32::MAX),
+            )),
             preview,
             ranges,
         })

@@ -58,6 +58,9 @@ pub struct LineMatch {
     pub line: u32,
     /// Zero-based position of the first match in chars, as the editor's `Position` counts.
     pub column: u32,
+    /// Exclusive end of the first match in source lines and scalar columns, before preview clipping.
+    #[serde(default)]
+    pub end: Option<lsp_types::Position>,
     /// Display text of the line, trimmed and windowed around the first match.
     pub preview: String,
     /// Sorted, non-overlapping byte ranges of the matches inside `preview`.
@@ -95,6 +98,16 @@ pub fn search(
     emit: impl FnMut(FileMatches),
 ) -> Result<Summary, Error> {
     search_with_buffers(root, paths, query, cancellation, |_| None, emit)
+}
+
+/// Whether the same result row still targets this full scalar range in an editor buffer.
+pub fn contains_match(text: &str, query: &Query, range: lsp_types::Range) -> Result<bool, Error> {
+    let rows = lines::matches(text, &compile(query)?, MAX_MATCHED_LINES);
+    Ok(rows.iter().any(|row| {
+        row.line == range.start.line
+            && row.column == range.start.character
+            && row.end == Some(range.end)
+    }))
 }
 
 /// Searches an immutable snapshot of open editor buffers before falling back to disk.

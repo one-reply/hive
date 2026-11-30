@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::documents::{DocumentEvent, OpenFile};
+use crate::state::documents::{DocumentEvent, FileLocation, OpenFile};
 use crate::state::files::{FileOperation, Files, FilesEvent, SearchMode};
 use crate::ui::files_panel::FilesPanel;
 use right_tab::keeps_panel;
@@ -227,6 +227,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let preview = request.preview;
+        let search_match = matches!(request.position, Some(FileLocation::Selection(_)));
         let project = (request.target.host.clone(), request.target.project.clone());
         if request.position.is_some()
             && !preview
@@ -246,10 +247,16 @@ impl Workspace {
             self.sync_right_sidebar(window, cx);
             let panel = self.files_panel.clone();
             window.defer(cx, move |window, cx| {
-                panel.update(cx, |panel, cx| panel.focus_list(window, cx))
+                panel.update(cx, |panel, cx| panel.focus_list(window, cx));
+                if search_match {
+                    // A preview keeps keyboard navigation in Files while showing the editor selection.
+                    let focus = window.focused(cx);
+                    document.read(cx).editor.clone().update(cx, |editor, cx| {
+                        editor.set_selection_focus(focus, cx);
+                    });
+                }
             });
         }
-        drop(document);
         cx.notify();
     }
 
