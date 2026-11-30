@@ -1,5 +1,5 @@
 //! Ending a terminal in which a CLI agent runs asks first, unless the user turned that off in
-//! Settings → Terminal: closing its pane or tab, closing the window, quitting Hive. A shell
+//! Settings → Agents: closing its pane or tab, closing the window, quitting Hive. A shell
 //! that exits on its own closes without asking.
 //!
 //! "An agent runs" has one meaning for all of them: the last poll of `Agents` saw one in the

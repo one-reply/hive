@@ -6,6 +6,8 @@ use gpui_kit::{
 use hive_core::settings::FileIcons;
 use std::path::Path;
 
+mod folders;
+
 /// Folder glyphs read heavier than the file-type icons next to them, so they are drawn
 /// slightly smaller inside a box of the full icon size to keep labels aligned.
 const FOLDER_ICON_SCALE: f32 = 0.85;
@@ -26,13 +28,7 @@ pub(super) fn render(
         return div().into_any_element();
     }
     if folder {
-        let icon = Icon::new(if expanded {
-            Lucide::FolderOpen
-        } else {
-            Lucide::Folder
-        })
-        .text_color(cx.theme().muted_foreground);
-        return scaled(icon, FOLDER_ICON_SCALE, size);
+        return folder_icon(path, expanded, mode, size, cx);
     }
     let (data, color) = file_icon(path, cx);
     let color = if mode == FileIcons::Colored {
@@ -53,6 +49,18 @@ pub(super) fn render(
             size,
         ),
     }
+}
+
+fn folder_icon(path: &Path, expanded: bool, mode: FileIcons, size: Rems, cx: &App) -> AnyElement {
+    let kind = path
+        .file_name()
+        .and_then(|name| folders::kind(&name.to_string_lossy()));
+    let icon = Icon::new(folders::glyph(kind, expanded)).text_color(folders::color(
+        kind,
+        mode,
+        cx.theme(),
+    ));
+    scaled(icon, FOLDER_ICON_SCALE, size)
 }
 
 /// Draws `icon` at `scale` of `size`, centered in a box of the full `size` so labels stay aligned.

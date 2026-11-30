@@ -1,3 +1,4 @@
+use super::badge::{ICON_SIZE, ICON_TILE, badge_button, badge_look};
 use super::*;
 
 const EMOJIS: &[(&str, &str)] = &[

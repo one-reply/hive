@@ -238,7 +238,7 @@ impl Render for EditorPanel {
                                         window,
                                     )
                                 } else {
-                                    "Formatting is off with language tools (Settings → Files)"
+                                    "Formatting is off with language tools (Settings → Editor)"
                                         .into()
                                 })
                                 .loading(formatting)

@@ -96,39 +96,14 @@ fn hive_palettes_keep_stock_roles_and_distinct_jsx_colors() {
     }
 }
 
-/// WCAG contrast ratio of two opaque colors.
-fn contrast(a: gpui_kit::Hsla, b: gpui_kit::Hsla) -> f32 {
-    let luminance = |color: gpui_kit::Hsla| {
-        let rgb = color.to_rgb();
-        let linear = |channel: f32| {
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-    };
-    let (a, b) = (luminance(a), luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
-}
-
-// Unset roles fall back to unrelated ones (primary text to `foreground`, input to `border`),
-// which once left white-on-white primary buttons and an invisible selected segment.
+// Unset roles fall back to unrelated ones (primary text to `foreground`), which once left
+// white-on-white primary buttons.
 #[test]
-fn every_palette_keeps_primary_text_and_selected_segment_visible() {
-    for definition in THEMES.iter() {
-        let name = &definition.config.name;
-        let mut theme = Theme::default();
-        theme.apply_config(&Rc::new(definition.config.clone()));
+fn every_palette_keeps_primary_text_visible() {
+    for (name, theme) in resolved() {
         assert!(
             contrast(theme.button_primary, theme.button_primary_foreground) >= 3.,
             "{name}: primary button text"
-        );
-        // `choice_group` draws the selected segment with the input border on `muted`.
-        assert!(
-            contrast(theme.input, theme.muted) >= 1.1,
-            "{name}: selected segment"
         );
     }
 }

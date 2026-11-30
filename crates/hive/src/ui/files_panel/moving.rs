@@ -167,7 +167,10 @@ impl FilesPanel {
         let picker =
             cx.new(|cx| DestinationPicker::new(destinations, self.files.clone(), source, cx));
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Move to…").w(px(420.)).child(picker.clone())
+            dialog
+                .title("Move to Folder")
+                .w(px(420.))
+                .child(picker.clone())
         });
     }
 }

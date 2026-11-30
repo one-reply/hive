@@ -40,7 +40,7 @@ enum Unsent {
 pub(crate) enum LanguageStatus {
     /// No language server handles this file type.
     Unsupported,
-    /// Language tools are turned off in Settings → Files.
+    /// Language tools are turned off in Settings → Editor.
     Disabled,
     /// A preview tab: its server starts once the user keeps the tab.
     Preview,

@@ -1,208 +1,188 @@
-use super::{font_size_stepper, setting_row, setting_title};
-use crate::{
-    app::AppState,
-    ui::hover::{ButtonLook, Hover, SmoothButton as _},
-};
+//! Files page: how the file tree of every local worktree looks and what it shows. The Editor
+//! page edits the rest of the same `FilesSettings`, with the toggle rows defined here.
+
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::{
-    component::{
-        Selectable as _, Sizable as _,
-        button::{Button, ButtonGroup},
-        switch::Switch,
-        v_flex,
-    },
-    *,
+use gpui_kit::component::{Sizable as _, button::Button, v_flex};
+use gpui_kit::*;
+use hive_core::settings::{
+    FILES_FONT_SIZE_DEFAULT, FILES_FONT_SIZE_MAX, FILES_FONT_SIZE_MIN, FileDensity, FileIcons,
+    FilesSettings,
 };
-use hive_core::settings::{FILES_FONT_SIZE_DEFAULT, FileDensity, FileIcons, FilesSettings};
+
+use super::page::Page;
+use super::search::Findable;
+use super::section::{Item, Section, row, switch};
+use super::segmented::segmented;
+use super::stepper::stepper;
+use crate::app::AppState;
+use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
+
+const FILE_ICONS: Item = Item::new(
+    "File icons",
+    "Recognize languages, file types and common folders at a glance.",
+);
+const FONT_SIZE: Item = Item::new(
+    "Font size",
+    "Scales proportionally with Appearance → UI font size.",
+);
+const DENSITY: Item = Item::new(
+    "Row density",
+    "Choose tighter rows or more space between entries.",
+);
+
+/// An on/off Files preference: its row, and how to read and change its field.
+pub(super) struct FilesToggle {
+    pub(super) item: Item,
+    pub(super) get: fn(&FilesSettings) -> bool,
+    pub(super) set: fn(&mut FilesSettings, bool),
+}
+
+const GIT_DECORATIONS: FilesToggle = FilesToggle {
+    item: Item::new(
+        "Git decorations",
+        "Show staged, unstaged and changed-folder indicators.",
+    ),
+    get: |files| files.git_decorations,
+    set: |files, on| files.git_decorations = on,
+};
+
+const BEHAVIOR: [FilesToggle; 3] = [
+    FilesToggle {
+        item: Item::new(
+            "Auto-reveal active file",
+            "Keep the active editor visible without moving keyboard focus.",
+        ),
+        get: |files| files.auto_reveal,
+        set: |files, on| files.auto_reveal = on,
+    },
+    FilesToggle {
+        item: Item::new(
+            "Show hidden files",
+            "Include dotfiles and folders. Git internals stay hidden.",
+        ),
+        get: |files| files.show_hidden,
+        set: |files, on| files.show_hidden = on,
+    },
+    FilesToggle {
+        item: Item::new(
+            "Show Git-ignored files",
+            "Display ignored paths with subdued labels.",
+        ),
+        get: |files| files.show_ignored,
+        set: |files, on| files.show_ignored = on,
+    },
+];
+
+/// The Files settings for the settings search.
+pub(super) fn findables() -> Vec<Findable> {
+    let page = Page::Files;
+    [&FILE_ICONS, &FONT_SIZE, &DENSITY, &GIT_DECORATIONS.item]
+        .into_iter()
+        .chain(BEHAVIOR.iter().map(|toggle| &toggle.item))
+        .map(|item| Findable::setting(page, item))
+        .collect()
+}
 
 pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let store = AppState::get(cx).store.clone();
-    let settings = store.read(cx).state.settings.files.clone();
-    let icon_store = store.clone();
-    let icons = [
-        ("Colored", FileIcons::Colored),
-        ("Monochrome", FileIcons::Monochrome),
-        ("Off", FileIcons::Off),
-    ];
-    let icon_picker = ButtonGroup::new("files-icons")
-        .outline()
-        .small()
-        .children(icons.iter().map(|(label, value)| {
-            Button::new(*label)
-                .cursor_pointer()
-                .label(*label)
-                .selected(*value == settings.icons)
-        }))
-        .on_click(move |selected: &Vec<usize>, _, cx| {
-            if let Some((_, value)) = selected.first().and_then(|ix| icons.get(*ix)) {
-                let mut settings = icon_store.read(cx).state.settings.files.clone();
-                settings.icons = *value;
-                icon_store.update(cx, |store, cx| store.set_files_settings(settings, cx));
-            }
-        });
-    let density_store = store.clone();
-    let densities = [
-        ("Compact", FileDensity::Compact),
-        ("Comfortable", FileDensity::Comfortable),
-    ];
-    let density_picker = ButtonGroup::new("files-density")
-        .outline()
-        .small()
-        .children(densities.iter().map(|(label, value)| {
-            Button::new(*label)
-                .cursor_pointer()
-                .label(*label)
-                .selected(*value == settings.density)
-        }))
-        .on_click(move |selected: &Vec<usize>, _, cx| {
-            if let Some((_, value)) = selected.first().and_then(|ix| densities.get(*ix)) {
-                let mut settings = density_store.read(cx).state.settings.files.clone();
-                settings.density = *value;
-                density_store.update(cx, |store, cx| store.set_files_settings(settings, cx));
-            }
-        });
-    let font_store = store.clone();
-    let font = font_size_stepper(
-        "files-font-size",
-        settings.font_size(),
-        11.0..=20.0,
-        FILES_FONT_SIZE_DEFAULT,
-        move |size, cx| {
-            let mut settings = font_store.read(cx).state.settings.files.clone();
-            settings.set_font_size(size);
-            font_store.update(cx, |store, cx| store.set_files_settings(settings, cx));
-        },
+    let files = AppState::get(cx)
+        .store
+        .read(cx)
+        .state
+        .settings
+        .files
+        .clone();
+    let icons = segmented(
+        "files-icons",
+        [
+            (FileIcons::Colored, "Colored"),
+            (FileIcons::Monochrome, "Monochrome"),
+            (FileIcons::Off, "Off"),
+        ],
+        files.icons,
+        |icons, _, cx| update(cx, |files| files.icons = icons),
         window,
         cx,
     );
-    let mut page = v_flex()
-        .child(setting_row(
-            setting_title(
-                "File icons",
-                "Recognize languages and file types at a glance.",
-                cx,
-            ),
-            icon_picker,
-            cx,
-        ))
-        .child(setting_row(
-            setting_title(
-                "Font size",
-                "Scales proportionally with Appearance → UI font size.",
-                cx,
-            ),
-            font,
-            cx,
-        ))
-        .child(setting_row(
-            setting_title(
-                "Row density",
-                "Choose tighter rows or more space between entries.",
-                cx,
-            ),
-            density_picker,
-            cx,
-        ));
-    type Toggle = (
-        &'static str,
-        &'static str,
-        bool,
-        fn(&mut FilesSettings, bool),
+    let density = segmented(
+        "files-density",
+        [
+            (FileDensity::Compact, "Compact"),
+            (FileDensity::Comfortable, "Comfortable"),
+        ],
+        files.density,
+        |density, _, cx| update(cx, |files| files.density = density),
+        window,
+        cx,
     );
-    let toggles: [Toggle; 10] = [
-        (
-            "Git decorations",
-            "Show staged, unstaged and changed-folder indicators.",
-            settings.git_decorations,
-            |s, v| s.git_decorations = v,
-        ),
-        (
-            "Auto-reveal active file",
-            "Keep the active editor visible without moving keyboard focus.",
-            settings.auto_reveal,
-            |s, v| s.auto_reveal = v,
-        ),
-        (
-            "Show hidden files",
-            "Include dotfiles and folders. Git internals stay hidden.",
-            settings.show_hidden,
-            |s, v| s.show_hidden = v,
-        ),
-        (
-            "Show Git-ignored files",
-            "Display ignored paths with subdued labels.",
-            settings.show_ignored,
-            |s, v| s.show_ignored = v,
-        ),
-        (
-            "Save on focus change",
-            "Save edits when the editor loses focus or its tab closes.",
-            settings.save_on_focus_change,
-            |s, v| s.save_on_focus_change = v,
-        ),
-        (
-            "Code completion",
-            "Suggest names from the open file and import paths while typing.",
-            settings.code_completion,
-            |s, v| s.code_completion = v,
-        ),
-        (
-            "Inline Git blame",
-            "Show who last changed the line under the caret.",
-            settings.inline_blame,
-            |s, v| s.inline_blame = v,
-        ),
-        (
-            "Sticky scopes",
-            "Keep enclosing declarations visible while scrolling.",
-            settings.sticky_scroll,
-            |s, v| s.sticky_scroll = v,
-        ),
-        (
-            "Language tools",
-            "Run language servers and formatters. They execute code from the worktree: \
-             node_modules binaries, build scripts, proc macros.",
-            settings.language_tools,
-            |s, v| s.language_tools = v,
-        ),
-        (
-            "Package versions",
-            "Show newer releases and known advisories after package.json dependencies. \
-             Looks them up with the project's package manager; needs language tools.",
-            settings.package_versions,
-            |s, v| s.package_versions = v,
-        ),
-    ];
-    for (label, description, checked, set) in toggles {
-        let store = store.clone();
-        page = page.child(setting_row(
-            setting_title(label, description, cx),
-            Switch::new(label)
-                .accessibility_label(label)
-                .checked(checked)
-                .on_click(move |value, _, cx| {
-                    let mut settings = store.read(cx).state.settings.files.clone();
-                    set(&mut settings, *value);
-                    store.update(cx, |store, cx| store.set_files_settings(settings, cx));
-                }),
+    let font_size = stepper(
+        "files-font-size",
+        files.font_size(),
+        FILES_FONT_SIZE_MIN..=FILES_FONT_SIZE_MAX,
+        FILES_FONT_SIZE_DEFAULT,
+        |size, cx| update(cx, |files| files.set_font_size(size)),
+        window,
+        cx,
+    );
+    v_flex()
+        .gap_6()
+        .child(
+            Section::titled("Appearance")
+                .row(row(FILE_ICONS.label(cx), icons))
+                .row(row(FONT_SIZE.label(cx), font_size))
+                .row(row(DENSITY.label(cx), density))
+                .row(toggle_row(&GIT_DECORATIONS, &files, cx)),
+        )
+        .child(
+            Section::titled("Behavior")
+                .rows(BEHAVIOR.iter().map(|toggle| toggle_row(toggle, &files, cx))),
+        )
+}
+
+/// The page's reset, offered while a file tree preference differs from its default.
+pub(super) fn reset_action(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    let files = &AppState::get(cx).store.read(cx).state.settings.files;
+    (!files.is_tree_default()).then(|| {
+        reset_button(
+            "reset-files-settings",
+            window,
             cx,
-        ));
-    }
-    let hover = Hover::new("reset-files-settings", window, cx);
-    page.child(
-        // Separates the page-wide reset from the last row's divider.
-        div().pt_4().child(
-            Button::new("reset-files-settings")
-                .small()
-                .cursor_pointer()
-                .icon(Lucide::RotateCcw)
-                .label("Reset Files settings")
-                .on_click(move |_, _, cx| {
-                    store.update(cx, |store, cx| {
-                        store.set_files_settings(FilesSettings::default(), cx)
-                    })
-                })
-                .smooth_hover(ButtonLook::Outline, &hover, cx),
-        ),
+            FilesSettings::reset_tree,
+        )
+    })
+}
+
+/// "Reset to defaults" for one group of the Files preferences.
+pub(super) fn reset_button(
+    id: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    reset: fn(&mut FilesSettings),
+) -> AnyElement {
+    let hover = Hover::new(id, window, cx);
+    Button::new(id)
+        .small()
+        .cursor_pointer()
+        .icon(Lucide::RotateCcw)
+        .label("Reset to defaults")
+        .on_click(move |_, _, cx| update(cx, reset))
+        .smooth_hover(ButtonLook::Ghost, &hover, cx)
+        .into_any_element()
+}
+
+/// The row of a Files switch, saving the change through the store.
+pub(super) fn toggle_row(toggle: &'static FilesToggle, files: &FilesSettings, cx: &App) -> Div {
+    row(
+        toggle.item.label(cx),
+        switch(&toggle.item, (toggle.get)(files), move |on, cx| {
+            update(cx, |files| (toggle.set)(files, on))
+        }),
     )
+}
+
+/// Changes the stored Files preferences with `edit`.
+pub(super) fn update(cx: &mut App, edit: impl FnOnce(&mut FilesSettings)) {
+    let store = AppState::get(cx).store.clone();
+    let mut files = store.read(cx).state.settings.files.clone();
+    edit(&mut files);
+    store.update(cx, |store, cx| store.set_files_settings(files, cx));
 }

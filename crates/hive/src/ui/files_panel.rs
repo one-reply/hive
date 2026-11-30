@@ -412,7 +412,8 @@ impl Render for FilesPanel {
                                     .map(|t| t.path.clone());
                                 let copy_root = root.clone();
                                 menu.item(
-                                    PopupMenuItem::new("New File")
+                                    PopupMenuItem::new("New File…")
+                                        .icon(Lucide::FilePlus)
                                         .disabled(!available || busy)
                                         .on_click(move |_, window, cx| {
                                             create.update(cx, |p, cx| {
@@ -421,7 +422,8 @@ impl Render for FilesPanel {
                                         }),
                                 )
                                 .item(
-                                    PopupMenuItem::new("New Folder")
+                                    PopupMenuItem::new("New Folder…")
+                                        .icon(Lucide::FolderPlus)
                                         .disabled(!available || busy)
                                         .on_click(move |_, window, cx| {
                                             folder.update(cx, |p, cx| {
@@ -431,6 +433,7 @@ impl Render for FilesPanel {
                                 )
                                 .item(
                                     PopupMenuItem::new(pasting::menu_label(local))
+                                        .icon(Lucide::ClipboardPaste)
                                         .disabled(
                                             !available
                                                 || busy
@@ -446,6 +449,7 @@ impl Render for FilesPanel {
                                 .separator()
                                 .item(
                                     PopupMenuItem::new("Collapse All")
+                                        .icon(Lucide::ChevronsDownUp)
                                         .disabled(!available)
                                         .on_click(move |_, _, cx| {
                                             collapse
@@ -457,6 +461,7 @@ impl Render for FilesPanel {
                                 )
                                 .item(
                                     PopupMenuItem::new("Reveal Active File")
+                                        .icon(Lucide::LocateFixed)
                                         .disabled(active.is_none())
                                         .on_click(move |_, _, cx| {
                                             if let Some(path) = active.clone() {
@@ -471,6 +476,7 @@ impl Render for FilesPanel {
                                 .separator()
                                 .item(
                                     PopupMenuItem::new("Copy Worktree Path")
+                                        .icon(Lucide::Copy)
                                         .disabled(root.is_none())
                                         .on_click(move |_, _, cx| {
                                             if let Some(root) = &copy_root {
@@ -483,6 +489,7 @@ impl Render for FilesPanel {
                                 .when(local, |menu| {
                                     menu.item(
                                         PopupMenuItem::new("Reveal Worktree in Finder")
+                                            .icon(Lucide::SquareArrowOutUpRight)
                                             .disabled(root.is_none())
                                             .on_click(move |_, _, cx| {
                                                 if let Some(root) = &root {
@@ -493,6 +500,7 @@ impl Render for FilesPanel {
                                 })
                                 .item(
                                     PopupMenuItem::new("Files Settings…")
+                                        .icon(Lucide::Settings)
                                         .on_click(|_, _, cx| crate::ui::settings::open_files(cx)),
                                 )
                             }),
@@ -614,7 +622,6 @@ impl Render for FilesPanel {
                             menu,
                             context_panel.clone(),
                             tree::path(entry.item().id.as_ref()),
-                            entry.is_disabled(),
                             cx,
                         )
                     })

@@ -265,7 +265,7 @@ fn formatting_runs_the_worktree_formatter_only_while_language_tools_are_on(
             document
                 .format_error
                 .as_deref()
-                .is_some_and(|error| error.contains("Settings → Files")),
+                .is_some_and(|error| error.contains("Settings → Editor")),
             "the user is told why nothing was formatted"
         );
     });

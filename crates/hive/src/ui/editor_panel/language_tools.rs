@@ -5,7 +5,7 @@ use crate::state::documents::LanguageStatus;
 const FEATURES: &str = "Completion, hover, definitions and diagnostics";
 const DISABLED: &str = "Language servers and formatters are off. They run code the worktree \
                         controls: node_modules binaries, build scripts, proc macros. Click to \
-                        turn them on for all worktrees (Settings → Files).";
+                        turn them on for all worktrees (Settings → Editor).";
 const PREVIEW: &str =
     "Preview tabs start no language server. Click to keep this tab open and start one.";
 

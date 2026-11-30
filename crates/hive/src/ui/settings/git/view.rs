@@ -1,5 +1,6 @@
 //! Commit recipe layout and controls.
 use super::*;
+use crate::ui::settings::section::{Section, label};
 
 impl GitPage {
     fn backend_control(&self, generator: Option<&Generator>, cx: &mut Context<Self>) -> Div {
@@ -8,7 +9,7 @@ impl GitPage {
                 let help = argument_hint(*agent).1;
                 v_flex()
                     .gap_2()
-                    .child("Arguments")
+                    .child(field_name("Arguments"))
                     .child(TextField::input(
                         Input::new(&self.arguments).aria_label("Commit generator arguments"),
                         &self.arguments,
@@ -36,7 +37,7 @@ impl GitPage {
                 };
                 v_flex()
                     .gap_2()
-                    .child("Model")
+                    .child(field_name("Model"))
                     .child(
                         h_flex()
                             .gap_2()
@@ -129,27 +130,16 @@ impl Render for GitPage {
             })
             .collect();
         let control = self.backend_control(generator.as_ref(), cx);
-        let commit = v_flex()
-            .gap_4()
-            .p_4()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_lg()
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Commit message"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Generate a commit message from staged changes."),
-                    ),
-            )
+        let muted = cx.theme().muted_foreground;
+        let source = v_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(label(
+                "Generator",
+                "An installed CLI agent or a model of a provider with a key.",
+                cx,
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -171,20 +161,24 @@ impl Render for GitPage {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
-            .when_some(notice, |col, notice| {
-                col.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(notice),
-                )
+            .when_some(notice, |source, notice| {
+                source.child(div().text_sm().text_color(muted).child(notice))
             })
-            .child(control)
+            .child(control);
+        let prompt = v_flex()
+            .gap_3()
+            .px_4()
+            .py_3()
             .child(
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child("Prompt template")
+                    .gap_4()
+                    .child(label(
+                        "Prompt template",
+                        "What the generator is asked, with the variables below filled in.",
+                        cx,
+                    ))
                     .child(
                         Button::new("reset-commit-prompt")
                             .cursor_pointer()
@@ -206,31 +200,30 @@ impl Render for GitPage {
                 &self.prompt,
                 cx,
             ))
-            .when_some(self.prompt_error.clone(), |col, error| {
-                col.child(div().text_sm().text_color(cx.theme().danger).child(error))
+            .when_some(self.prompt_error.clone(), |prompt, error| {
+                prompt.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })
             .child(
                 h_flex()
                     .gap_1()
                     .flex_wrap()
                     .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Variables"),
-                    )
+                    .child(div().text_xs().text_color(muted).child("Variables"))
                     .children(variables),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Changes save automatically when you finish editing."),
             );
+        let commit = Section::titled(COMMIT_MESSAGE.title)
+            .description(COMMIT_MESSAGE.description)
+            .row(source)
+            .row(prompt)
+            .footer("Changes save automatically when you finish editing.");
         v_flex()
             .gap_6()
             .child(self.connections.clone())
             .child(commit)
     }
+}
+
+/// The name of a field inside a row, a step quieter than the row's title.
+fn field_name(name: &'static str) -> Div {
+    div().text_sm().font_weight(FontWeight::MEDIUM).child(name)
 }

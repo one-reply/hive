@@ -123,6 +123,34 @@ fn parse(source: &str, mode: ThemeMode) -> serde_json::Result<Definition> {
     serde_json::from_value(value)
 }
 
+/// Every bundled palette applied to a `Theme`, for tests of the colors UI draws with it.
+#[cfg(test)]
+pub(crate) fn resolved() -> impl Iterator<Item = (String, gpui_kit::component::theme::Theme)> {
+    THEMES.iter().map(|definition| {
+        let mut theme = gpui_kit::component::theme::Theme::default();
+        theme.apply_config(&std::rc::Rc::new(definition.config.clone()));
+        (definition.config.name.to_string(), theme)
+    })
+}
+
+/// WCAG contrast ratio of two opaque colors.
+#[cfg(test)]
+pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let rgb = color.to_rgb();
+        let linear = |channel: f32| {
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 fn fallback(name: &str, mode: ThemeMode) -> Definition {
     let mut config = ThemeConfig::default();
     config.name = name.to_owned().into();

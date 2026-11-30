@@ -135,7 +135,7 @@ impl Document {
         self.path.file_name().is_some_and(|n| n == "package.json")
     }
 
-    /// The switch for version lookups (Settings → Files), the same for every manifest.
+    /// The switch for version lookups (Settings → Editor), the same for every manifest.
     pub(crate) fn shows_package_versions(&self, cx: &App) -> bool {
         self.store.read(cx).state.settings.files.package_versions
     }
@@ -187,7 +187,7 @@ impl Document {
         if !self.runs_language_tools(cx) {
             self.packages.clear();
             self.packages.status =
-                Some("Version lookups are off with language tools (Settings → Files)".into());
+                Some("Version lookups are off with language tools (Settings → Editor)".into());
             return;
         }
         let (target, path) = (self.target.clone(), self.path.clone());
