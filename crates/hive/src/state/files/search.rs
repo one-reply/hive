@@ -123,6 +123,13 @@ impl Files {
         if self.destination_for.is_some() || !self.search.set_query(query) {
             return;
         }
+        if self.search.query.is_empty()
+            && self.settings.auto_reveal
+            && let Some(path) = self.active.clone()
+        {
+            self.reveal(path, cx);
+            return;
+        }
         self.pending_reveal = None;
         self.rebuild(cx);
         self.search(cx);
@@ -131,6 +138,14 @@ impl Files {
     pub(super) fn refresh_search(&mut self, cx: &mut Context<Self>) {
         if self.search.query.is_empty() {
             return;
+        }
+        // The empty snapshot temporarily removes even the selected row from the widget.
+        if self.settings.auto_reveal
+            && self.pending_reveal.is_none()
+            && let Some(path) = &self.active
+            && self.search.matches.contains(path)
+        {
+            self.pending_reveal = Some(path.clone());
         }
         self.search.refresh();
         self.rebuild(cx);

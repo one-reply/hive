@@ -99,7 +99,7 @@ impl Files {
                     let reveal = settings.auto_reveal && !this.settings.auto_reveal;
                     this.settings = settings.clone();
                     if reveal && let Some(path) = this.active.clone() {
-                        this.reveal(path, cx);
+                        this.follow_file(path, cx);
                     }
                     this.rebuild(cx);
                     // A hidden navigator reads the disk again when it is shown.
@@ -139,12 +139,27 @@ impl Files {
                     return;
                 }
                 let target = match event {
-                    DocumentEvent::Activated(target, path) => {
+                    DocumentEvent::Open(request)
+                        if request.preview && this.search_mode == SearchMode::Content =>
+                    {
+                        // Opening a hit in the already displayed editor doesn't activate its tab again.
+                        if this.settings.auto_reveal
+                            && this.target.as_ref() == Some(&request.target)
+                        {
+                            this.content.file_to_reveal = Some(request.path.clone());
+                        }
+                        return;
+                    }
+                    DocumentEvent::Activated(target, path)
+                    | DocumentEvent::Focused(target, path) => {
                         if this.target.as_ref() == Some(target) {
                             recent::remember(&mut this.recent, path);
                             this.active = Some(path.clone());
                             if this.settings.auto_reveal {
-                                this.reveal(path.clone(), cx);
+                                this.follow_file(path.clone(), cx);
+                                if matches!(event, DocumentEvent::Focused(..)) {
+                                    this.set_search_mode(SearchMode::Names, cx);
+                                }
                             }
                         }
                         target
@@ -349,7 +364,7 @@ impl Files {
             && self.settings.auto_reveal
             && let Some(path) = self.active.clone()
         {
-            self.reveal(path, cx);
+            self.follow_file(path, cx);
         }
     }
 

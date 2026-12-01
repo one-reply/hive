@@ -264,10 +264,11 @@ impl CenterTabs {
             .then(|| group.drag_panel(ix, cx))
             .flatten();
 
-        let label = if let Ok(editor) = panel
+        let editor = panel
             .view()
             .downcast::<crate::ui::editor_panel::EditorPanel>()
-        {
+            .ok();
+        let label = if let Some(editor) = editor.clone() {
             let document = editor.read(cx).document.read(cx);
             let tooltip = format!(
                 "{} · {}",
@@ -306,18 +307,18 @@ impl CenterTabs {
                 let last_active_ix = self.last_active_ix.clone();
                 move |event, window, cx| {
                     last_active_ix.set(Some(ix));
-                    if event.click_count() >= 2
-                        && let Some(editor) = group.panels().get(ix).and_then(|p| {
-                            p.view()
-                                .downcast::<crate::ui::editor_panel::EditorPanel>()
-                                .ok()
-                        })
-                    {
-                        editor
-                            .read(cx)
-                            .document
-                            .clone()
-                            .update(cx, |d, cx| d.pin(cx));
+                    if let Some(editor) = &editor {
+                        if event.click_count() >= 2 {
+                            editor
+                                .read(cx)
+                                .document
+                                .clone()
+                                .update(cx, |d, cx| d.pin(cx));
+                        }
+                        // The dock only moves focus when the displayed tab changes.
+                        if selected {
+                            Focusable::focus_handle(editor, cx).focus(window, cx);
+                        }
                     }
                     group.select_tab(ix, window, cx);
                 }

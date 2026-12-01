@@ -118,6 +118,8 @@ pub(super) struct ContentSearch {
     revision: u64,
     task: Option<Task<()>>,
     pub(super) pending_open: Option<Task<()>>,
+    /// Editor navigation during Content search is revealed when the tree returns.
+    pub(super) file_to_reveal: Option<PathBuf>,
 }
 
 impl ContentSearch {
@@ -324,7 +326,14 @@ impl Files {
         }
         self.content.pending_open = None;
         self.search_mode = mode;
-        cx.notify();
+        if mode == SearchMode::Names
+            && let Some(path) = self.content.file_to_reveal.take()
+            && self.settings.auto_reveal
+        {
+            self.follow_file(path, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_search_text(

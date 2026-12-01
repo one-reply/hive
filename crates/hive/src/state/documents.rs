@@ -72,6 +72,8 @@ pub(crate) enum DocumentEvent {
     AgentDraft(Target, hive_core::agent::AgentKind, String),
     External(Target, PathBuf, Position),
     Activated(Target, PathBuf),
+    /// The editor itself received keyboard focus, including an already visible split.
+    Focused(Target, PathBuf),
     Changed(Target),
     Edited(OpenFile),
     Closed(OpenFile),

@@ -19,6 +19,8 @@ mod blame;
 pub(crate) mod close;
 mod editing;
 mod fade;
+#[cfg(test)]
+mod focus_tests;
 mod image_preview;
 mod line;
 pub(crate) use line::goto_line;
@@ -270,6 +272,9 @@ impl EditorPanel {
         ];
         for focus in [&editor.read(cx).focus_handle(cx), &image_focus] {
             subscriptions.push(cx.on_focus(focus, window, |this, _, cx| {
+                // GPUI reports focus after layout, once preview opens have returned it to Files.
+                this.document
+                    .update(cx, |document, cx| document.focused(cx));
                 if let Some(area) = this.area.upgrade() {
                     cx.defer(move |cx| area.update(cx, |_, cx| cx.emit(DockEvent::LayoutChanged)));
                 }

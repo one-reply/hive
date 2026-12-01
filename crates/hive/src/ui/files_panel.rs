@@ -177,7 +177,9 @@ impl FilesPanel {
     /// a pending reveal once its row exists.
     fn sync_tree(&mut self, cx: &mut Context<Self>) {
         let files = self.files.read(cx);
-        if self.synced_generation == Some(files.tree_generation()) {
+        if files.search_mode() == SearchMode::Content
+            || self.synced_generation == Some(files.tree_generation())
+        {
             return;
         }
         self.synced_generation = Some(files.tree_generation());
