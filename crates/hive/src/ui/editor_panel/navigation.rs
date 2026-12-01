@@ -13,10 +13,10 @@ const CRUMB_ICON_SIZE: Rems = rems(13. / 16.);
 const FILE_ICON_SIZE: Rems = rems(14. / 16.);
 const SEPARATOR_SIZE: Rems = rems(14. / 16.);
 const SEPARATOR_OPACITY: f32 = 0.85;
-// Center the glyph on the lowercase letters, slightly below the middle of the line box.
-const SEPARATOR_TEXT_OFFSET: Rems = rems(1. / 16.);
-// File-type icons have more space before their painted glyph than a text label does.
-const SEPARATOR_FILE_OFFSET: Rems = rems(1.5 / 16.);
+// Center painted glyphs on the lowercase letters, slightly below the middle of the line box.
+const TEXT_CENTER_OFFSET: Rems = rems(1. / 16.);
+// The file glyph's inset adds whitespace between it and the preceding chevron.
+const FILE_ICON_INSET: Rems = rems(1. / 16.);
 const SYMBOL_MAX_WIDTH: Pixels = px(220.);
 const BREADCRUMB_BASIS: Rems = rems(12.);
 
@@ -25,7 +25,7 @@ fn separator(cx: &App) -> Icon {
         .size(SEPARATOR_SIZE)
         .flex_none()
         .relative()
-        .top(SEPARATOR_TEXT_OFFSET)
+        .top(TEXT_CENTER_OFFSET)
         .text_color(cx.theme().muted_foreground.opacity(SEPARATOR_OPACITY))
 }
 
@@ -88,7 +88,7 @@ fn breadcrumb_trail(
         let name = part.as_os_str().to_string_lossy().into_owned();
         let is_file = components.peek().is_none();
         let has_icon = is_file && icons != FileIcons::Off;
-        row = row.child(separator(cx).when(has_icon, |icon| icon.left(SEPARATOR_FILE_OFFSET)));
+        row = row.child(separator(cx).when(has_icon, |icon| icon.left(FILE_ICON_INSET)));
         if !is_file {
             row = row.child(div().flex_none().child(name));
         } else {
@@ -99,7 +99,22 @@ fn breadcrumb_trail(
                     .text_color(theme.foreground)
                     .font_weight(FontWeight::MEDIUM)
                     .when(has_icon, |file| {
-                        file.child(icons::render(path, false, false, icons, FILE_ICON_SIZE, cx))
+                        file.child(
+                            h_flex()
+                                .size(FILE_ICON_SIZE)
+                                .flex_none()
+                                .relative()
+                                .top(TEXT_CENTER_OFFSET)
+                                .right(FILE_ICON_INSET)
+                                .child(icons::render(
+                                    path,
+                                    false,
+                                    false,
+                                    icons,
+                                    FILE_ICON_SIZE,
+                                    cx,
+                                )),
+                        )
                     })
                     .child(name),
             );
