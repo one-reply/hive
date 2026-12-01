@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::Instant;
 
-mod activity;
 mod colors;
 mod directory;
 mod events;
@@ -18,7 +17,7 @@ pub use crate::program_status;
 mod pty;
 mod scroll;
 mod selection;
-pub use activity::Activity;
+pub use crate::terminal_activity::Activity;
 pub use colors::{Palette, indexed, set_palette};
 pub use directory::working_directory;
 use events::Publisher;

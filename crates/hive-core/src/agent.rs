@@ -21,13 +21,10 @@ pub mod reference;
 pub use process_table::{AgentError, ProcessTable};
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "desktop")]
 use std::time::Instant;
 
-#[cfg(feature = "desktop")]
-use crate::terminal::Activity;
-#[cfg(feature = "desktop")]
-use crate::terminal::program_status::{Blocker, ProgramState};
+use crate::program_status::{Blocker, ProgramState};
+use crate::terminal_activity::Activity;
 
 /// An agent CLI Hive recognizes in a terminal.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -156,7 +153,6 @@ impl AgentStatus {
     }
 
     /// The status `activity` shows at `now`.
-    #[cfg(feature = "desktop")]
     pub fn of(activity: &Activity, now: Instant) -> Self {
         if activity.is_streaming(now) {
             Self::Working
@@ -168,7 +164,6 @@ impl AgentStatus {
     /// The status a program reported through OSC 7501; `None` when it withdrew its report.
     /// A blocker of unknown kind counts as a permission prompt: Hive never types into a dialog
     /// it cannot name, and Codex reports its approvals without a kind.
-    #[cfg(feature = "desktop")]
     pub fn from_report(state: ProgramState) -> Option<Self> {
         Some(match state {
             ProgramState::Idle => Self::Idle,

@@ -16,6 +16,19 @@ mod service;
 #[cfg(feature = "remote-helper")]
 pub use service::dispatch;
 
+#[cfg(feature = "remote-helper")]
+pub(crate) fn claude_settings(id: &Id) -> io::Result<String> {
+    let executable = std::env::current_exe()?;
+    let quoted = crate::host::quote(
+        executable
+            .to_str()
+            .ok_or_else(|| io::Error::other("The remote helper path must be UTF-8"))?,
+    );
+    Ok(crate::agent::hooks::settings_for_command(&format!(
+        "{quoted} pty hook {id}"
+    )))
+}
+
 /// The persistent identity of one remote PTY, scoped by its SSH host.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -169,6 +182,20 @@ pub struct Foreground {
     pub agent: Option<crate::agent::AgentKind>,
     /// Conversation identified from the CLI's own records.
     pub conversation: Option<crate::agent::launch::ResumeSession>,
+    /// Host activity and explicit lifecycle reports, when the PTY owner supports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signals: Option<Signals>,
+}
+
+/// The foreground job's last explicit status and its current output activity on the host.
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Signals {
+    /// The agent's explicit hook or OSC 7501 status.
+    pub reported: Option<crate::agent::AgentStatus>,
+    /// Recent output independent of input, echo or resize.
+    pub streaming: bool,
 }
 
 /// Observe the requested terminals in one SSH call and one remote process-table pass.

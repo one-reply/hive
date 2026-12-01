@@ -3,6 +3,7 @@
 mod bridge;
 mod observe;
 mod screen;
+mod telemetry;
 mod worktree;
 
 use super::Id;
@@ -57,12 +58,16 @@ pub fn dispatch(mut args: impl Iterator<Item = OsString>) -> io::Result<u8> {
     let path = socket_path(&id)?;
     let args: Vec<_> = args.collect();
     match action.to_str() {
+        Some("hook") if args.is_empty() => {
+            telemetry::forward_hook(&path, io::stdin().lock())?;
+            Ok(0)
+        }
         Some("start") => {
             start(&id, &args)?;
             Ok(0)
         }
         Some("own") => {
-            own(&path, &args)?;
+            own(&id, &path, &args)?;
             Ok(0)
         }
         Some("attach" | "stop" | "status") if args.is_empty() => {
@@ -186,12 +191,12 @@ impl Drop for SocketPath<'_> {
     }
 }
 
-fn own(path: &Path, args: &[OsString]) -> io::Result<()> {
+fn own(id: &Id, path: &Path, args: &[OsString]) -> io::Result<()> {
     let prepared = (|| {
         let listener = UnixListener::bind(path)?;
         let cleanup = SocketPath(path);
         let (guard, command_args) = worktree::for_session(args)?;
-        let (child, master) = spawn(command_args)?;
+        let (child, master) = spawn(id, command_args)?;
         Ok::<_, io::Error>((listener, cleanup, guard, child, master))
     })();
     let (listener, _cleanup, _worktree, mut child, master) = match prepared {
@@ -217,10 +222,12 @@ fn own(path: &Path, args: &[OsString]) -> io::Result<()> {
                 match reader.read(&mut bytes) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        let detached_query = output_screen
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .output(&bytes[..n]);
+                        let detached_query = {
+                            let mut screen =
+                                output_screen.lock().unwrap_or_else(|e| e.into_inner());
+                            screen.foreground(rustix::termios::tcgetpgrp(&reader).ok());
+                            screen.output(&bytes[..n])
+                        };
                         if detached_query {
                             let _ = answer.write_all(crate::program_status::QUERY_REPLY);
                         }
@@ -279,7 +286,7 @@ fn own(path: &Path, args: &[OsString]) -> io::Result<()> {
     Ok(())
 }
 
-fn spawn(args: &[OsString]) -> io::Result<(Child, File)> {
+fn spawn(id: &Id, args: &[OsString]) -> io::Result<(Child, File)> {
     let size = Winsize {
         ws_col: 80,
         ws_row: 24,
@@ -291,6 +298,9 @@ fn spawn(args: &[OsString]) -> io::Result<(Child, File)> {
         Some((program, args)) => {
             let mut cmd = Command::new(program);
             cmd.args(args);
+            if Path::new(program).file_name() == Some(OsStr::new("claude")) {
+                cmd.arg("--settings").arg(super::claude_settings(id)?);
+            }
             cmd
         }
         None => {
@@ -326,6 +336,8 @@ fn client(
     let mut op = [0];
     socket.read_exact(&mut op)?;
     match op[0] {
+        telemetry::OBSERVE => telemetry::observe(&mut socket, &master, screen, lifecycle),
+        telemetry::HOOK => telemetry::accept_hook(&mut socket, &master, screen),
         STATUS => socket.write_all(&[ACK]),
         b'P' => {
             let running = lifecycle.lock().unwrap_or_else(|e| e.into_inner());
@@ -364,11 +376,11 @@ fn client(
             writer.set_write_timeout(Some(Duration::from_secs(10)))?;
             let (send, receive) = mpsc::sync_channel(64);
             let (finished, drained) = mpsc::channel();
-            let (generation, snapshot) = screen.lock().unwrap_or_else(|e| e.into_inner()).attach(
-                socket.try_clone()?,
-                send,
-                drained,
-            );
+            let (generation, snapshot) = {
+                let mut screen = screen.lock().unwrap_or_else(|e| e.into_inner());
+                screen.foreground(rustix::termios::tcgetpgrp(&master).ok());
+                screen.attach(socket.try_clone()?, send, drained)
+            };
             thread::Builder::new()
                 .name("pty-display".into())
                 .spawn(move || {
@@ -421,6 +433,7 @@ fn read_input(
                 tcsetwinsize(&*master, size)?;
             }
             DATA => {
+                state.input();
                 drop(state);
                 master.write_all(&data[..n])?;
             }

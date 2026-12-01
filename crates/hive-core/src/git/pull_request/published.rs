@@ -11,6 +11,30 @@ pub fn read_published(
     branch: &str,
     commit: &str,
 ) -> Result<Snapshot, Error> {
+    lookup(host, cwd, repository, branch, commit, false)
+}
+
+/// Pipeline acceptance pins the reviewed commit even when the provider still serves an older open request.
+#[cfg(feature = "remote-helper")]
+pub(crate) fn read_accepted(cwd: &Path, source: &PublishedBranch) -> Result<Snapshot, Error> {
+    lookup(
+        &Host::Local,
+        cwd,
+        &source.repository,
+        &source.branch,
+        &source.commit,
+        true,
+    )
+}
+
+fn lookup(
+    host: &Host,
+    cwd: &Path,
+    repository: &str,
+    branch: &str,
+    commit: &str,
+    exact: bool,
+) -> Result<Snapshot, Error> {
     let provider = match repository.split('/').next() {
         Some("github.com") => Provider::GitHub,
         Some("gitlab.com") => Provider::GitLab,
@@ -48,9 +72,9 @@ pub fn read_published(
         return Err(response_error(provider.cli(), &output.stderr));
     }
     let request = match provider {
-        Provider::GitHub => same_repository_pr(&output.stdout, commit)?,
+        Provider::GitHub => same_repository_pr(&output.stdout, commit, exact)?,
         Provider::GitLab => {
-            let Some(iid) = same_project_mr(&output.stdout, commit)? else {
+            let Some(iid) = same_project_mr(&output.stdout, commit, exact)? else {
                 return Ok(Snapshot {
                     provider,
                     request: None,
@@ -119,7 +143,11 @@ fn request_address(url: &str) -> Option<(Provider, &str, &str)> {
         .then_some((provider, repository, number))
 }
 
-fn same_repository_pr(bytes: &[u8], commit: &str) -> Result<Option<PullRequest>, Error> {
+fn same_repository_pr(
+    bytes: &[u8],
+    commit: &str,
+    exact: bool,
+) -> Result<Option<PullRequest>, Error> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Candidate {
@@ -137,7 +165,11 @@ fn same_repository_pr(bytes: &[u8], commit: &str) -> Result<Option<PullRequest>,
                 && (c.request.state == "OPEN"
                     || (c.request.state == "MERGED" && c.head_ref_oid == commit))
         })
-        .map(|c| c.request);
+        .map(|c| {
+            require_commit(exact, Some(&c.head_ref_oid), commit)?;
+            Ok::<_, Error>(c.request)
+        })
+        .transpose()?;
     if found
         .as_ref()
         .is_some_and(|pr| pr.number == 0 || pr.web_url().is_none())
@@ -147,7 +179,7 @@ fn same_repository_pr(bytes: &[u8], commit: &str) -> Result<Option<PullRequest>,
     Ok(found)
 }
 
-fn same_project_mr(bytes: &[u8], commit: &str) -> Result<Option<u64>, Error> {
+fn same_project_mr(bytes: &[u8], commit: &str, exact: bool) -> Result<Option<u64>, Error> {
     #[derive(Deserialize)]
     struct Entry {
         iid: u64,
@@ -158,7 +190,7 @@ fn same_project_mr(bytes: &[u8], commit: &str) -> Result<Option<u64>, Error> {
     }
     let entries: Vec<Entry> = serde_json::from_slice(bytes)
         .map_err(|e| Error::Response(format!("Invalid MR list: {e}")))?;
-    Ok(entries
+    entries
         .into_iter()
         .find(|e| {
             e.iid > 0
@@ -166,7 +198,21 @@ fn same_project_mr(bytes: &[u8], commit: &str) -> Result<Option<u64>, Error> {
                 && (e.state == "opened"
                     || (e.state == "merged" && e.sha.as_deref() == Some(commit)))
         })
-        .map(|e| e.iid))
+        .map(|e| {
+            require_commit(exact, e.sha.as_deref(), commit)?;
+            Ok(e.iid)
+        })
+        .transpose()
+}
+
+fn require_commit(exact: bool, actual: Option<&str>, expected: &str) -> Result<(), Error> {
+    if exact && actual != Some(expected) {
+        return Err(Error::Response(
+            "The hosting service is showing a different source commit. Refresh the delivery."
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -176,31 +222,35 @@ mod tests {
     fn finished_requests_match_the_verified_commit_after_restart() {
         let rows=br#"[{"number":2,"url":"https://github.com/o/r/pull/2","state":"MERGED","isCrossRepository":true,"headRefOid":"accepted"},{"number":1,"url":"https://github.com/o/r/pull/1","state":"MERGED","isCrossRepository":false,"headRefOid":"accepted"}]"#;
         assert_eq!(
-            same_repository_pr(rows, "accepted")
+            same_repository_pr(rows, "accepted", false)
                 .unwrap()
                 .unwrap()
                 .number,
             1
         );
-        assert!(same_repository_pr(rows, "later").unwrap().is_none());
+        assert!(same_repository_pr(rows, "later", false).unwrap().is_none());
     }
 
     #[test]
     fn a_request_closed_without_merging_leaves_its_branch_free_for_a_new_one() {
         let closed = br#"[{"number":4,"url":"https://github.com/o/r/pull/4","state":"CLOSED","isCrossRepository":false,"headRefOid":"accepted"}]"#;
-        assert!(same_repository_pr(closed, "accepted").unwrap().is_none());
+        assert!(
+            same_repository_pr(closed, "accepted", false)
+                .unwrap()
+                .is_none()
+        );
         let reopened = br#"[{"number":5,"url":"https://github.com/o/r/pull/5","state":"OPEN","isCrossRepository":false,"headRefOid":"accepted"},{"number":4,"url":"https://github.com/o/r/pull/4","state":"CLOSED","isCrossRepository":false,"headRefOid":"accepted"}]"#;
         assert_eq!(
-            same_repository_pr(reopened, "accepted")
+            same_repository_pr(reopened, "accepted", false)
                 .unwrap()
                 .unwrap()
                 .number,
             5
         );
         let rows = br#"[{"iid":7,"source_project_id":3,"target_project_id":3,"state":"closed","sha":"accepted"},{"iid":8,"source_project_id":3,"target_project_id":3,"state":"merged","sha":"accepted"}]"#;
-        assert_eq!(same_project_mr(rows, "accepted").unwrap(), Some(8));
-        assert_eq!(same_project_mr(rows, "later").unwrap(), None);
-        assert!(same_repository_pr(b"{}", "accepted").is_err());
+        assert_eq!(same_project_mr(rows, "accepted", false).unwrap(), Some(8));
+        assert_eq!(same_project_mr(rows, "later", false).unwrap(), None);
+        assert!(same_repository_pr(b"{}", "accepted", false).is_err());
     }
 
     #[test]
@@ -229,10 +279,24 @@ mod tests {
     }
 
     #[test]
+    fn delivery_waits_for_the_provider_to_report_the_accepted_commit() {
+        let github = br#"[{"number":1,"url":"https://github.com/o/r/pull/1","state":"OPEN","isCrossRepository":false,"headRefOid":"before"}]"#;
+        let gitlab = br#"[{"iid":1,"source_project_id":3,"target_project_id":3,"state":"opened","sha":"before"}]"#;
+        assert!(same_repository_pr(github, "after", true).is_err());
+        assert!(same_project_mr(gitlab, "after", true).is_err());
+        assert!(
+            same_repository_pr(github, "before", true)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(same_project_mr(gitlab, "before", true).unwrap(), Some(1));
+    }
+
+    #[test]
     fn same_named_fork_branch_is_excluded() {
         let rows=br#"[{"iid":1,"source_project_id":4,"target_project_id":3,"state":"opened"},{"iid":2,"source_project_id":3,"target_project_id":3,"state":"opened"}]"#;
-        assert_eq!(same_project_mr(rows, "sha").unwrap(), Some(2));
-        assert!(same_project_mr(b"{}", "sha").is_err());
+        assert_eq!(same_project_mr(rows, "sha", false).unwrap(), Some(2));
+        assert!(same_project_mr(b"{}", "sha", false).is_err());
         assert_eq!(
             repository_argument(Provider::GitLab, "gitlab.com/team/nested/repo"),
             "https://gitlab.com/team/nested/repo"

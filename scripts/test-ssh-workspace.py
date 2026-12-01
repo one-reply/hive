@@ -98,7 +98,7 @@ def wait_output(master, marker):
     return data
 
 
-def smoke(root, binary, ssh):
+def smoke(root, binary, ssh, previous_helper=None):
     def command(*args, tty=False):
         args = list(map(str, args))
         if not ssh:
@@ -107,6 +107,98 @@ def smoke(root, binary, ssh):
 
     def helper(*args, **kwargs):
         return run(command(binary, *args), **kwargs)
+
+    def agent_status(executable, kind):
+        agent = root / executable
+        shutil.copyfile(Path(__file__).with_name("remote-agent-status-fixture.py"), agent)
+        agent.chmod(0o700)
+        identity = uuid.uuid4().hex
+        address = root / (executable + ".sock")
+        with socket.socket(socket.AF_UNIX) as control:
+            control.bind(str(address))
+            control.listen()
+            control.settimeout(10)
+            helper("pty", "start", identity, "--worktree64", b64(root), agent, address)
+            try:
+                with control.accept()[0] as peer:
+                    peer.settimeout(10)
+                    stream = peer.makefile("rwb", buffering=0)
+
+                    def send(value):
+                        stream.write(json.dumps(value).encode() + b"\n")
+                        assert stream.readline() == b"ok\n"
+
+                    def expect(reported, streaming=None):
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            if Path("/proc/self/stat").is_file():
+                                rows = json.loads(run(command("env", f"CODEX_HOME={root}/codex-home",
+                                                              f"CLAUDE_CONFIG_DIR={root}/claude-home",
+                                                              binary, "pty", "observe", identity)))
+                                assert rows and rows[0][1]["agent"] == kind, rows
+                                state = rows[0][1]
+                            else:
+                                # macOS has no Linux procfs. Exercise the same live owner socket.
+                                with socket.socket(socket.AF_UNIX) as observer:
+                                    observer.connect(f"/tmp/hive-pty-v1-{os.getuid()}/{identity}")
+                                    observer.sendall(b"F")
+                                    state = json.load(observer.makefile("rb"))
+                            actual = state["signals"]
+                            if actual["reported"] == reported and (streaming is None or actual["streaming"] == streaming):
+                                return state
+                        raise AssertionError(f"{kind} expected {reported}, got {actual}")
+
+                    if kind == "ClaudeCode":
+                        for event, status in [("SessionStart", "Idle"), ("UserPromptSubmit", "Working"),
+                                              ("PreToolUse", "WaitingInput"), ("PermissionRequest", "WaitingApproval")]:
+                            send({"hook_event_name": event, "session_id": "c0de-1234", "tool_name": "AskUserQuestion"})
+                            assert expect(status)["conversation"]["id"] == "c0de-1234"
+                    else:
+                        expect(None, False)
+                        send("Writing a response")
+                        expect(None, True)
+                        send("\x1b]7501;state=blocked:kind=question\x07")
+                        expect("WaitingInput")
+
+                    master, slave = pty.openpty()
+                    proc = subprocess.Popen(command(binary, "pty", "attach", identity, tty=True),
+                                            stdin=slave, stdout=slave, stderr=slave)
+                    os.close(slave)
+                    try:
+                        wait_output(master, b"\x1b")
+                        expect("WaitingApproval" if kind == "ClaudeCode" else "WaitingInput")
+                    finally:
+                        proc.kill()
+                        proc.wait(timeout=10)
+                        os.close(master)
+                    if kind == "ClaudeCode":
+                        send({"hook_event_name": "Stop"})
+                    else:
+                        send("\x1b]7501;state=done\x07")
+                    expect("Done")
+            finally:
+                helper("pty", "stop", identity)
+
+    agent_status("claude", "ClaudeCode")
+    agent_status("codex", "Codex")
+
+    legacy_id = uuid.uuid4().hex
+    legacy_socket = Path(f"/tmp/hive-pty-v1-{os.getuid()}") / legacy_id
+    with socket.socket(socket.AF_UNIX) as legacy:
+        legacy.bind(str(legacy_socket))
+        try:
+            legacy.listen()
+            legacy.settimeout(8)
+            with subprocess.Popen(command(binary, "pty", "observe", legacy_id), stdout=subprocess.PIPE) as client:
+                # The older owner's unknown-operation behavior is to close without a response.
+                with legacy.accept()[0] as peer:
+                    assert peer.recv(1) == b"F"
+                with legacy.accept()[0] as peer:
+                    assert peer.recv(1) == b"P"
+                    peer.sendall(struct.pack(">I", os.getpid()))
+                assert client.wait(timeout=8) == 0
+        finally:
+            legacy_socket.unlink()
 
     repo = root / "worktree"
     bare = root / "upstream.git"
@@ -222,13 +314,14 @@ else:
     os.waitpid(pid, 0)
 """
     start = ("pty", "start", identity, "--worktree64", b64(linked), "python3", "-c", job, recorded, child_pid)
-    helper(*start)
+    owner = previous_helper or binary
+    run(command(owner, *start))
     remove = command("sh", "-c", 'cd "$1" && exec "$2" pty remove-worktree --force "$3"',
                      "sh", repo, binary, linked)
     try:
         duplicate = subprocess.run(command(binary, *start), capture_output=True, timeout=10)
         assert duplicate.returncode, "a duplicate creation relaunched the job"
-        for i, executable in enumerate((binary, next_helper)):
+        for i, executable in enumerate((owner, next_helper)):
             master, slave = pty.openpty()
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
             proc = subprocess.Popen(command(executable, "pty", "attach", identity, tty=True), stdin=slave, stdout=slave, stderr=slave)
@@ -258,6 +351,8 @@ else:
     run(remove)
     assert not linked.exists()
     if ssh:
+        fixture = Path(__file__).resolve().parents[1] / "crates/hive-core/tests/fixtures/search_disconnect.py"
+        subprocess.run(["python3", fixture, binary, *ssh], check=True, timeout=60)
         subprocess.run(
             ["cargo", "test", "--locked", "-p", "hive-core", "--no-default-features",
              "--features", "remote-helper", "--lib", "host::port::lifecycle::openssh_forward_lifecycle",
@@ -274,10 +369,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("helper", type=Path)
     parser.add_argument("--sshd", action="store_true", help="run via disposable OpenSSH on a Linux CI runner")
+    parser.add_argument("--previous-helper", type=Path, help="start the reconnect fixture using an older installed helper")
     args = parser.parse_args()
     # sshd checks every ancestor of AuthorizedKeysFile. Keep its temporary keys under the runner's home.
     with tempfile.TemporaryDirectory(prefix="hive-ssh-test-", dir=Path.home() if args.sshd else None) as directory:
         root = Path(directory).resolve()
         transport = test_sshd(root) if args.sshd else contextlib.nullcontext([])
         with transport as ssh:
-            smoke(root, args.helper.resolve(), ssh)
+            smoke(root, args.helper.resolve(), ssh, args.previous_helper.resolve() if args.previous_helper else None)

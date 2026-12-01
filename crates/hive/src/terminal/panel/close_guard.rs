@@ -270,10 +270,10 @@ fn agents_in(sessions: &[EntityId], agents: &[&AgentSession]) -> Vec<AgentSessio
         .collect()
 }
 
-/// How the question lists one agent. A remote agent's status is not tracked.
+/// The agent and its last known status shown in the close confirmation.
 fn agent_line(agent: &AgentSession, local: bool) -> SharedString {
-    let status = if local { agent.status.label() } else { "SSH" };
-    format!("{} · {status}", agent.kind.name()).into()
+    let host = if local { "" } else { " · SSH" };
+    format!("{} · {}{host}", agent.kind.name(), agent.status.label()).into()
 }
 
 /// Title and explanation of the confirmation for `count` agents that `ending` would stop.

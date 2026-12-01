@@ -29,7 +29,7 @@ def agent():
         event.sendall((phase + "\n").encode())
         if phase == "plan":
             assert event.recv(1) == b"!"
-            report = {"kind": "plan", "assignments": [{"lane": 0, "task": "Edit result.txt", "criteria": CRITERION}]}
+            report = {"kind": "plan", "assignments": [{"lane": i, "task": "Edit result.txt", "criteria": CRITERION} for i in range(2)]}
         elif phase == "dev":
             Path("result.txt").write_text(f"attempt {ticket['attempt']}\n")
             report = {"kind": "developed", "summary": "Updated result"}
@@ -48,23 +48,33 @@ def check():
 
 def provider():
     # Simulate the hosting service creating a PR and then losing its CLI response.
-    path = Path(os.environ["HOME"]) / "provider.json"
+    home = Path(os.environ["HOME"])
+    second = sys.argv[sys.argv.index("--repo") + 1].endswith("/web")
+    path = home / ("provider-web.json" if second else "provider.json")
     if sys.argv[2:4] == ["pr", "list"]:
-        print(path.read_text() if path.exists() else "[]")
+        hidden = not second and (home / "hide-request").exists()
+        print(path.read_text() if path.exists() and not hidden else "[]")
         return
     assert sys.argv[2:4] == ["pr", "create"], sys.argv
+    with (home / "creation-attempts").open("a") as log:
+        log.write(path.name + "\n")
     assert not path.exists(), "Duplicate pull request creation"
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    url = f"https://github.com/fixture/{'web' if second else 'repo'}/pull/17"
     path.write_text(json.dumps([{"number": 17, "isCrossRepository": False, "headRefOid": head,
-                                "state": "OPEN", "url": "https://github.com/fixture/repo/pull/17"}]))
-    sys.exit(1)
+                                "state": "OPEN", "url": url}]))
+    if second:
+        print(url)
+    else:
+        sys.exit(1)
 
 
 def git_transport():
     # Only the two Git wire-protocol services can reach this disposable bare repository.
     operation = sys.argv[-1].split()[0]
     assert operation in ("git-upload-pack", "git-receive-pack"), sys.argv
-    os.execlp(operation, operation, str(Path(os.environ["HOME"]) / "origin.git"))
+    remote = "web.git" if "fixture/web.git" in sys.argv[-1] else "origin.git"
+    os.execlp(operation, operation, str(Path(os.environ["HOME"]) / remote))
 
 
 def exercise(exe, recipe, tmp):
@@ -100,11 +110,17 @@ def exercise(exe, recipe, tmp):
     git("add","README")
     git("commit","-qm","fixture")
     head=git("rev-parse","HEAD")
+    web = fixture / "web"
+    git("clone", "--quiet", "--no-hardlinks", str(repo), str(web))
+    git("-C", str(web), "remote", "set-url", "origin", "git@github.com:fixture/web.git")
+    git("init", "--bare", "-q", str(fixture / "web.git"))
     host={"kind":"ssh","target":"fixture"}
     sub={"id":RUN,"host":host,"owner":str(repo),"task":"Edit result.txt","template":recipe,
          "lanes":[{"name":"Development","project":str(repo),"worktree":"","base":head,
                    "branch":"remote-task","command":f'exec "{bin_dir}/check"',
                    "profile":{"agent":"Codex"}}],"direct_criteria":None,"regression":False,"images":{}}
+    sub["lanes"].append({**sub["lanes"][0], "name":"Web", "project":str(web),
+                         "branch":"remote-web", "command":""})
     def raw(value,ack=True):
         if not ack:
             p=subprocess.Popen([exe],stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,env=env)
@@ -152,8 +168,10 @@ def exercise(exe, recipe, tmp):
             decide(gate,"ApproveCurrent")
             stale=raw({"Decide":{"id":RUN,"revision":gate["revision"],"decision":"ApproveCurrent"}})
             assert "Err" in stale,stale
-            name,dev=event(); assert name=="dev",name
-            closed(dev)
+            for _ in range(2):
+                name, dev = event()
+                assert name == "dev", name
+                closed(dev)
             name,proc=event(); assert name.startswith("check "),name
             pid=int(name.split()[1])
             process=subprocess.check_output(["ps","-o","command=","-p",str(pid)],text=True)
@@ -177,24 +195,70 @@ def exercise(exe, recipe, tmp):
             assert state["error"] is None and state["run"]["phase"]=="acceptance",(seen,state)
             assert seen["dev"]==1 and seen["check"]>=2,seen
             files=op({"Review":{"id":RUN,"since_feedback":False}})["Files"]
-            assert [f["path"] for repo in files for f in repo["files"]]==["result.txt"],files
+            assert [f["path"] for repo in files for f in repo["files"]]==["result.txt"]*2,files
             patch=op({"Patch":{"id":RUN,"since_feedback":False,"lane":0,"path":"result.txt"}})["Patch"]
             assert "attempt" in patch,patch
             revision=state["run"]["review_revision"]
             state=decide(state,{"Criterion":[0,CRITERION,revision,{"Manual":"Opened the remote file."}]})
+            state=decide(state,{"Criterion":[1,CRITERION,revision,{"Manual":"Opened the remote file."}]})
             accepted=decide(state,"Accept")
             assert accepted["run"]["phase"]=="accepted",accepted
-            assert len(accepted["run"]["reports"])==5,accepted["run"]["reports"]
+            assert len(accepted["run"]["reports"])==6,accepted["run"]["reports"]
             # The user has committed and pushed the exact accepted tree. Losing the hosting
             # response after creation must reconcile its URL without calling create twice.
-            checkout = accepted["run"]["lanes"][0]["worktree"]
-            git("-C", checkout, "add", "result.txt")
-            git("-C", checkout, "commit", "-qm", "Accept result")
-            git("-C", checkout, "push", "-q", "-u", "origin", "HEAD")
-            publish = {"Publish": [0, {"title": "Result", "body": "Evidence", "base": "main"}]}
-            lost = raw({"Decide": {"id": RUN, "revision": accepted["revision"], "decision": publish}})
-            assert "Err" in lost and (fixture / "provider.json").exists(), lost
-            state = snapshot()
+            for lane in accepted["run"]["lanes"]:
+                checkout = lane["worktree"]
+                git("-C", checkout, "add", "result.txt")
+                git("-C", checkout, "commit", "-qm", "Accept result")
+                git("-C", checkout, "push", "-q", "-u", "origin", "HEAD")
+            draft = {"title": "Result", "body": "Evidence", "base": "main"}
+            publish = {"Publish": [0, draft]}
+            def rejected(state, action):
+                response = raw({"Decide": {"id": RUN, "revision": state["revision"], "decision": action}})
+                assert "Err" in response, response
+                return response["Err"]
+            # Preflight rejects this draft without reserving the lane or launching the CLI.
+            assert "title" in rejected(accepted, {"Publish": [0, {**draft, "title": ""}]})
+            assert not (fixture / "creation-attempts").exists()
+            # execve rejects an argument over ARG_MAX before a hosting process exists.
+            # Both checkpoint writes are observed (reserve, then release the same lane).
+            before = snapshot()
+            large = "x" * (os.sysconf("SC_ARG_MAX") + 4096)
+            rejected(before, {"Publish": [0, {**draft, "body": large}]})
+            after = snapshot()
+            assert after["revision"] == before["revision"] + 2, (before["revision"], after["revision"])
+            assert not (fixture / "creation-attempts").exists()
+            rejected(snapshot(), publish)
+            assert (fixture / "provider.json").exists()
+            hidden = fixture / "hide-request"
+            hidden.touch()
+            state = decide(snapshot(), {"Publish": [1, draft]})
+            assert "https://github.com/fixture/web/pull/17" in json.dumps(state["run"]), state
+            assert "already sent" in rejected(state, publish)
+            note = {"path": "result.txt", "source": "WorkingTree", "start": {"Modified": 1},
+                    "end": {"Modified": 1}, "text": "No remaining comments"}
+            edit = {"RemoveComment": [0, revision, note]}
+            state = decide(state, edit)
+            assert "already sent" in rejected(state, publish)
+            assert (fixture / "creation-attempts").read_text().splitlines() == ["provider.json", "provider-web.json"]
+
+            # Restore a v1 disk snapshot from before per-lane publication reservations.
+            # An unrelated decision must migrate its in-flight marker before clearing worker intent.
+            path = fixture / ".hive" / "pipelines" / str(RUN) / "run.json"
+            old = json.loads(path.read_text())
+            old.update(version=1, intent="publish:0")
+            del old["publications"]
+            path.write_text(json.dumps(old))
+            state = decide(snapshot(), edit)
+            assert "already sent" in rejected(state, publish)
+            hidden.unlink()
+            provider_path = fixture / "provider.json"
+            truth = provider_path.read_text()
+            stale = json.loads(truth)
+            stale[0]["headRefOid"] = "0" * 40
+            provider_path.write_text(json.dumps(stale))
+            assert "different source commit" in rejected(state, publish)
+            provider_path.write_text(truth)
             published = decide(state, publish)
             assert "https://github.com/fixture/repo/pull/17" in json.dumps(published["run"]), published
             assert decide(state, publish)["revision"] == published["revision"]

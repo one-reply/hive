@@ -74,39 +74,23 @@ fn publish(
     if record.revision != revision {
         return Err("The remote run changed. Refresh before publishing.".into());
     }
-    let source = workspace::publication(&record.run, lane).map_err(|e| e.to_string())?;
-    let cwd = &record
-        .run
-        .lanes()
-        .get(lane)
-        .ok_or("Unknown publication lane.")?
-        .worktree;
-    let snapshot = pull_request::read_published(
-        &Host::Local,
-        cwd,
-        &source.repository,
-        &source.branch,
-        &source.commit,
-    )
-    .map_err(|e| e.to_string())?;
+    if !record.run.delivery_lanes().contains(&lane) {
+        return Err("Select the delivery lane for this accepted checkout.".into());
+    }
+    let pending = record.publications.get(&lane);
+    let source = match pending.and_then(Option::as_ref) {
+        Some(sent) => sent.clone(),
+        None => workspace::publication(&record.run, lane).map_err(|e| e.to_string())?,
+    };
+    let cwd = &record.run.lanes()[lane].worktree;
+    let snapshot = pull_request::read_accepted(cwd, &source).map_err(|e| e.to_string())?;
     let url = if let Some(url) = snapshot.request().and_then(|pr| pr.web_url()) {
         url.to_owned()
     } else {
-        let marker = format!("publish:{lane}");
-        if record.intent.as_deref() == Some(marker.as_str()) {
+        if pending.is_some() {
             return Err("A publication was already sent. Verify it on the hosting service before taking further action.".into());
         }
-        if workspace::publication(&record.run, lane).map_err(|e| e.to_string())? != source {
-            return Err("The published branch changed. Refresh the delivery.".into());
-        }
-        journal.edit(|r| {
-            if r.revision != revision {
-                return Err("The remote run changed. Refresh before publishing.".into());
-            }
-            r.intent = Some(marker);
-            Ok(())
-        })?;
-        pull_request::create(
+        let create = pull_request::prepare(
             snapshot.provider(),
             &Host::Local,
             cwd,
@@ -114,12 +98,36 @@ fn publish(
             &source.branch,
             &draft,
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        if workspace::publication(&record.run, lane).map_err(|e| e.to_string())? != source {
+            return Err("The published branch changed. Refresh the delivery.".into());
+        }
+        journal.edit(|r| {
+            if r.revision != revision {
+                return Err("The remote run changed. Refresh before publishing.".into());
+            }
+            r.publications.insert(lane, Some(source));
+            Ok(())
+        })?;
+        match create.send() {
+            Ok(url) => url,
+            Err(error) => {
+                if matches!(&error, pull_request::Error::Command(e) if e.never_started()) {
+                    journal.edit(|r| {
+                        r.publications.remove(&lane);
+                        Ok(())
+                    })?;
+                }
+                return Err(error.to_string());
+            }
+        }
     };
     journal.edit(|r| {
         r.run.record_request(lane, &url);
-        r.intent = None;
-        r.error = None;
+        if r.run.request_url(lane) != Some(&url) {
+            return Err("Could not record this publication for the accepted lane.".into());
+        }
+        r.publications.remove(&lane);
         Ok(())
     })
 }

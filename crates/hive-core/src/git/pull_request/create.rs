@@ -1,6 +1,6 @@
 //! Opening a pull or merge request for the branch a worktree has checked out.
-use super::{Error, Provider, response_error, run_cli_within, web_url};
-use crate::git::branches;
+use super::{Error, Provider, response_error, web_url};
+use crate::git::{branches, hosting};
 use crate::host::Host;
 use std::path::Path;
 use std::time::Duration;
@@ -29,6 +29,18 @@ pub fn create(
     branch: &str,
     draft: &Draft,
 ) -> Result<String, Error> {
+    prepare(provider, host, cwd, repository, branch, draft)?.send()
+}
+
+/// Validate and resolve the local executable before a caller records a durable creation intent.
+pub(crate) fn prepare(
+    provider: Provider,
+    host: &Host,
+    cwd: &Path,
+    repository: &str,
+    branch: &str,
+    draft: &Draft,
+) -> Result<Prepared, Error> {
     if draft.title.trim().is_empty() {
         return Err(Error::Response("Enter a title for the request.".into()));
     }
@@ -42,22 +54,31 @@ pub fn create(
         ));
     }
     let repository = super::repository_argument(provider, repository);
-    let output = run_cli_within(
-        host,
-        cwd,
-        provider,
-        &arguments(provider, &repository, branch, draft),
-        CREATE_TIMEOUT,
-    )?;
-    if output.code != Some(0) {
-        return Err(response_error(provider.cli(), &output.stderr));
+    let args = arguments(provider, &repository, branch, draft);
+    let command =
+        hosting::cli_command_on(provider, host, Some(cwd), &args).ok_or(Error::Missing)?;
+    Ok(Prepared { provider, command })
+}
+
+pub(crate) struct Prepared {
+    provider: Provider,
+    command: std::process::Command,
+}
+
+impl Prepared {
+    pub(crate) fn send(self) -> Result<String, Error> {
+        let Self { provider, command } = self;
+        let output = super::run_cli_command(command, CREATE_TIMEOUT)?;
+        if output.code != Some(0) {
+            return Err(response_error(provider.cli(), &output.stderr));
+        }
+        created_url(&output.stdout).ok_or_else(|| {
+            Error::Response(format!(
+                "{} did not report the new request's address.",
+                provider.cli()
+            ))
+        })
     }
-    created_url(&output.stdout).ok_or_else(|| {
-        Error::Response(format!(
-            "{} did not report the new request's address.",
-            provider.cli()
-        ))
-    })
 }
 
 /// The CLI arguments that open `draft` without a prompt, an editor or a push.

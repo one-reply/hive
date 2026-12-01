@@ -49,6 +49,9 @@ mod path_encoding;
 #[path = "terminal/program_status.rs"]
 pub mod program_status;
 pub mod remote;
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+#[path = "terminal/activity.rs"]
+mod terminal_activity;
 
 #[cfg(feature = "desktop")]
 pub mod package_lens;

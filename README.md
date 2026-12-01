@@ -58,7 +58,7 @@ links to the installed version’s release notes.
 | **Pick up where you left off** | Restore selected worktrees, pinned files, terminal and diff tabs, split sizes, focus, and shell directories. Agent panes continue their Claude Code, Codex, OpenCode, or Antigravity conversation. |
 | **Review and commit** | Inspect unified or split diffs, mark exact revisions reviewed, stage files or hunks, compare branches, browse history, and run Git actions from the sidebar. |
 | **Resolve conflicts** | Choose Current, Incoming, or both for each conflict block, review the result, then mark it resolved. Continue or abort the Git operation from the panel. |
-| **Resume a conversation** | Open local Claude and Codex conversation history with **⌘⇧H**, then resume a past session in a terminal. |
+| **Resume a conversation** | Open Claude and Codex conversation history on the selected host with **⌘⇧H**, then resume a past session in a terminal. |
 | **Keep long tasks running** | Keep your Mac awake while agents work; the display can still sleep. Toggle it from the status bar. |
 | **Send feedback to agents** | Annotate diff lines and copy an editable review prompt. Turn a Git error into a draft in the appropriate agent terminal, ready for you to submit. |
 | **Follow pull and merge requests** | See GitHub PR or GitLab MR and CI status on worktree cards, with links to the request and failing CI, using your existing CLI sign-in. GitLab.com and self-managed GitLab are supported. |
@@ -68,17 +68,19 @@ links to the installed version’s release notes.
 | **Keep Hive updated** | Check your installed version and install signed updates from Settings → Updates. |
 
 Hive recognizes **Claude Code, Codex, OpenCode, Antigravity, Gemini CLI, Cursor Agent,
-Copilot CLI, Qwen Code, Amp, Aider, and Droid** running in its local terminals. Install and sign
+Copilot CLI, Qwen Code, Amp, Aider, and Droid** running in its local and Linux SSH terminals. Install and sign
 in to the agents you want to use separately, then launch them as you would in any
 terminal.
 
 Claude Code launched by Hive receives session-scoped hooks for working, input,
 approval, turn completion, and failure states. Agents that support the Program
 Status Protocol (OSC 7501) can report their status directly, including in SSH panes.
-Without hooks or status reports, local agents use **estimated Working / Idle** based
-on terminal output. Handle approval prompts in the agent's own terminal.
+The Linux PTY keeps collecting hooks, status reports and output when its SSH pane
+disconnects. Hive uses **estimated Working / Idle** from output activity when an agent
+doesn't report its state. **Needs input** and **Needs approval** come from explicit
+agent events. Handle prompts in the agent's own terminal.
 
-Restored terminals reopen in their last directories. A pane that was running Claude
+Restored local terminals reopen in their last directories. A pane that was running Claude
 Code, Codex, OpenCode, or Antigravity starts that agent again and continues the same
 conversation; other processes and scrollback are not restored. Shell directories are
 sampled once per second, so quitting immediately after `cd` may restore the previous

@@ -1,13 +1,11 @@
-use super::{socket_path, usage};
+use super::{socket_path, telemetry, usage};
 use crate::agent::{AgentKind, conversation};
 use crate::remote::pty::{Foreground, Id};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{self, Read};
 use std::path::Path;
-use std::time::Duration;
 
 pub(super) fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
     let mut sessions = Vec::new();
@@ -17,33 +15,20 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
         }
         let id: Id = arg.to_str().ok_or_else(usage)?.parse()?;
         let path = socket_path(&id)?;
-        let mut conn = match UnixStream::connect(&path) {
-            Ok(conn) => conn,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        conn.set_read_timeout(Some(Duration::from_secs(2)))?;
-        conn.write_all(b"P")?;
-        let mut pid = [0; 4];
-        conn.read_exact(&mut pid)?;
-        sessions.push((id, u32::from_be_bytes(pid)));
+        if let Some((pid, snapshot)) = telemetry::read(&path)? {
+            sessions.push((id, pid, snapshot));
+        }
     }
     let proc = Path::new("/proc");
     let groups: Vec<_> = sessions
         .into_iter()
-        .filter_map(|(id, pid)| {
+        .filter_map(|(id, pid, snapshot)| {
             let stat = fs::read_to_string(proc.join(format!("{pid}/stat"))).ok()?;
-            Some((id, groups(&stat)?.1))
+            let group = groups(&stat)?.1;
+            Some((id, group, snapshot.filter(|s| s.group == Some(group))))
         })
         .collect();
-    let wanted: HashSet<_> = groups.iter().map(|(_, group)| *group).collect();
+    let wanted: HashSet<_> = groups.iter().map(|(_, group, _)| *group).collect();
     let mut jobs: HashMap<u32, (Vec<u32>, Option<AgentKind>)> = HashMap::new();
     if !wanted.is_empty() {
         for entry in fs::read_dir(proc)?.filter_map(Result::ok) {
@@ -81,11 +66,17 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
     }
     let rows: Vec<_> = groups
         .into_iter()
-        .map(|(id, group)| {
+        .map(|(id, group, snapshot)| {
             let mut state = Foreground::default();
             if let Some((pids, Some(kind))) = jobs.get(&group) {
                 state.agent = Some(*kind);
-                state.conversation = conversation::discover(*kind, pids);
+                if let Some(snapshot) = snapshot {
+                    state.signals = Some(snapshot.signals);
+                    state.conversation = snapshot.conversation.filter(|s| s.agent() == *kind);
+                }
+                if state.conversation.is_none() {
+                    state.conversation = conversation::discover(*kind, pids);
+                }
             }
             (id, state)
         })

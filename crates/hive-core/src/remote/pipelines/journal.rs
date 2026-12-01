@@ -1,18 +1,21 @@
 //! One checkpoint writer and one scheduler per run, even across simultaneous SSH calls.
 use super::{Snapshot, Submission};
 use crate::{
+    git::pull_request::PublishedBranch,
     pipeline::{Run, Ticket},
     remote::pty::Id,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
+const RECORD_VERSION: u8 = 2;
 const MAX_RECORD: u64 = 32 * 1024 * 1024;
 
 /// Authorization is stored only as a digest. The grant itself lives in the agent process.
@@ -32,6 +35,9 @@ pub(super) struct Record {
     pub error: Option<String>,
     /// An interrupted action cannot be replayed automatically.
     pub intent: Option<String>,
+    /// An unresolved creation per delivery lane. Version 1 recorded only the lane, without its source.
+    #[serde(default)]
+    pub publications: BTreeMap<usize, Option<PublishedBranch>>,
     pub attempts: Vec<Attempt>,
     pub accepted_grants: Vec<(Ticket, String)>,
     /// Retired PTYs to stop before the next stage reads or changes a checkout.
@@ -139,12 +145,13 @@ impl Journal {
         }
         run.record_stage(None, crate::pipeline::now_ms());
         let record = Record {
-            version: 1,
+            version: RECORD_VERSION,
             submission,
             revision: 1,
             run,
             error: None,
             intent: None,
+            publications: BTreeMap::new(),
             attempts: Vec::new(),
             accepted_grants: Vec::new(),
             closing: Vec::new(),
@@ -183,7 +190,7 @@ impl Journal {
         if bytes.len() as u64 > MAX_RECORD {
             return Err("Pipeline checkpoint exceeds its limit.".into());
         }
-        let record: Record = serde_json::from_slice(&bytes)
+        let mut record: Record = serde_json::from_slice(&bytes)
             .map_err(|e| format!("Reading remote pipeline checkpoint: {e}"))?;
         if !record.run.valid_snapshot()
             || record.run.host().is_local()
@@ -196,7 +203,21 @@ impl Journal {
         {
             return Err("Invalid pipeline checkpoint identity or state.".into());
         }
-        if record.version != 1 {
+        if record.version == 1 {
+            if let Some(lane) = record
+                .intent
+                .as_deref()
+                .and_then(|s| s.strip_prefix("publish:"))
+            {
+                let lane = lane
+                    .parse()
+                    .map_err(|_| "Invalid saved publication lane.")?;
+                record.publications.entry(lane).or_insert(None);
+                record.intent = None;
+            }
+            record.version = RECORD_VERSION;
+        }
+        if record.version != RECORD_VERSION {
             return Err(
                 "This remote pipeline checkpoint requires a different Hive version.".into(),
             );

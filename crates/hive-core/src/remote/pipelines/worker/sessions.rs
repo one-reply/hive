@@ -179,6 +179,16 @@ pub(super) fn agent(journal: &Journal, attempt: u64) -> Result<u8, String> {
         Ok(())
     })?;
     let mut cmd = launch.command(cwd, None).map_err(|e| e.to_string())?;
+    if launch.agent() == crate::agent::AgentKind::ClaudeCode {
+        let pane = &record
+            .attempts
+            .iter()
+            .find(|attempt| attempt.ticket == ticket)
+            .ok_or("Missing terminal for this attempt.")?
+            .pane;
+        cmd.arg("--settings")
+            .arg(crate::remote::pty::claude_settings(pane).map_err(journal::io_message)?);
+    }
     crate::agent::api::clear_environment(&mut cmd);
     grant.attach(&mut cmd);
     cmd.env("PATH", launcher(journal)?);

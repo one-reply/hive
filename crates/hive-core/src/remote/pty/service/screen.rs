@@ -1,4 +1,9 @@
 use crate::program_status::{Blocker, ProgramState, Scanner, Signal};
+use crate::{
+    agent::{AgentKind, AgentStatus, hooks, launch::ResumeSession},
+    remote::pty::Signals,
+    terminal_activity::Activity,
+};
 use rustix::termios::Winsize;
 use std::{net::Shutdown, num::NonZeroU16, os::unix::net::UnixStream, sync::mpsc::SyncSender};
 
@@ -11,6 +16,10 @@ pub(super) struct Screen {
     parser: vt100::Parser,
     scanner: Scanner,
     status: Option<ProgramState>,
+    foreground: Option<rustix::process::Pid>,
+    activity: Activity,
+    reported: Option<AgentStatus>,
+    conversation: Option<ResumeSession>,
     generation: u64,
     client: Option<Client>,
 }
@@ -29,12 +38,17 @@ impl Screen {
             ),
             scanner: Scanner::default(),
             status: None,
+            foreground: None,
+            activity: Activity::default(),
+            reported: None,
+            conversation: None,
             generation: 0,
             client: None,
         }
     }
 
     pub(super) fn resize(&mut self, rows: u16, cols: u16) -> Winsize {
+        self.activity.record_input();
         let rows = NonZeroU16::new(rows.clamp(1, MAX_ROWS)).expect("clamped to at least one");
         let cols = NonZeroU16::new(cols.clamp(2, MAX_COLS)).expect("clamped to at least two");
         self.parser.set_size(rows, cols);
@@ -47,10 +61,14 @@ impl Screen {
     }
 
     pub(super) fn output(&mut self, bytes: &[u8]) -> bool {
+        self.activity.record_output();
         self.parser.process(bytes);
         let mut query = false;
         self.scanner.feed(bytes, |signal| match signal {
-            Signal::Report(state) => self.status = Some(state),
+            Signal::Report(state) => {
+                self.status = Some(state);
+                self.reported = AgentStatus::from_report(state);
+            }
             Signal::Query => query = true,
         });
         if let Some(client) = &self.client
@@ -59,6 +77,43 @@ impl Screen {
             self.disconnect();
         }
         query && self.client.is_none()
+    }
+
+    pub(super) fn foreground(&mut self, group: Option<rustix::process::Pid>) {
+        if self.foreground != group {
+            self.foreground = group;
+            self.status = None;
+            self.scanner = Scanner::default();
+            self.reported = None;
+            self.conversation = None;
+            self.activity = Activity::default();
+        }
+    }
+
+    pub(super) fn input(&self) {
+        self.activity.record_input();
+    }
+
+    pub(super) fn hook(&mut self, report: hooks::Report) {
+        if let Some(session) = report
+            .session
+            .and_then(|id| ResumeSession::new(AgentKind::ClaudeCode, &id))
+        {
+            self.conversation = Some(session);
+        }
+        if let Some(status) = report.status {
+            self.reported = Some(status);
+        }
+    }
+
+    pub(super) fn observation(&self) -> (Signals, Option<ResumeSession>) {
+        (
+            Signals {
+                reported: self.reported,
+                streaming: self.activity.is_streaming(std::time::Instant::now()),
+            },
+            self.conversation.clone(),
+        )
     }
 
     fn disconnect(&mut self) {
@@ -97,12 +152,16 @@ impl Screen {
 
     // Reconstruct from cells, never replay old keystrokes, program queries or clipboard escapes.
     fn snapshot(&self) -> Vec<u8> {
-        let mut screen = self.parser.screen().clone();
+        let visible = self.parser.screen();
+        let mut copy = vt100::Parser::default();
+        copy.screen_mut().clone_from(visible);
+        if visible.alternate_screen() {
+            // Return to the shell in the copy so exiting the TUI later reveals its original screen.
+            copy.process(b"\x1b[?1049l");
+        }
+        let screen = copy.screen_mut();
         let (height, width) = screen.size();
         let mut result = String::new();
-        if screen.alternate_screen() {
-            result.push_str("\x1b[?1049h");
-        }
         let mut remaining = screen.scrollback_len();
         while remaining != 0 {
             screen.set_scrollback(remaining);
@@ -121,6 +180,10 @@ impl Screen {
             screen.set_scrollback(0);
         }
         result.push_str(&screen.state_formatted());
+        if visible.alternate_screen() {
+            result.push_str("\x1b[?1049h");
+            result.push_str(&visible.state_formatted());
+        }
         if let Some(state) = self.status {
             let state = match state {
                 ProgramState::Idle => "idle",
@@ -144,6 +207,51 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_new_foreground_job_starts_without_its_predecessors_reports_or_output() {
+        let mut screen = Screen::new();
+        screen.foreground(Some(rustix::process::getpid()));
+        screen.output(b"agent output");
+        assert!(screen.observation().0.streaming);
+        screen.hook(hooks::parse(0, br#"{"session_id":"c0de-1234","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#).unwrap());
+        assert_eq!(
+            screen.observation().0.reported,
+            Some(AgentStatus::WaitingInput)
+        );
+        screen.output(b"\x1b]7501;state=done\x07");
+        assert_eq!(screen.observation().0.reported, Some(AgentStatus::Done));
+        screen.foreground(None);
+        let (signals, conversation) = screen.observation();
+        assert!(!signals.streaming);
+        assert_eq!(signals.reported, None);
+        assert_eq!(conversation, None);
+    }
+
+    #[test]
+    fn leaving_a_restored_fullscreen_program_reveals_the_previous_shell_and_scrollback() {
+        let mut owner = Screen::new();
+        owner.resize(4, 40);
+        for line in 0..10 {
+            owner.output(format!("shell line {line}\r\n").as_bytes());
+        }
+        let expected = owner.parser.screen().clone();
+        owner.output(b"\x1b[?1049h\x1b[Hfullscreen process");
+        let mut client = vt100::Parser::new(expected.size().0, expected.size().1, SCROLLBACK);
+        client.process(&owner.snapshot());
+        assert_eq!(client.screen().contents(), "fullscreen process");
+        client.process(b"\x1b[?1049l");
+        assert_eq!(client.screen().contents(), expected.contents());
+        assert_eq!(
+            client.screen().cursor_position(),
+            expected.cursor_position()
+        );
+        assert_eq!(client.screen().scrollback_len(), expected.scrollback_len());
+        client
+            .screen_mut()
+            .set_scrollback(expected.scrollback_len());
+        assert!(client.screen().contents().starts_with("shell line 0"));
+    }
+
     #[test]
     fn reattach_restores_styled_tui_and_status_without_replaying_queries() {
         let mut state = Screen::new();

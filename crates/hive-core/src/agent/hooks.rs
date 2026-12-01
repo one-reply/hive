@@ -41,6 +41,13 @@ pub fn parse(terminal: u64, bytes: &[u8]) -> Result<Report, serde_json::Error> {
     Ok(report(terminal, serde_json::from_slice(bytes)?))
 }
 
+/// Read a hook's bounded input and keep only its sanitized lifecycle fields.
+pub(crate) fn read_report(terminal: u64, input: impl Read) -> io::Result<Report> {
+    let input = io::BufReader::new(input.take(MAX_INPUT));
+    let event: Input = serde_json::from_reader(input).map_err(io::Error::other)?;
+    Ok(report(terminal, event))
+}
+
 fn report(terminal: u64, event: Input) -> Report {
     let status = match event.hook_event_name.as_str() {
         "SessionStart" => Some(AgentStatus::Idle),
@@ -134,9 +141,7 @@ impl Drop for Server {
 /// Blocking hook entrypoint: stream bounded stdin, discard sensitive fields, then send one
 /// report. Input past 64 MiB fails as truncated JSON.
 pub fn forward(path: &Path, terminal: u64, input: impl Read) -> io::Result<()> {
-    let input = io::BufReader::new(input.take(MAX_INPUT));
-    let event: Input = serde_json::from_reader(input).map_err(io::Error::other)?;
-    let report = report(terminal, event);
+    let report = read_report(terminal, input)?;
     let bytes = serde_json::to_vec(&report).map_err(io::Error::other)?;
     let socket = UnixDatagram::unbound()?;
     socket.set_write_timeout(Some(std::time::Duration::from_millis(200)))?;
@@ -151,6 +156,10 @@ pub fn settings(executable: &Path, endpoint: &Path, terminal: u64) -> String {
         crate::host::quote(&executable.to_string_lossy()),
         crate::host::quote(&endpoint.to_string_lossy())
     );
+    settings_for_command(&command)
+}
+
+pub(crate) fn settings_for_command(command: &str) -> String {
     let mut hooks = serde_json::Map::new();
     for event in [
         "SessionStart",
