@@ -209,7 +209,6 @@ impl FilesPanel {
             EntryAction::FindInFolder => {
                 self.files
                     .update(cx, |files, cx| files.search_folder(Some(path), cx));
-                self.sync_search_input(window, cx);
                 self.focus_search(window, cx);
             }
             EntryAction::Changes => self

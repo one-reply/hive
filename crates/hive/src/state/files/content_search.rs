@@ -189,13 +189,6 @@ impl ContentSearch {
         self.revision += 1;
     }
 
-    /// Forget the query text too, keeping the comparison options.
-    pub(super) fn reset(&mut self) {
-        self.clear();
-        self.folder = None;
-        self.query.text.clear();
-    }
-
     fn toggle(&mut self, option: SearchOption) {
         let flag = match option {
             SearchOption::MatchCase => &mut self.query.case_sensitive,
@@ -224,12 +217,10 @@ impl Files {
     }
 
     pub(crate) fn search_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
-        let changed = self.content.folder != folder;
-        self.content.folder = folder;
-        if self.search_mode != SearchMode::Content {
-            self.set_search_mode(SearchMode::Content, cx);
-        } else if changed {
-            self.start_content_search(Duration::ZERO, cx);
+        self.set_search_mode(SearchMode::Content, cx);
+        if self.content.folder != folder {
+            self.content.folder = folder;
+            self.rerun_content_search(cx);
         }
     }
 
@@ -326,24 +317,13 @@ impl Files {
         }
     }
 
-    /// Switch what the field searches, carrying the typed text over to the other search.
+    /// Show the selected search with its existing query and results.
     pub(crate) fn set_search_mode(&mut self, mode: SearchMode, cx: &mut Context<Self>) {
         if self.destination_for.is_some() || self.search_mode == mode {
             return;
         }
-        let text = self.search_text().to_owned();
+        self.content.pending_open = None;
         self.search_mode = mode;
-        match mode {
-            SearchMode::Content => {
-                self.set_search_query(String::new(), cx);
-                self.content.query.text = text;
-                self.start_content_search(Duration::ZERO, cx);
-            }
-            SearchMode::Names => {
-                self.content.reset();
-                self.set_search_query(text, cx);
-            }
-        }
         cx.notify();
     }
 

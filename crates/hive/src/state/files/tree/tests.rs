@@ -39,12 +39,14 @@ fn explicit_reveal_clears_a_filename_filter_and_exposes_the_requested_row(cx: &m
 fn explicit_reveal_leaves_content_search_without_transferring_its_query(cx: &mut TestAppContext) {
     let files = navigator(cx);
     files.update(cx, |files, cx| {
+        files.set_search_text("preview".into(), cx);
         files.set_search_mode(SearchMode::Content, cx);
         files.set_search_text("needle".into(), cx);
         files.reveal_in_tree("lib.rs".into(), cx);
         assert_eq!(files.search_mode(), SearchMode::Names);
         assert!(files.search_text().is_empty());
         assert_eq!(files.nodes().len(), 1);
+        assert_eq!(files.content_query().text, "needle");
     });
 }
 

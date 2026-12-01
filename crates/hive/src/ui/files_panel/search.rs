@@ -1,5 +1,5 @@
 //! The panel's search field and its mode switch: file names filter the tree, file contents
-//! replace it with results. The typed text follows the field across modes.
+//! replace it with results. The field displays the selected mode's query.
 use super::*;
 use crate::state::files::{ContentStatus, SearchMode, SearchOption};
 use crate::ui::text_field::TextField;
@@ -46,13 +46,14 @@ impl FilesPanel {
         if self.files.read(cx).target().is_none() {
             return;
         }
+        self.sync_search_input(window, cx);
         self.search_input.update(cx, |input, cx| {
             input.focus(window, cx);
             input.set_selected_range(0..input.value().len(), cx);
         });
     }
 
-    /// Show the field in `mode` with its text selected, ready to type over.
+    /// Open a worktree-wide search from its keyboard shortcut.
     pub(crate) fn open_search(
         &mut self,
         mode: SearchMode,
@@ -66,7 +67,6 @@ impl FilesPanel {
                 files.set_search_mode(mode, cx)
             }
         });
-        self.sync_search_input(window, cx);
         self.focus_search(window, cx);
     }
 
@@ -132,7 +132,6 @@ impl FilesPanel {
                         .child(label),
                 )
         };
-        let panel = cx.entity();
         div().px_2().pb_2().child(
             TabBar::new("files-search-mode")
                 .segmented()
@@ -143,14 +142,16 @@ impl FilesPanel {
                 })
                 .child(tab(Lucide::Files, "Files", SearchMode::Names))
                 .child(tab(Lucide::TextSearch, "Content", SearchMode::Content))
-                .on_click(move |ix, window, cx| {
+                .on_click(cx.listener(|this, ix: &usize, window, cx| {
                     let mode = if *ix == 0 {
                         SearchMode::Names
                     } else {
                         SearchMode::Content
                     };
-                    panel.update(cx, |panel, cx| panel.open_search(mode, window, cx));
-                }),
+                    this.files
+                        .update(cx, |files, cx| files.set_search_mode(mode, cx));
+                    this.focus_search(window, cx);
+                })),
         )
     }
 
