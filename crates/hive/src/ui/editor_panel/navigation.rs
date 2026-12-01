@@ -15,10 +15,12 @@ const SEPARATOR_SIZE: Rems = rems(14. / 16.);
 const SEPARATOR_OPACITY: f32 = 0.85;
 // Center the glyph on the lowercase letters, slightly below the middle of the line box.
 const SEPARATOR_TEXT_OFFSET: Rems = rems(1. / 16.);
+// File-type icons have more space before their painted glyph than a text label does.
+const SEPARATOR_FILE_OFFSET: Rems = rems(1.5 / 16.);
 const SYMBOL_MAX_WIDTH: Pixels = px(220.);
 const BREADCRUMB_BASIS: Rems = rems(12.);
 
-fn separator(cx: &App) -> impl IntoElement {
+fn separator(cx: &App) -> Icon {
     Icon::new(Lucide::ChevronRight)
         .size(SEPARATOR_SIZE)
         .flex_none()
@@ -84,8 +86,10 @@ fn breadcrumb_trail(
     let mut components = path.components().peekable();
     while let Some(part) = components.next() {
         let name = part.as_os_str().to_string_lossy().into_owned();
-        row = row.child(separator(cx));
-        if components.peek().is_some() {
+        let is_file = components.peek().is_none();
+        let has_icon = is_file && icons != FileIcons::Off;
+        row = row.child(separator(cx).when(has_icon, |icon| icon.left(SEPARATOR_FILE_OFFSET)));
+        if !is_file {
             row = row.child(div().flex_none().child(name));
         } else {
             row = row.child(
@@ -94,7 +98,7 @@ fn breadcrumb_trail(
                     .gap_0p5()
                     .text_color(theme.foreground)
                     .font_weight(FontWeight::MEDIUM)
-                    .when(icons != FileIcons::Off, |file| {
+                    .when(has_icon, |file| {
                         file.child(icons::render(path, false, false, icons, FILE_ICON_SIZE, cx))
                     })
                     .child(name),
