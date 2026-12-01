@@ -94,7 +94,7 @@ impl Screen {
         self.activity.record_input();
     }
 
-    pub(super) fn hook(&mut self, report: hooks::Report) {
+    pub(super) fn hook(&mut self, report: hooks::Event) {
         if let Some(session) = report
             .session
             .and_then(|id| ResumeSession::new(AgentKind::ClaudeCode, &id))
@@ -213,7 +213,8 @@ mod tests {
         screen.foreground(Some(rustix::process::getpid()));
         screen.output(b"agent output");
         assert!(screen.observation().0.streaming);
-        screen.hook(hooks::parse(0, br#"{"session_id":"c0de-1234","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#).unwrap());
+        let question = br#"{"session_id":"c0de-1234","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#;
+        screen.hook(hooks::read_event(question.as_slice()).unwrap());
         assert_eq!(
             screen.observation().0.reported,
             Some(AgentStatus::WaitingInput)

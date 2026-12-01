@@ -50,8 +50,7 @@ pub(super) fn observe(
 }
 
 pub(super) fn forward_hook(path: &Path, input: impl Read) -> io::Result<()> {
-    // The socket selects the durable pane. The numeric field belongs to desktop-only routing.
-    let report = hooks::read_report(0, input)?;
+    let report = hooks::read_event(input)?;
     let mut socket = UnixStream::connect(path)?;
     socket.set_read_timeout(Some(Duration::from_secs(1)))?;
     socket.set_write_timeout(Some(Duration::from_secs(1)))?;
@@ -80,19 +79,9 @@ pub(super) fn accept_hook(
 }
 
 pub(super) fn read(path: &Path) -> io::Result<Option<(u32, Option<Snapshot>)>> {
-    let mut socket = match UnixStream::connect(path) {
-        Ok(socket) => socket,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
+    let Some(mut socket) = connect(path)? else {
+        return Ok(None);
     };
-    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
     socket.write_all(&[OBSERVE])?;
     let mut bytes = Vec::new();
     socket.take(MAX_REPORT).read_to_end(&mut bytes)?;
@@ -101,10 +90,29 @@ pub(super) fn read(path: &Path) -> io::Result<Option<(u32, Option<Snapshot>)>> {
         return Ok(Some((snapshot.pid, Some(snapshot))));
     }
     // v1 owners close the connection on an unknown opcode. Ask again using the original ABI.
-    let mut socket = UnixStream::connect(path)?;
-    socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let Some(mut socket) = connect(path)? else {
+        return Ok(None);
+    };
     socket.write_all(b"P")?;
     let mut pid = [0; 4];
     socket.read_exact(&mut pid)?;
     Ok(Some((u32::from_be_bytes(pid), None)))
+}
+
+fn connect(path: &Path) -> io::Result<Option<UnixStream>> {
+    match UnixStream::connect(path) {
+        Ok(socket) => {
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            Ok(Some(socket))
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
 }
