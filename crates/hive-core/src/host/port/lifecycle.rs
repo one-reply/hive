@@ -92,6 +92,12 @@ fn lifecycle(make_channel: impl Fn(NonZeroU16) -> Command + Send + 'static) {
                     break;
                 }
             }
+            // Linux can reset a connect that races the listening socket's close.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+                ) => {}
             Err(e) => panic!("checking the stopped listener: {e}"),
             Ok(_) => {}
         }
