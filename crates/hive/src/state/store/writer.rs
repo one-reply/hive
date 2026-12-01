@@ -22,6 +22,14 @@ const RETRY_DELAYS: [Duration; 3] = [
 const RETRY_NOTICE: &str = "Hive will try again shortly and when you quit.";
 
 type Acknowledgments = Arc<Mutex<VecDeque<(u64, Sender<Result<(), String>>)>>>;
+type PendingPanes = Arc<Mutex<Vec<PendingPane>>>;
+
+struct PendingPane {
+    host: hive_core::host::Host,
+    id: hive_core::remote::pty::Id,
+    reply: Sender<Result<(), String>>,
+}
+
 struct Snapshot {
     sequence: u64,
     state: State,
@@ -31,6 +39,7 @@ pub(super) struct Writer {
     snapshots: Sender<Snapshot>,
     sequence: Cell<u64>,
     acknowledgments: Acknowledgments,
+    pending_panes: PendingPanes,
     done: mpsc::Receiver<()>,
     _task: Task<()>,
 }
@@ -45,9 +54,22 @@ impl Writer {
         let (done_sender, done) = mpsc::channel();
         let acknowledgments = Acknowledgments::default();
         let pending = acknowledgments.clone();
+        let pending_panes = PendingPanes::default();
+        let pane_receipts = pending_panes.clone();
         let timer = executor.clone();
         let task = executor.spawn(async move {
-            write_snapshots(receiver, errors, &pending, save, |delay| timer.timer(delay)).await;
+            write_snapshots(
+                receiver,
+                errors,
+                &pending,
+                move |state| {
+                    let result = save(state);
+                    acknowledge_panes(&pane_receipts, state, &result);
+                    result
+                },
+                |delay| timer.timer(delay),
+            )
+            .await;
             let _ = done_sender.send(());
         });
         (
@@ -55,6 +77,7 @@ impl Writer {
                 snapshots,
                 sequence: Cell::default(),
                 acknowledgments,
+                pending_panes,
                 done,
                 _task: task,
             },
@@ -71,6 +94,25 @@ impl Writer {
         let (tx, rx) = async_channel::bounded(1);
         self.enqueue(state, Some(tx));
         rx
+    }
+
+    // A dock layout arrives after constructing its pane. A newer coalesced snapshot might
+    // already have removed it, so acknowledging only a sequence number would start an orphan.
+    pub(super) fn wait_for_pane(
+        &self,
+        host: &hive_core::host::Host,
+        id: &hive_core::remote::pty::Id,
+    ) -> super::Checkpoint {
+        let (reply, result) = async_channel::bounded(1);
+        self.pending_panes
+            .lock()
+            .expect("pending pane lock")
+            .push(PendingPane {
+                host: host.clone(),
+                id: id.clone(),
+                reply,
+            });
+        result
     }
 
     fn enqueue(&self, state: State, acknowledgment: Option<Sender<Result<(), String>>>) {
@@ -96,6 +138,10 @@ impl Writer {
     }
 
     pub(super) fn close(&self) {
+        self.pending_panes
+            .lock()
+            .expect("pending pane lock")
+            .clear();
         self.snapshots.close();
     }
 
@@ -209,6 +255,21 @@ fn acknowledge(pending: &Acknowledgments, sequence: u64, result: Result<(), Stri
             let _ = sender.try_send(result.clone());
         }
     }
+}
+
+fn acknowledge_panes(pending: &PendingPanes, state: &State, result: &Result<(), StateError>) {
+    pending.lock().expect("pending pane lock").retain(|pane| {
+        if pane.reply.is_closed() {
+            return false;
+        }
+        if !state.workspace.contains_remote_pty(&pane.host, &pane.id) {
+            return true;
+        }
+        let _ = pane
+            .reply
+            .try_send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
+        false
+    });
 }
 
 #[cfg(test)]

@@ -19,10 +19,12 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.focus_handle.focus(window, cx);
-        AppState::get(cx)
-            .agents
-            .clone()
-            .update(cx, |agents, cx| agents.refresh_installed(cx));
+        if self.session.read(cx).host.is_local() {
+            AppState::get(cx)
+                .agents
+                .clone()
+                .update(cx, |agents, cx| agents.refresh_installed(cx));
+        }
     }
 
     /// Runs when the menu opens, so Copy reflects the selection at that moment. Actions are
@@ -35,11 +37,12 @@ impl TerminalView {
         let session = self.session.clone();
         let focus_handle = self.focus_handle.clone();
         let this = cx.weak_entity();
-        // Agents start locally in the tile's worktree; an SSH tile would need a remote lookup.
-        let offers_agents = self.cwd.is_some() && session.read(cx).host.is_local();
+        let offers_agents = self.cwd.is_some();
+        let remote = !session.read(cx).host.is_local();
         move |menu, _, cx| {
             let has_selection = session.read(cx).has_selection();
             let agents = match offers_agents {
+                true if remote => hive_core::agent::launch::AGENTS.to_vec(),
                 true => AppState::get(cx).agents.read(cx).installed().to_vec(),
                 false => Vec::new(),
             };
@@ -83,6 +86,15 @@ impl TerminalView {
                     Box::new(SplitDown),
                 )
                 .separator()
+                .when(
+                    remote && session.read(cx).terminal().is_some() && !session.read(cx).exited,
+                    |menu| {
+                        let session = session.clone();
+                        menu.item(PopupMenuItem::new("Disconnect").on_click(move |_, _, cx| {
+                            session.update(cx, |session, cx| session.detach_remote(cx))
+                        }))
+                    },
+                )
                 .menu_with_icon("Close Pane", Lucide::X, Box::new(ClosePane))
         }
     }

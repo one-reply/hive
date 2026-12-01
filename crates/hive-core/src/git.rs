@@ -292,7 +292,18 @@ fn invoke(
     // A mutation carries its stop switch; a query has none and the shorter deadline.
     stop: Option<&Cancellation>,
 ) -> Result<Vec<u8>, GitError> {
-    let command = environment(host, cwd, "git", args);
+    let command = if let Some(stop) = stop
+        && !host.is_local()
+        && args.starts_with(&["worktree", "remove"])
+    {
+        // The helper holds the removal lock until Git exits, closing the check/start race.
+        let script = crate::remote::pty::guarded_removal(host, stop).map_err(GitError::Invalid)?;
+        let mut command_args = vec!["-c", script, "sh"];
+        command_args.extend_from_slice(&args[2..]);
+        environment(host, cwd, "sh", &command_args)
+    } else {
+        environment(host, cwd, "git", args)
+    };
     let input = input.unwrap_or_default();
     // Whether a stop came before Git started is the supervisor's to say: it takes the last
     // look before the process exists, and `unfinished` reads its answer.

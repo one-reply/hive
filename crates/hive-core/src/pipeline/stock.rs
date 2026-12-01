@@ -2,7 +2,9 @@
 //!
 //! Hive appends the task, the lane assignments, the handoff and the report contract to these
 //! texts, so they only describe how to do the stage's work well, not the output format.
-use super::{Library, Prompt, ReviewRole, Step, Template, unique_name};
+use super::{Library, Prompt, ReviewRole, Step};
+#[cfg(any(test, feature = "desktop"))]
+use super::{Template, unique_name};
 
 /// A built-in prompt. Saved links hold its id, so an id is never changed or reused; a new
 /// built-in takes the next free one below `prompts::FIRST_USER_ID`.
@@ -144,6 +146,7 @@ pub(crate) fn stock_prompts() -> Vec<Prompt> {
 /// Links stages that carry a built-in text word for word to that built-in prompt. Meant for a
 /// library just seeded with [`stock_prompts`]; stages with their own wording or an existing
 /// link are left alone.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn link_stock_prompts(templates: &mut [Template]) {
     for template in templates {
         for step in template.steps_mut() {
@@ -158,6 +161,7 @@ pub(crate) fn link_stock_prompts(templates: &mut [Template]) {
 }
 
 impl Library {
+    #[cfg(feature = "desktop")]
     pub(crate) fn refresh_code_reviewer_text(&mut self) {
         const PREVIOUS: &str =
             include_str!("prompts/previous/code-reviewer-v4.md").trim_ascii_end();
@@ -171,6 +175,7 @@ impl Library {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn upgrade_code_review(&mut self) {
         if !self.prompts.is_empty() && !self.prompts.iter().any(Prompt::is_code_reviewer) {
             let mut prompt = CODE_REVIEWER.prompt();
@@ -196,6 +201,7 @@ impl Library {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn upgrade_shared_contract(&mut self) {
         const CONTRACT_PLANNER_ID: u64 = 8;
         const SHARED_CONTRACT_TEXT: &str = "Read the code on both sides of the boundary in every worktree; do not edit files. Define the shared contract first: endpoints or messages, field names and types, optionality, errors and status values. Follow the shared contract format supplied by Hive, and state which side stays backward compatible while the other is deployed. Give each lane criteria that verify its side of the contract. Ask the user when the contract involves a product decision.";

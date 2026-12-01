@@ -328,7 +328,8 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
         |d: &crate::pipeline::draft::LaunchDraft| {
             d.owner.is_absolute()
                 && d.template.validate_structure().is_ok()
-                && draft_owners.insert(d.owner.clone())
+                && d.host.validate().is_ok()
+                && draft_owners.insert((d.host.clone(), d.owner.clone()))
         },
     );
     let mut library = Library {
@@ -959,6 +960,7 @@ mod tests {
     fn launch_drafts_survive_reload_and_a_malformed_sibling_is_isolated() {
         use crate::pipeline::{Library, Template, draft::LaunchDraft};
         let draft = LaunchDraft {
+            host: Default::default(),
             owner: "/web".into(),
             template: Template::default(),
             original: None,
@@ -969,18 +971,25 @@ mod tests {
             criteria: "return 401".into(),
             lanes: vec![],
         };
+        let remote = LaunchDraft {
+            host: crate::host::Host::Ssh {
+                target: "dev".into(),
+            },
+            ..draft.clone()
+        };
         let mut file = serde_json::to_value(Library {
-            drafts: vec![draft.clone()],
+            drafts: vec![draft.clone(), remote.clone()],
             ..Library::default()
         })
         .unwrap();
+        file["drafts"][0].as_object_mut().unwrap().remove("host");
         file["drafts"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({"owner":9}));
         let mut lost = vec![];
-        assert_eq!(pipelines(Some(file), &mut lost).drafts, [draft]);
-        assert_eq!(lost, ["pipelines.drafts[1]"]);
+        assert_eq!(pipelines(Some(file), &mut lost).drafts, [draft, remote]);
+        assert_eq!(lost, ["pipelines.drafts[2]"]);
     }
 
     #[test]

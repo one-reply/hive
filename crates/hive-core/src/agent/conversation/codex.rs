@@ -37,9 +37,7 @@ pub(super) fn discover(pids: &[u32]) -> Option<ResumeSession> {
         .iter()
         .filter_map(|&pid| process::start_time(pid))
         .min()?;
-    let directory = pids
-        .iter()
-        .find_map(|&pid| crate::terminal::working_directory(pid).ok())?;
+    let directory = pids.iter().find_map(|&pid| process::directory(pid))?;
     latest_rollout(&home()?.join("sessions"), &directory, started)
 }
 
@@ -191,6 +189,8 @@ pub(super) mod tests {
         );
     }
 
+    // A helper built for local protocol tests on macOS has no Linux procfs.
+    #[cfg(any(feature = "desktop", target_os = "linux"))]
     #[test]
     fn thread_lock_held_by_the_process_is_found_through_open_files() {
         let directory = scratch("lock");

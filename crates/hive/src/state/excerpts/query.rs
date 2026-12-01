@@ -55,9 +55,6 @@ impl Query {
                 cx.background_executor().spawn(super::super::file_io::run(
                     cx.background_executor().clone(),
                     move |cancel| {
-                        if !target.host.is_local() {
-                            return Err("Content search is available for local worktrees.".into());
-                        }
                         let mut hits = Vec::new();
                         let summary = content_search::run(
                             &target,

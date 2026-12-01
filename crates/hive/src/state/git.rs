@@ -261,6 +261,10 @@ impl Git {
                 if this
                     .update(cx, |this, cx| {
                         if this.window_active
+                            && !this
+                                .target
+                                .as_ref()
+                                .is_some_and(|t| super::remote_changes::watching(t, cx))
                             && (this.panel_visible || this.diff_visible || this.files_visible)
                         {
                             this.refresh(false, cx);

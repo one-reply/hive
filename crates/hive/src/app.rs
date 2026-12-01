@@ -22,6 +22,8 @@ pub struct AppState {
     pub(crate) agents: Entity<Agents>,
     pub(crate) pipelines: Entity<crate::state::pipelines::Pipelines>,
     pub(crate) git: Entity<Git>,
+    pub(crate) ports: Entity<crate::state::ports::Ports>,
+    pub(crate) remote_changes: Entity<crate::state::remote_changes::RemoteChanges>,
     pub(crate) documents: Entity<crate::state::documents::Documents>,
     pub(crate) pull_requests: Entity<crate::state::pull_requests::PullRequests>,
     pub(crate) terminals: Arc<Terminals>,
@@ -97,7 +99,11 @@ impl AppState {
             });
             Task::ready(())
         });
+        let ports = cx.new(|cx| crate::state::ports::Ports::new(store.clone(), cx));
+        let remote_changes = cx.new(|_| Default::default());
         cx.set_global(AppState {
+            remote_changes,
+            ports,
             store,
             projects,
             usage,

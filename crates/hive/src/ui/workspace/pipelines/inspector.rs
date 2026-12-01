@@ -39,6 +39,7 @@ pub(super) struct Inspector {
 }
 impl Inspector {
     pub(super) fn new(
+        host: &Host,
         item: Item,
         t: &Template,
         w: &mut Window,
@@ -84,10 +85,10 @@ impl Inspector {
             Item::Review(i) => t.review_condition(i).unwrap_or_default().join("\n"),
             Item::Planner | Item::Development | Item::Lane(_) => String::new(),
         };
-        ensure_models(profile.agent, cx);
+        ensure_models(host, profile.agent, cx);
         Self {
             paths: area(&paths, "crates/auth/\n*.sql", w, cx),
-            picker: ModelPicker::new(profile.agent, &profile.model, t, w, cx),
+            picker: ModelPicker::new(host, profile.agent, &profile.model, t, w, cx),
             name: input(name, "Name", w, cx),
             instruction: area(body, "", w, cx),
             model: input(&profile.model, "CLI default or exact model ID", w, cx),
@@ -157,18 +158,28 @@ fn role_mode(item: Item) -> PermissionMode {
     };
     role.default_mode()
 }
-fn ensure_models(agent: AgentKind, cx: &mut App) {
+fn ensure_models(host: &Host, agent: AgentKind, cx: &mut App) {
     let pipelines = AppState::get(cx).pipelines.clone();
-    if !pipelines.read(cx).models.options.contains_key(&agent) {
-        pipelines.update(cx, |p, cx| p.load_models(agent, cx));
+    if !pipelines
+        .read(cx)
+        .models
+        .options
+        .contains_key(&(host.clone(), agent))
+    {
+        pipelines.update(cx, |p, cx| p.load_models(host.clone(), agent, cx));
     }
 }
 impl TemplateEditor {
     pub(super) fn sync_models(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let id = self.inspector.model.read(cx).value();
-        self.inspector
-            .picker
-            .sync(self.inspector.agent, id.as_ref(), &self.template, w, cx);
+        self.inspector.picker.sync(
+            &self.host,
+            self.inspector.agent,
+            id.as_ref(),
+            &self.template,
+            w,
+            cx,
+        );
     }
     pub(super) fn inspector_fields(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let mut fields = v_flex()

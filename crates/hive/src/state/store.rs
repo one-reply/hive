@@ -47,6 +47,12 @@ pub struct Store {
 
 pub(super) type Checkpoint = async_channel::Receiver<Result<(), String>>;
 
+fn unavailable_checkpoint() -> Checkpoint {
+    let (send, recv) = async_channel::bounded(1);
+    let _ = send.try_send(Err("Workspace state cannot be saved".into()));
+    recv
+}
+
 pub(crate) struct SaveError(pub(crate) String);
 impl EventEmitter<SaveError> for Store {}
 
@@ -125,9 +131,21 @@ impl Store {
         {
             return writer.checkpoint(self.state.clone());
         }
-        let (send, recv) = async_channel::bounded(1);
-        let _ = send.try_send(Err("Workspace state cannot be saved".into()));
-        recv
+        unavailable_checkpoint()
+    }
+
+    /// Wait for a written layout from which this host's terminal can be recovered.
+    pub(super) fn remote_pty_checkpoint(
+        &self,
+        host: &Host,
+        id: &hive_core::remote::pty::Id,
+    ) -> Checkpoint {
+        if !self.stopping
+            && let Some(writer) = &self.writer
+        {
+            return writer.wait_for_pane(host, id);
+        }
+        unavailable_checkpoint()
     }
 
     pub(crate) fn set_reviewed(
@@ -541,12 +559,18 @@ impl Store {
     }
 
     /// Remembers the worktree setup command a local project last ran, to offer it again.
-    pub(crate) fn set_project_setup(&mut self, path: &Path, setup: &str, cx: &mut Context<Self>) {
+    pub(crate) fn set_project_setup(
+        &mut self,
+        host: &Host,
+        path: &Path,
+        setup: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self
             .state
             .projects
             .iter_mut()
-            .find(|p| p.host.is_local() && p.path == path)
+            .find(|p| &p.host == host && p.path == path)
         else {
             return;
         };
@@ -599,6 +623,34 @@ impl Store {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn set_forward(
+        &mut self,
+        target: &str,
+        remote: std::num::NonZeroU16,
+        local: Option<std::num::NonZeroU16>,
+        cx: &mut Context<Self>,
+    ) {
+        use hive_core::state::workspace::ForwardedPort;
+        let ports = &mut self.state.workspace.forwarded_ports;
+        if ports
+            .iter()
+            .find(|p| p.target == target && p.remote == remote)
+            .map(|p| p.local)
+            == local
+        {
+            return;
+        }
+        ports.retain(|p| p.target != target || p.remote != remote);
+        if let Some(local) = local {
+            ports.push(ForwardedPort {
+                target: target.into(),
+                remote,
+                local,
+            });
+        }
+        self.commit(cx);
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {

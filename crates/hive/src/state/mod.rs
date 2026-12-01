@@ -27,3 +27,6 @@ pub(crate) mod pull_requests;
 pub(crate) mod remote_project;
 
 pub(crate) mod file_io;
+
+pub(crate) mod ports;
+pub(crate) mod remote_changes;

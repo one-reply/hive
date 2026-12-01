@@ -8,8 +8,8 @@ publish.workspace = true
 
 [features]
 default = ["desktop"]
-desktop = ["dep:alacritty_terminal", "dep:rustix-openpty", "dep:polling", "dep:ureq", "dep:async-channel", "dep:security-framework", "dep:markdown", "dep:similar", "dep:tree-sitter-json", "dep:node-semver", "dep:serde-saphyr", "dep:serde_json_lenient", "dep:yarn-lock-parser", "dep:globset"]
-remote-helper = []
+desktop = ["dep:alacritty_terminal", "dep:rustix-openpty", "dep:polling", "dep:ureq", "dep:async-channel", "dep:security-framework", "dep:markdown", "dep:similar", "dep:tree-sitter-json", "dep:node-semver", "dep:serde-saphyr", "dep:serde_json_lenient", "dep:yarn-lock-parser"]
+remote-helper = ["dep:notify", "dep:async-channel", "dep:rustix-openpty", "dep:vt100"]
 # Exposes `git::testing`, the hermetic Git environment, to the tests of other crates. It adds
 # functions only: nothing behaves differently until a test calls them.
 test-support = []
@@ -22,6 +22,7 @@ required-features = ["remote-helper"]
 # wire/proto types for a future backend.
 
 [dependencies]
+notify = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 shlex.workspace = true
@@ -34,6 +35,7 @@ base64.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 alacritty_terminal = { workspace = true, optional = true }
+vt100 = { workspace = true, optional = true }
 rustix-openpty = { workspace = true, optional = true }
 libc.workspace = true
 image.workspace = true
@@ -43,7 +45,7 @@ polling = { workspace = true, optional = true }
 rustix.workspace = true
 tracing.workspace = true
 tree-sitter.workspace = true
-globset = { workspace = true, optional = true }
+globset.workspace = true
 tree-sitter-json = { workspace = true, optional = true }
 node-semver = { workspace = true, optional = true }
 serde-saphyr = { workspace = true, optional = true }

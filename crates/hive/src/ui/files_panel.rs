@@ -439,12 +439,11 @@ impl Render for FilesPanel {
                                         }),
                                 )
                                 .item(
-                                    PopupMenuItem::new(pasting::menu_label(local))
+                                    PopupMenuItem::new("Paste")
                                         .icon(Lucide::ClipboardPaste)
                                         .disabled(
                                             !available
                                                 || busy
-                                                || !local
                                                 || pasting::copied_paths(cx).is_empty(),
                                         )
                                         .on_click(move |_, window, cx| {
@@ -570,6 +569,23 @@ impl Render for FilesPanel {
         }
         if let Some(edit) = self.edit.as_ref().filter(|edit| edit.renaming().is_none()) {
             body = body.child(edit.render_form(busy, window, cx));
+        }
+        if let Some(bytes) = self.files.read(cx).transfer_bytes() {
+            body = body.child(
+                h_flex()
+                    .px_2()
+                    .justify_between()
+                    .child(format!("Transferred {} KiB", bytes / 1024))
+                    .child(
+                        Button::new("stop-transfer")
+                            .label("Cancel")
+                            .small()
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.files.read(cx).cancel_transfer()),
+                            ),
+                    ),
+            );
         }
         if let Some(error) = self.operation_error.clone().or(error) {
             body = body.child(

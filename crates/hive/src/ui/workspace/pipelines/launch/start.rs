@@ -92,7 +92,7 @@ impl LaunchForm {
         let Some(project) = &binding.project else {
             return binding.preset.name.clone();
         };
-        repositories(cx)
+        repositories(&self.host, cx)
             .into_iter()
             .find(|(path, _)| path == project)
             .map_or_else(|| path_name(project), |(_, name)| name)
@@ -183,6 +183,7 @@ impl LaunchForm {
         let task = self.task.read(cx).value().trim().to_owned();
         let result = AppState::get(cx).pipelines.clone().update(cx, |p, cx| {
             let options = crate::state::pipelines::LaunchOptions {
+                host: self.host.clone(),
                 frozen: self.frozen,
                 regression: self.regression && self.can_start_direct(),
                 direct_criteria: (self.direct && self.can_start_direct())

@@ -100,9 +100,11 @@ impl RunView {
                                     .pipelines
                                     .clone()
                                     .update(cx, |p, cx| {
-                                        p.edit_comments(v.id, cx, |r| {
-                                            r.add_comment(*lane, tree.clone(), note.clone())
-                                        })
+                                        p.decide(
+                                            v.id,
+                                            Decision::AddComment(*lane, tree.clone(), note.clone()),
+                                            cx,
+                                        )
                                     })
                                     .err();
                                 cx.notify();
@@ -143,10 +145,15 @@ impl RunView {
                                 .pipelines
                                 .clone()
                                 .update(cx, |p, cx| {
-                                    p.edit_comments(v.id, cx, |r| {
-                                        r.remove_comment(&selected);
-                                        Ok(())
-                                    })
+                                    p.decide(
+                                        v.id,
+                                        Decision::RemoveComment(
+                                            selected.0,
+                                            selected.1.clone(),
+                                            selected.2.clone(),
+                                        ),
+                                        cx,
+                                    )
                                 })
                                 .err();
                             cx.notify();

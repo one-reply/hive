@@ -173,9 +173,11 @@ fn project_facts(project: ProjectMark, facts: &str, cx: &App) -> Div {
 fn line_row(line: Line, dismiss: &Dismiss, window: &mut Window, cx: &mut App) -> AnyElement {
     let id: ElementId = match &line.target {
         Target::Run(id) => ("pipelines-overview-run", *id).into(),
-        Target::Draft(owner) => {
-            SharedString::from(format!("pipelines-overview-draft-{}", owner.display())).into()
-        }
+        Target::Draft(host, owner) => SharedString::from(format!(
+            "pipelines-overview-draft-{host:?}-{}",
+            owner.display()
+        ))
+        .into(),
     };
     let (icon, color, pill) = match line.status {
         Some(status) => (
@@ -253,7 +255,7 @@ fn line_row(line: Line, dismiss: &Dismiss, window: &mut Window, cx: &mut App) ->
             let pipelines = AppState::get(cx).pipelines.clone();
             pipelines.update(cx, |pipelines, cx| match target.clone() {
                 Target::Run(id) => pipelines.reveal(id, cx),
-                Target::Draft(owner) => pipelines.reveal_draft(owner, cx),
+                Target::Draft(host, owner) => pipelines.reveal_draft(host, owner, cx),
             });
         })
         .into_any_element()

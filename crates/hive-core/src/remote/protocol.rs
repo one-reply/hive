@@ -20,6 +20,8 @@ pub(super) use crate::host::preamble::LIMIT as PREAMBLE_LIMIT;
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub(super) enum Request {
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+    Pipeline(Box<super::pipelines::Operation>),
     Browse {
         #[serde(with = "path")]
         path: PathBuf,
@@ -30,10 +32,19 @@ pub(super) enum Request {
         #[serde(with = "path")]
         path: PathBuf,
     },
+    Tree {
+        #[serde(with = "path")]
+        root: PathBuf,
+        #[serde(with = "path::many")]
+        expanded: Vec<PathBuf>,
+    },
     Index {
         #[serde(with = "path")]
         root: PathBuf,
+        #[serde(default)]
+        scope: crate::files::exclusions::Scope,
     },
+    Search(crate::files::content_search::WorktreeQuery),
     Read {
         #[serde(with = "path")]
         root: PathBuf,
@@ -74,6 +85,10 @@ pub(super) enum Request {
 
 impl Request {
     pub(super) fn is_mutation(&self) -> bool {
+        #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+        if let Self::Pipeline(op) = self {
+            return op.mutation();
+        }
         matches!(self, Self::Save { .. } | Self::Mutate { .. })
     }
 }
@@ -93,13 +108,27 @@ pub(crate) enum Mutation {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub(super) enum Response {
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+    Pipeline(Result<super::pipelines::Reply, String>),
     Directory(Directory),
+    Tree {
+        folders: Vec<Folder>,
+        errors: Vec<String>,
+    },
+    TreeTooLarge,
     Entries(Vec<Entry>),
     Index(FileIndex),
     Snapshot(#[serde(with = "snapshot")] Snapshot),
     Image(String),
     Definition(Option<Definition>),
     Done,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Folder {
+    #[serde(with = "path")]
+    pub path: PathBuf,
+    pub entries: Vec<Entry>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -224,7 +253,7 @@ impl Failure {
         let error = FileError::Io {
             operation: "access remote file",
             path: self.path.clone(),
-            source: io::Error::new(kind, format!("{host:?}: {}", self.message)),
+            source: io::Error::new(kind, format!("{host}: {}", self.message)),
         };
         if matches!(self.kind, FailureKind::PartialDelete) {
             FileError::PartialDelete {
@@ -237,20 +266,35 @@ impl Failure {
     }
 }
 
+pub(super) fn relative(path: &std::path::Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(name) if name != ".git"))
+}
+
 pub(super) fn accepts(request: &Request, response: &Response) -> bool {
-    let relative = |path: &std::path::Path| {
-        !path.as_os_str().is_empty()
-            && path
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(name) if name != ".git"))
-    };
     match (request, response) {
+        #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+        (Request::Pipeline(_), Response::Pipeline(_)) => true,
         (Request::Browse { .. }, Response::Directory(directory)) => {
             directory.path.is_absolute()
                 && directory.children.len() <= 100_000
                 && directory.children.iter().all(|child| {
                     child.parent() == Some(directory.path.as_path()) && child.file_name().is_some()
                 })
+        }
+        (Request::Tree { .. }, Response::TreeTooLarge) => true,
+        (Request::Tree { expanded, .. }, Response::Tree { folders, .. }) => {
+            let expanded: std::collections::HashSet<_> = expanded.iter().collect();
+            let mut seen = std::collections::HashSet::new();
+            folders.iter().all(|f| {
+                (f.path.as_os_str().is_empty() || expanded.contains(&f.path) && relative(&f.path))
+                    && seen.insert(&f.path)
+                    && f.entries
+                        .iter()
+                        .all(|e| relative(&e.path) && e.path.parent() == Some(&f.path))
+            }) && seen.contains(&PathBuf::new())
         }
         (Request::List { .. }, Response::Entries(entries)) => {
             entries.iter().all(|entry| relative(&entry.path))
@@ -266,6 +310,68 @@ pub(super) fn accepts(request: &Request, response: &Response) -> bool {
             .as_ref()
             .is_none_or(|definition| relative(&definition.path)),
         _ => false,
+    }
+}
+
+/// Bounded decoder for consecutive helper frames. Only the first frame may have a shell banner.
+#[derive(Default)]
+pub(super) struct FrameStream {
+    pending: Vec<u8>,
+    started: bool,
+}
+
+impl FrameStream {
+    pub(super) fn push<T: DeserializeOwned>(
+        &mut self,
+        bytes: &[u8],
+        mut consume: impl FnMut(T) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+        self.pending.extend_from_slice(bytes);
+        if !self.started {
+            let at = self.pending.windows(MAGIC.len()).position(|s| s == MAGIC);
+            match at {
+                Some(at) if at <= PREAMBLE_LIMIT => {
+                    self.pending.drain(..at);
+                    self.started = true;
+                }
+                None if self.pending.len() < PREAMBLE_LIMIT + MAGIC.len() => return Ok(()),
+                _ => return Err(invalid("missing response header")),
+            }
+        }
+        let mut rest = self.pending.as_slice();
+        let header = MAGIC.len() + 4;
+        while rest.len() >= header {
+            let (prefix, size) = rest[..header].split_at(MAGIC.len());
+            if prefix != MAGIC {
+                return Err(invalid("unexpected bytes between response frames"));
+            }
+            let size = u32::from_be_bytes(size.try_into().expect("a four-byte length")) as usize;
+            if size > MESSAGE_LIMIT {
+                return Err(invalid("response frame exceeds 32 MiB"));
+            }
+            let Some(frame) = rest.get(..header + size) else {
+                break;
+            };
+            let event =
+                read(&mut &frame[..]).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            consume(event)?;
+            rest = &rest[frame.len()..];
+        }
+        let processed = self.pending.len() - rest.len();
+        self.pending.drain(..processed);
+        Ok(())
+    }
+
+    pub(super) fn finish(&self) -> io::Result<()> {
+        if self.started && self.pending.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete response frame",
+            ))
+        }
     }
 }
 

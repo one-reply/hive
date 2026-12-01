@@ -10,6 +10,7 @@ use workspace::BasePreview;
 /// base ref.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PreviewKey {
+    pub(crate) host: Host,
     pub(crate) project: PathBuf,
     pub(crate) checkout: PathBuf,
     pub(crate) reference: String,
@@ -119,10 +120,16 @@ impl Previews {
 
     /// The read of `project` that resolved its base to `commit`, so a run starts only from a
     /// commit Hive itself read.
-    pub(super) fn resolved(&self, project: &Path, commit: &str) -> Option<&BasePreview> {
+    pub(super) fn resolved(
+        &self,
+        host: &Host,
+        project: &Path,
+        commit: &str,
+    ) -> Option<&BasePreview> {
         self.slots.iter().find_map(|(key, slot)| {
             let preview = slot.answer.as_ref()?.as_ref().ok()?;
-            (key.project == project && preview.commit == commit).then_some(preview)
+            (&key.host == host && key.project == project && preview.commit == commit)
+                .then_some(preview)
         })
     }
 }
@@ -131,7 +138,7 @@ impl Pipelines {
     /// Reads the base again, whatever is already known about it. A project removed from Hive
     /// fails at once instead of staying unread.
     pub(crate) fn refresh_preview(&mut self, key: PreviewKey, cx: &mut Context<Self>) {
-        if !self.registered(&key.project, cx) {
+        if !self.registered_on(&key.host, &key.project, cx) {
             let failure = Failure::plain(format!(
                 "{} is no longer a project in Hive. Choose another repository.",
                 key.project.display()
@@ -144,8 +151,10 @@ impl Pipelines {
         self.previews.begin(key.clone(), job);
         cx.notify();
         let (checkout, reference) = (key.checkout.clone(), key.reference.clone());
+        let host = key.host.clone();
         let work = cx.background_executor().spawn(async move {
-            workspace::preview(&checkout, &reference).map_err(|error| Failure::from(&error))
+            workspace::preview_on(&host, &checkout, &reference)
+                .map_err(|error| Failure::from(&error))
         });
         cx.spawn(async move |this, cx| {
             let answer = work.await;
@@ -175,6 +184,7 @@ mod tests {
 
     fn key() -> PreviewKey {
         PreviewKey {
+            host: Host::Local,
             project: "/repo".into(),
             checkout: "/repo".into(),
             reference: "refs/heads/develop".into(),
@@ -270,8 +280,31 @@ mod tests {
         let mut previews = Previews::default();
         previews.begin(key(), 1);
         previews.finish(&key(), 1, at("abc"));
-        assert!(previews.resolved("/repo".as_ref(), "abc").is_some());
-        assert!(previews.resolved("/repo".as_ref(), "def").is_none());
-        assert!(previews.resolved("/other".as_ref(), "abc").is_none());
+        assert!(
+            previews
+                .resolved(&Host::Local, "/repo".as_ref(), "abc")
+                .is_some()
+        );
+        assert!(
+            previews
+                .resolved(&Host::Local, "/repo".as_ref(), "def")
+                .is_none()
+        );
+        assert!(
+            previews
+                .resolved(
+                    &Host::Ssh {
+                        target: "builder".into()
+                    },
+                    "/repo".as_ref(),
+                    "abc"
+                )
+                .is_none()
+        );
+        assert!(
+            previews
+                .resolved(&Host::Local, "/other".as_ref(), "abc")
+                .is_none()
+        );
     }
 }

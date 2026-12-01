@@ -25,7 +25,8 @@ pub struct TextEdit {
     /// Line of `new_end` after the edit.
     pub new_end_line: usize,
 }
-pub use workspace::{Workspace, detect_manager};
+pub use crate::package_manager::detect_manager;
+pub use workspace::Workspace;
 
 /// Errors safe to display without exposing registry credentials or command output.
 #[derive(Debug, thiserror::Error)]

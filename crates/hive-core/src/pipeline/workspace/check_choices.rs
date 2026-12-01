@@ -8,9 +8,9 @@ use std::{collections::BTreeMap, path::Path};
 
 const MANIFEST_LIMIT: usize = 256 * 1024;
 
-pub(super) fn discover(project: &Path, commit: &str) -> Result<Vec<String>, GitError> {
+pub(super) fn discover(host: &Host, project: &Path, commit: &str) -> Result<Vec<String>, GitError> {
     let paths = git::run(
-        &Host::Local,
+        host,
         project,
         &[
             "ls-tree",
@@ -43,7 +43,7 @@ pub(super) fn discover(project: &Path, commit: &str) -> Result<Vec<String>, GitE
     }
     if files.contains(&"package.json") {
         let blob = git::bytes(
-            &Host::Local,
+            host,
             project,
             &["cat-file", "blob", &format!("{commit}:package.json")],
             None,
@@ -66,7 +66,7 @@ fn package_scripts(files: &[&str], manifest: &[u8]) -> Vec<String> {
     let Ok(package) = serde_json::from_slice::<Package>(manifest) else {
         return Vec::new();
     };
-    let manager = crate::package_lens::detect_manager(package.manager.as_deref(), files);
+    let manager = crate::package_manager::detect_manager(package.manager.as_deref(), files);
     ["test", "lint", "typecheck", "type-check"]
         .into_iter()
         .filter(|name| {

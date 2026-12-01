@@ -1,25 +1,10 @@
 //! Initial sidebar visibility and persistent manual overrides.
 use super::{
-    ProjectRef, State,
+    ProjectExpansion, ProjectRef, State,
     workspace::{Layout, Tab, Tabs, Workspace},
 };
 use crate::host::Host;
-use serde::{Deserialize, Serialize};
 use std::path::Path;
-
-/// A user's explicit choice takes precedence over automatic startup visibility.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProjectExpansion {
-    /// Keep the project expanded across launches.
-    Expanded,
-    /// Keep the project collapsed across launches, even when it has open tabs.
-    Collapsed,
-    /// Derive the initial visibility from the saved selection and open tabs.
-    #[default]
-    #[serde(other)]
-    Automatic,
-}
 
 impl ProjectRef {
     /// Evaluate once at sidebar creation, before lazy tab restoration changes the workspace.

@@ -2,6 +2,8 @@
 
 pub mod environment;
 mod login_shell;
+#[cfg(any(feature = "desktop", test))]
+pub mod port;
 pub mod preamble;
 pub mod ssh_config;
 
@@ -21,6 +23,15 @@ pub enum Host {
     Local,
     /// An `ssh` target as the user would type it: `user@box`, or a `~/.ssh/config` alias.
     Ssh { target: String },
+}
+
+impl std::fmt::Display for Host {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local => out.write_str("local host"),
+            Self::Ssh { target } => out.write_str(target),
+        }
+    }
 }
 
 impl Host {

@@ -10,25 +10,32 @@ use hive_core::host::Host;
 use super::Agents;
 
 impl Agents {
-    /// Reads the CLIs' stores in the background. Remote hosts keep no local history, and
-    /// Resume is refused there anyway.
+    /// Reads the CLIs' stores on the worktree's host.
     pub(crate) fn history(
         &self,
         host: &Host,
         directory: &Path,
         cx: &App,
-    ) -> Task<Vec<Conversation>> {
-        if !host.is_local() {
-            return Task::ready(Vec::new());
-        }
+    ) -> Task<Result<Vec<Conversation>, String>> {
         let directory = directory.to_path_buf();
+        let host = host.clone();
+        let executor = cx.background_executor().clone();
         cx.background_executor()
-            .spawn(async move { history::list(&directory) })
+            .spawn(crate::state::file_io::run(executor, move |cancel| {
+                if host.is_local() {
+                    Ok(history::list(&directory))
+                } else {
+                    hive_core::remote::pty::history(&host, &directory, cancel)
+                }
+            }))
     }
 
     /// The live terminal of each conversation open in Hive.
-    pub(crate) fn running(&self, cx: &App) -> HashMap<ResumeSession, EntityId> {
+    pub(crate) fn running(&self, host: &Host, cx: &App) -> HashMap<ResumeSession, EntityId> {
         running_conversations(self.watched.iter().filter_map(|watched| {
+            if &watched.probe.host != host {
+                return None;
+            }
             let session = watched.session.upgrade()?;
             let session = session.read(cx);
             Some((watched.id, session.exited, session.resume.clone()))
@@ -44,7 +51,7 @@ impl Agents {
         conversation: ResumeSession,
         cx: &mut Context<Self>,
     ) {
-        match self.running(cx).get(&conversation) {
+        match self.running(&host, cx).get(&conversation) {
             Some(&terminal) => self.reveal(terminal, cx),
             None => self.start(host, worktree, Some(Launch::Resume(conversation)), cx),
         }

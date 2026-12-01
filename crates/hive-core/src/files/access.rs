@@ -37,6 +37,26 @@ impl<'a> Access<'a> {
             crate::remote::list_directory(self.host, root, path, self.cancellation)
         }
     }
+    /// Re-list the visible tree in one remote round trip. Exceptionally large results are
+    /// read per directory so the ordinary per-message memory limit still applies.
+    pub fn open_directories(
+        &self,
+        root: &Path,
+        expanded: &std::collections::HashSet<PathBuf>,
+    ) -> Result<super::open_directories::Listed<String>, FileError> {
+        if !self.host.is_local()
+            && !expanded.is_empty()
+            && let Some(listed) = crate::remote::tree(self.host, root, expanded, self.cancellation)?
+        {
+            return Ok(listed);
+        }
+        let listed = super::open_directories::read(expanded, |p| self.list_directory(root, p))?;
+        Ok(super::open_directories::Listed {
+            directories: listed.directories,
+            failures: listed.failures.into_iter().map(|e| e.to_string()).collect(),
+        })
+    }
+
     /// Index files for search.
     pub fn list_files(&self, root: &Path) -> Result<FileIndex, FileError> {
         if self.host.is_local() {
@@ -45,6 +65,18 @@ impl<'a> Access<'a> {
             crate::remote::list_files(self.host, root, self.cancellation)
         }
     }
+    pub(super) fn scoped_index(
+        &self,
+        root: &Path,
+        scope: &super::exclusions::Scope,
+    ) -> Result<FileIndex, FileError> {
+        if self.host.is_local() {
+            scope.list_local(self, root)
+        } else {
+            crate::remote::search_index(self.host, root, scope.clone(), self.cancellation)
+        }
+    }
+
     /// Add Git-ignored files to an index for search, local worktrees only; see
     /// [`super::add_ignored_files`].
     pub fn add_ignored_files(
@@ -112,8 +144,7 @@ impl<'a> Access<'a> {
         }
     }
     /// Copy entries from this Mac into a worktree folder without replacing anything; see
-    /// [`super::paste_entries`]. SSH worktrees refuse it: the helper protocol carries no
-    /// file uploads yet.
+    /// [`super::paste_entries`]. SSH copies are streamed to the host.
     pub fn paste(
         &self,
         root: &Path,

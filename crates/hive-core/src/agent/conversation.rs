@@ -7,6 +7,10 @@
 mod codex;
 mod discovery;
 pub mod history;
+#[cfg(feature = "desktop")]
+mod process;
+#[cfg(not(feature = "desktop"))]
+#[path = "conversation/process_linux.rs"]
 mod process;
 
 pub use discovery::Discovery;
@@ -41,9 +45,7 @@ pub fn discover(kind: AgentKind, pids: &[u32]) -> Option<ResumeSession> {
                 .iter()
                 .filter_map(|&pid| process::start_time(pid))
                 .max()?;
-            let directory = pids
-                .iter()
-                .find_map(|&pid| crate::terminal::working_directory(pid).ok())?;
+            let directory = pids.iter().find_map(|&pid| process::directory(pid))?;
             antigravity_conversation(&cache, &directory, started)
         }
         _ => None,

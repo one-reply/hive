@@ -3,13 +3,31 @@
 //! depth; one with a slash (`vendor/**`, `docs/generated`) starts at the worktree root.
 //! A matched folder excludes everything under it, Git-ignored files included.
 use super::{Access, FileError, FileIndex};
+#[cfg(feature = "desktop")]
 use crate::settings::FilesSettings;
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Compiled search exclusions over worktree-relative paths.
 #[derive(Clone, Debug, Default)]
-pub struct Exclusions(GlobSet);
+pub struct Exclusions {
+    set: GlobSet,
+    patterns: Vec<String>,
+}
+
+impl Serialize for Exclusions {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.patterns.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Exclusions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let patterns = Vec::<String>::deserialize(deserializer)?;
+        Ok(Self::new(&patterns).0)
+    }
+}
 
 /// A pattern that does not compile, kept out of the set so the others still apply.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -49,23 +67,30 @@ impl Exclusions {
             tracing::warn!(%error, "search exclusions do not compile together");
             GlobSet::empty()
         });
-        (Self(set), invalid)
+        (
+            Self {
+                set,
+                patterns: patterns.to_owned(),
+            },
+            invalid,
+        )
     }
 
     /// Whether search leaves out this worktree-relative path.
     pub fn excludes(&self, path: &Path) -> bool {
-        self.0.is_match(path)
+        self.set.is_match(path)
     }
 }
 
 /// What one search reads: Git's usual files and, when asked, the ignored ones too, minus the
 /// exclusions.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Scope {
     exclusions: Exclusions,
     include_ignored: bool,
 }
 
+#[cfg(feature = "desktop")]
 impl From<&FilesSettings> for Scope {
     /// Invalid patterns are left out; the Settings page names them.
     fn from(settings: &FilesSettings) -> Self {
@@ -93,6 +118,10 @@ impl Scope {
     /// The files a search reads under `root`, in path order. Ignored folders that an exclusion
     /// matches are never entered.
     pub fn list(&self, access: &Access, root: &Path) -> Result<FileIndex, FileError> {
+        access.scoped_index(root, self)
+    }
+
+    pub(super) fn list_local(&self, access: &Access, root: &Path) -> Result<FileIndex, FileError> {
         let mut index = access.list_files(root)?;
         if self.include_ignored {
             access.add_ignored_files(root, &mut index, |path| self.excludes(path))?;

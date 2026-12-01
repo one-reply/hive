@@ -49,18 +49,20 @@ impl Workspace {
     }
 
     pub(in crate::ui::workspace) fn open_pipeline_panel(&self) -> Option<Entity<PipelinePanel>> {
-        let (Host::Local, project) = self.shown.as_ref()? else {
-            return None;
-        };
+        let project = self.shown.as_ref()?;
         let slot = self.pipeline_panels.get(project)?;
         slot.open.then(|| slot.view.clone())
     }
 
-    fn pipeline_slot(&mut self, project: PathBuf, cx: &mut Context<Self>) -> &mut PanelSlot {
+    fn pipeline_slot(
+        &mut self,
+        project: (Host, PathBuf),
+        cx: &mut Context<Self>,
+    ) -> &mut PanelSlot {
         self.pipeline_panels
             .entry(project.clone())
             .or_insert_with(|| PanelSlot {
-                view: cx.new(|cx| PipelinePanel::new(project, cx)),
+                view: cx.new(|cx| PipelinePanel::new(project.0, project.1, cx)),
                 open: false,
                 previous: None,
             })
@@ -83,9 +85,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((Host::Local, project)) = self.shown.clone() else {
+        let Some(project) = self.shown.clone() else {
             window.push_notification(
-                Notification::info("Select a local project to open Pipelines."),
+                Notification::info("Select a project to open Pipelines."),
                 cx,
             );
             return;
@@ -99,9 +101,8 @@ impl Workspace {
         let cwd = selected
             .map(|(_, cwd)| cwd)
             .or_else(|| slot.previous.as_ref().map(|(cwd, _)| cwd.clone()))
-            .unwrap_or_else(|| project.clone());
+            .unwrap_or_else(|| project.1.clone());
         if slot.toggle(&cwd, &focus, window, cx) {
-            let project = (Host::Local, project);
             self.center(&project, window, cx)
                 .show_terminal(&cwd, window, cx);
             self.sync_active_worktrees(cx);
@@ -129,11 +130,11 @@ impl Workspace {
             .runs
             .iter()
             .find(|run| run.id() == id)
-            .map(|r| r.owner().to_path_buf())
+            .map(|r| (r.host().clone(), r.owner().to_path_buf()))
         else {
             return;
         };
-        let Some(panel) = self.reveal_pipeline_panel(&owner, window, cx) else {
+        let Some(panel) = self.reveal_pipeline_panel(&owner.0, &owner.1, window, cx) else {
             tracing::warn!(
                 run = id,
                 ?owner,
@@ -147,21 +148,23 @@ impl Workspace {
     /// Shows the launch form of project `owner` with the draft saved for it.
     pub(in crate::ui::workspace) fn show_pipeline_draft(
         &mut self,
+        host: &Host,
         owner: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.reveal_pipeline_panel(owner, window, cx) else {
+        let Some(panel) = self.reveal_pipeline_panel(host, owner, window, cx) else {
             tracing::warn!(?owner, "pipeline draft belongs to a removed project");
             return;
         };
         panel.update(cx, |view, cx| view.show_draft(window, cx));
     }
 
-    /// Selects local project `owner` and opens its panel. `None` for a project that was
+    /// Selects the host’s project at `owner` and opens its panel. `None` for a project that was
     /// removed from Hive: showing its panel would leave the current project's on screen.
     fn reveal_pipeline_panel(
         &mut self,
+        host: &Host,
         owner: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -171,19 +174,18 @@ impl Workspace {
             .read(cx)
             .items
             .iter()
-            .any(|project| project.host == Host::Local && project.path == owner);
+            .any(|project| &project.host == host && project.path == owner);
         if !registered {
             return None;
         }
-        self.projects.update(cx, |projects, cx| {
-            projects.select_project(&Host::Local, owner, cx)
-        });
+        self.projects
+            .update(cx, |projects, cx| projects.select_project(host, owner, cx));
         self.sync_selection(window, cx);
         let cwd = self
             .last_selection
             .clone()
             .unwrap_or_else(|| owner.to_owned());
-        let slot = self.pipeline_slot(owner.to_owned(), cx);
+        let slot = self.pipeline_slot((host.clone(), owner.to_owned()), cx);
         slot.show(&cwd, window, cx);
         let panel = slot.view.clone();
         cx.notify();
@@ -195,9 +197,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<(bool, AnyElement)> {
-        let (Host::Local, project) = self.shown.as_ref()? else {
-            return None;
-        };
+        let project = self.shown.as_ref()?;
         let slot = self.pipeline_panels.get(project);
         let open = slot.is_some_and(|slot| slot.open);
         let key = ElementId::from(("pipeline-drawer", self.shown_center()?.dock().entity_id()));

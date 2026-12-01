@@ -107,7 +107,7 @@ impl Log {
     }
 
     /// Standard output followed by standard error, as one text for people and agents.
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     pub(crate) fn text(&self) -> String {
         let mut text = String::from_utf8_lossy(&self.stdout).into_owned();
         if !self.stderr.is_empty() {
@@ -231,7 +231,7 @@ enum Leftovers {
     Detached,
     /// Ended with the command, as a CI step ends: a check must not leave a server holding a
     /// port for the next one.
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     Ended,
 }
 
@@ -364,7 +364,7 @@ pub(crate) fn run_keeping_tail(
 /// A test command can legitimately print megabytes. Retain its diagnostic tail without
 /// changing its exit status, and keep that tail when the command runs out of time. Like a CI
 /// step, it ends whatever the command left running in its process group.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub(crate) fn run_with_log_tail(
     command: Command,
     cancellation: &Cancellation,
@@ -376,7 +376,7 @@ pub(crate) fn run_with_log_tail(
 
 /// Like [`run_with_log_tail`], handing every stdout chunk to `observe` before the tail drops
 /// it: a report at the start of a long log is otherwise gone by the time the command exits.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub(crate) fn run_with_observed_log_tail(
     command: Command,
     cancellation: &Cancellation,
@@ -403,7 +403,7 @@ pub(crate) fn run_with_observed_log_tail(
 
 /// Feed large read-only command output to a bounded incremental consumer and retain the tail
 /// of stderr: warnings, one per file in some configurations, must not fail the command.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub(crate) fn stream_stdout(
     command: Command,
     cancellation: &Cancellation,
@@ -411,19 +411,31 @@ pub(crate) fn stream_stdout(
     stderr_limit: usize,
     mut sink: impl FnMut(&[u8]),
 ) -> Result<Output, Error> {
+    stream_with_input(command, &[], cancellation, timeout, stderr_limit, |bytes| {
+        sink(bytes);
+        Ok(())
+    })
+}
+
+/// Streams request output to a fallible consumer, stopping the child on malformed input.
+pub(crate) fn stream_with_input(
+    command: Command,
+    input: &[u8],
+    cancellation: &Cancellation,
+    timeout: Duration,
+    stderr_limit: usize,
+    mut sink: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<Output, Error> {
     supervise(
         command,
-        &[],
+        input,
         cancellation,
         Terms {
             timeout,
             capture: Capture::LogTail(stderr_limit),
             leftovers: Leftovers::Detached,
         },
-        |_, bytes| {
-            sink(bytes);
-            Ok(())
-        },
+        |_, bytes| sink(bytes).map_err(Error::Io),
         |_, _| {},
     )
     .and_then(Log::into_output)
@@ -475,7 +487,7 @@ fn descriptor_limit() -> libc::c_int {
 
 /// A descriptor left inheritable, the way another thread's pipe is on macOS until it is
 /// marked, parked on a number no shell opens for itself.
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(all(test, any(feature = "desktop", feature = "remote-helper")))]
 pub(crate) fn inheritable_descriptor() -> std::os::fd::OwnedFd {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     let file = std::fs::File::open("/dev/null").expect("/dev/null opens");
@@ -486,10 +498,133 @@ pub(crate) fn inheritable_descriptor() -> std::os::fd::OwnedFd {
     unsafe { OwnedFd::from_raw_fd(parked) }
 }
 
+/// Supervise SSH whose stdin/stdout have already been connected to a local socket.
+#[cfg(any(feature = "desktop", test))]
+pub(crate) fn relay(
+    command: Command,
+    cancellation: &Cancellation,
+    timeout: Duration,
+) -> io::Result<()> {
+    let running = start(command, cancellation, timeout).map_err(io::Error::other)?;
+    let output = collect(
+        running,
+        &[],
+        Terms {
+            timeout,
+            capture: Capture::LogTail(8192),
+            leftovers: Leftovers::Ended,
+        },
+        |_, _| Ok(()),
+        |_, _| {},
+    )
+    .and_then(Log::into_output)
+    .map_err(io::Error::other)?;
+    if output.code == Some(0) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "SSH forwarding failed ({:?}): {}",
+        output.code,
+        String::from_utf8_lossy(&output.stderr).trim()
+    )))
+}
+
+/// Run a binary request/response stream with bounded stderr, cancellation and reaping.
+pub(crate) fn exchange<T: Send>(
+    mut command: Command,
+    cancellation: &Cancellation,
+    timeout: Duration,
+    exchange: impl FnOnce(std::os::unix::net::UnixStream) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    let (client, child) = UnixStream::pair()?;
+    client.set_read_timeout(Some(timeout))?;
+    client.set_write_timeout(Some(timeout))?;
+    command
+        .stdin(OwnedFd::from(child.try_clone()?))
+        .stdout(OwnedFd::from(child));
+    let running = start(command, cancellation, timeout).map_err(io::Error::other)?;
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(move || exchange(client));
+        let result = collect(
+            running,
+            &[],
+            Terms {
+                timeout,
+                capture: Capture::LogTail(8192),
+                leftovers: Leftovers::Ended,
+            },
+            |_, _| Ok(()),
+            |_, _| {},
+        )
+        .and_then(Log::into_output);
+        let value = worker
+            .join()
+            .map_err(|_| io::Error::other("transfer worker stopped"))?;
+        let output = result.map_err(io::Error::other)?;
+        if output.code != Some(0) && !output.stderr.is_empty() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
+        }
+        let value = value?;
+        if output.code != Some(0) {
+            return Err(io::Error::other(
+                "transfer process exited before completion",
+            ));
+        }
+        Ok(value)
+    })
+}
+
 fn supervise(
     mut command: Command,
     input: &[u8],
     cancellation: &Cancellation,
+    terms: Terms,
+    consume: impl FnMut(&mut Vec<u8>, &[u8]) -> Result<(), Error>,
+    progress: impl FnMut(&[u8], &[u8]),
+) -> Result<Log, Error> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let running = start(command, cancellation, terms.timeout)?;
+    collect(running, input, terms, consume, progress)
+}
+
+fn start(
+    mut command: Command,
+    cancellation: &Cancellation,
+    timeout: Duration,
+) -> Result<Running<'_>, Error> {
+    if cancellation.is_cancelled() {
+        return Err(Error::CancelledBeforeStart);
+    }
+    command.process_group(0).stderr(Stdio::piped());
+    if timeout >= LONG_LIVED {
+        keep_only_standard_streams(&mut command);
+    }
+    // Register the group atomically with respect to cancellation. The one-shot search
+    // helper can exit immediately after cancel() returns when its SSH channel disappears.
+    let mut groups = cancellation
+        .groups
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if cancellation.is_cancelled() {
+        return Err(Error::CancelledBeforeStart);
+    }
+    let child = command.spawn().map_err(Error::Spawn)?;
+    groups.push(Pid::from_child(&child));
+    drop(groups);
+    Ok(Running {
+        child,
+        cancellation,
+        exited: false,
+        settled: false,
+    })
+}
+
+fn collect(
+    mut running: Running<'_>,
+    input: &[u8],
     terms: Terms,
     mut consume: impl FnMut(&mut Vec<u8>, &[u8]) -> Result<(), Error>,
     mut progress: impl FnMut(&[u8], &[u8]),
@@ -499,45 +634,20 @@ fn supervise(
         capture,
         leftovers,
     } = terms;
+    let cancellation = running.cancellation;
+    let pid = Pid::from_child(&running.child);
     let io_error = Error::Io;
-    // The one look before the process exists. A caller that looked for itself first would
-    // only move the moment a cancellation can arrive unseen, not remove it.
-    if cancellation.is_cancelled() {
-        return Err(Error::CancelledBeforeStart);
-    }
-    command
-        .process_group(0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if timeout >= LONG_LIVED {
-        keep_only_standard_streams(&mut command);
-    }
-    let child = command.spawn().map_err(Error::Spawn)?;
-    let pid = Pid::from_child(&child);
-    {
-        let mut groups = cancellation
-            .groups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        groups.push(pid);
-        if cancellation.is_cancelled() {
-            kill(pid, false);
-        }
-    }
-    let mut running = Running {
-        child,
-        cancellation,
-        exited: false,
-        settled: false,
-    };
     let mut pipes = Pipes {
         stdin: running.child.stdin.take(),
         stdout: running.child.stdout.take(),
         stderr: running.child.stderr.take(),
     };
-    nonblocking(pipes.stdin.as_ref().expect("stdin is piped")).map_err(io_error)?;
-    nonblocking(pipes.stdout.as_ref().expect("stdout is piped")).map_err(io_error)?;
+    if let Some(stdin) = &pipes.stdin {
+        nonblocking(stdin)?;
+    }
+    if let Some(stdout) = &pipes.stdout {
+        nonblocking(stdout)?;
+    }
     nonblocking(pipes.stderr.as_ref().expect("stderr is piped")).map_err(io_error)?;
     let (mut output, mut errors, mut written) = (Vec::new(), Vec::new(), 0);
     let deadline = Instant::now() + timeout;
@@ -663,7 +773,7 @@ mod tests {
     use super::*;
     use crate::host::Host;
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     #[test]
     fn verbose_checks_keep_their_true_exit_code_and_diagnostic_tail() {
         let result = run_with_log_tail(
@@ -682,7 +792,7 @@ mod tests {
         assert_eq!(result.stderr, b"456");
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     #[test]
     fn a_log_that_runs_out_of_time_keeps_what_the_command_printed() {
         let control = Cancellation::default();
@@ -704,7 +814,7 @@ mod tests {
         assert!(control.groups.lock().unwrap().is_empty());
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     #[test]
     fn streamed_output_survives_more_warnings_than_the_stderr_budget() {
         let mut streamed = Vec::new();
@@ -961,7 +1071,7 @@ mod tests {
         assert!(control.groups.lock().unwrap().is_empty());
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     #[test]
     fn only_a_command_that_may_run_long_hides_hives_other_descriptors() {
         use std::os::fd::AsRawFd;
@@ -1021,7 +1131,7 @@ mod tests {
         assert!(running, "a hook's background job outlives the hook");
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     #[test]
     fn a_check_ends_the_jobs_it_left_running_like_a_ci_step() {
         let log = run_with_log_tail(

@@ -6,18 +6,7 @@ use crate::state::files::FileOperation;
 use hive_core::projects::Target;
 use std::any::Any;
 
-const REMOTE_UNSUPPORTED: &str =
-    "Pasting files from this Mac works only in local worktrees, not over SSH.";
 const BUSY: &str = "Another file operation is running. Paste again when it finishes.";
-
-/// The Paste menu item's label; over SSH it says why the item is disabled.
-pub(super) fn menu_label(local: bool) -> &'static str {
-    if local {
-        "Paste"
-    } else {
-        "Paste (local worktrees only)"
-    }
-}
 
 /// The folder a pasted or new entry goes into for a row: the row itself when it is a folder,
 /// otherwise the folder holding it.
@@ -39,21 +28,9 @@ pub(super) fn accepts_drop(value: &dyn Any, target: Option<&Target>, directory: 
 }
 
 /// Whether files dragged from Finder may drop here. File rows and the empty tree take only
-/// these: an internal move still needs a folder row. Over SSH the drop is accepted so the
-/// panel can say why it cannot paste there.
+/// these: an internal move still needs a folder row.
 pub(super) fn accepts_finder_drop(value: &dyn Any, target: Option<&Target>) -> bool {
     value.is::<ExternalPaths>() && target.is_some()
-}
-
-/// Why a paste into this worktree cannot start now, in the panel's words.
-fn refusal(local: bool, busy: bool) -> Option<&'static str> {
-    if !local {
-        Some(REMOTE_UNSUPPORTED)
-    } else if busy {
-        Some(BUSY)
-    } else {
-        None
-    }
 }
 
 /// The files and folders copied in Finder, or nothing when the clipboard holds anything else.
@@ -69,6 +46,35 @@ pub(super) fn copied_paths(cx: &App) -> Vec<PathBuf> {
 }
 
 impl FilesPanel {
+    pub(super) fn download(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Download here".into()),
+        });
+        let files = self.files.clone();
+        cx.spawn_in(window, async move |_this, cx| match prompt.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(directory) = paths.into_iter().next() {
+                    let _ = cx.update(|window, cx| {
+                        files.update(cx, |files, cx| {
+                            files.perform(FileOperation::Download { path, directory }, window, cx)
+                        })
+                    });
+                }
+            }
+            Ok(Err(error)) => {
+                let _ = _this.update(cx, |this, cx| {
+                    this.operation_error = Some(error.to_string());
+                    cx.notify();
+                });
+            }
+            _ => {}
+        })
+        .detach();
+    }
+
     /// ⌘V in the tree: paste into the selected folder, beside the selected file, or into the root.
     pub(super) fn paste_into_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = self
@@ -105,11 +111,8 @@ impl FilesPanel {
         self.drag_hover = None;
         self._drag_expand = None;
         let files = self.files.read(cx);
-        let Some(target) = files.target() else {
-            return;
-        };
-        if let Some(refusal) = refusal(target.host.is_local(), files.busy) {
-            self.operation_error = Some(refusal.to_owned());
+        if files.busy {
+            self.operation_error = Some(BUSY.to_owned());
             cx.notify();
             return;
         }
@@ -124,7 +127,7 @@ impl FilesPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{DraggedFiles, accepts_drop, accepts_finder_drop, folder_for, refusal};
+    use super::{DraggedFiles, accepts_drop, accepts_finder_drop, folder_for};
     use gpui_kit::ExternalPaths;
     use hive_core::{host::Host, projects::Target};
     use std::path::{Path, PathBuf};
@@ -171,12 +174,5 @@ mod tests {
             !accepts_finder_drop(&moved, Some(&local)),
             "a move never lands beside a file row"
         );
-    }
-
-    #[test]
-    fn a_paste_over_ssh_or_during_another_operation_is_refused_with_the_reason() {
-        assert_eq!(refusal(true, false), None);
-        assert!(refusal(false, false).is_some_and(|reason| reason.contains("SSH")));
-        assert!(refusal(true, true).is_some_and(|reason| reason.contains("Another file")));
     }
 }

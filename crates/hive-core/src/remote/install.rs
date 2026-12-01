@@ -117,21 +117,31 @@ fn install(host: &Host, cancellation: &command::Cancellation) -> Result<(), Erro
         let script = format!(
             "set -eu; umask 077; mkdir -p \"$HOME/.hive/bin\"; temporary=$(mktemp \"{destination}.tmp.XXXXXX\"); trap 'rm -f \"$temporary\"' EXIT HUP INT TERM; cat > \"$temporary\"; actual=$(sha256sum \"$temporary\"); test \"${{actual%% *}}\" = '{}'; chmod 700 \"$temporary\"; mv -f \"$temporary\" \"{destination}\"; {}",
             artifact.sha256,
-            prune(&current)
+            prune(&current, "/proc")
         );
         run(host, &script, &bytes, cancellation)?;
     }
     Ok(())
 }
 
-/// Removes the helpers of other releases once they are a month old, after the `current` one is
-/// in place: each Hive update would otherwise leave one more behind for good. Another Hive
-/// still on an older release gets its helper back on its next request (`forget`), once a month
-/// at most. A temporary file older than a day belongs to an install that died. Never fails
-/// the install: what it could not remove is removed next time.
-fn prune(current: &str) -> String {
+/// Live PTYs and Pipeline workers can still launch their own helper for agent reports.
+/// Keep its directory entry until the last owner exits, regardless of the binary's age.
+fn prune(current: &str, procfs: &str) -> String {
     format!(
-        "find \"$HOME/.hive/bin\" -type f -name 'hive-remote-*' ! -name '{current}' \\( -name '*.tmp.*' -mtime +0 -o ! -name '*.tmp.*' -mtime +30 \\) -exec rm -f {{}} + 2>/dev/null || :"
+        r#"find "$HOME/.hive/bin" -type f -name 'hive-remote-*' ! -name '{current}' \( -name '*.tmp.*' -mtime +0 -o ! -name '*.tmp.*' -mtime +30 \) -exec sh -c '
+            processes=$1; shift
+            for file do
+                case "$file" in
+                    *.tmp.*) ;;
+                    *)
+                        test -d "$processes/self" || continue
+                        for image in "$processes"/[0-9]*/exe; do
+                            test "$image" -ef "$file" && continue 2
+                        done ;;
+                esac
+                rm -f -- "$file"
+            done' sh {} {{}} + 2>/dev/null || :"#,
+        crate::host::quote(procfs)
     )
 }
 
@@ -197,7 +207,7 @@ fn run(
     .map_err(connection)?;
     if output.code != Some(0) {
         return Err(connection(format!(
-            "{host:?}: {}. Connect with ssh in a terminal to confirm the host key and unlock your key.",
+            "{host}: {}. Connect with ssh in a terminal to confirm the host key and unlock your key.",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
@@ -274,17 +284,22 @@ mod tests {
     }
 
     #[test]
-    fn pruning_keeps_this_release_and_recent_ones_and_drops_month_old_ones() {
+    fn pruning_preserves_the_current_recent_and_still_running_releases() {
         use std::time::{Duration, SystemTime};
         let home = std::env::temp_dir().join(format!("hive-prune-{}", std::process::id()));
         let bin = home.join(".hive/bin");
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&bin).unwrap();
+        let procfs = home.join("proc");
+        fs::create_dir_all(procfs.join("123")).unwrap();
+        std::os::unix::fs::symlink("123", procfs.join("self")).unwrap();
+        std::os::unix::fs::symlink(bin.join("hive-remote-active"), procfs.join("123/exe")).unwrap();
         let days = |n: u64| SystemTime::now() - Duration::from_secs(n * 24 * 60 * 60);
         let files = [
             ("hive-remote-9.9.9", days(40), true),
             ("hive-remote-1.0.1", days(40), false),
             ("hive-remote-1.0.2", days(10), true),
+            ("hive-remote-active", days(90), true),
             ("hive-remote-1.0.1.tmp.abc123", days(2), false),
             ("hive-remote-1.0.3.tmp.def456", days(0), true),
             ("notes.txt", days(40), true),
@@ -294,7 +309,7 @@ mod tests {
             file.set_modified(modified).unwrap();
         }
         let status = std::process::Command::new("/bin/sh")
-            .args(["-c", &prune("hive-remote-9.9.9")])
+            .args(["-c", &prune("hive-remote-9.9.9", procfs.to_str().unwrap())])
             .env("HOME", &home)
             .status()
             .unwrap();

@@ -27,6 +27,22 @@ pub struct Report {
     pub status: Option<AgentStatus>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Event {
+    pub(crate) session: Option<String>,
+    pub(crate) status: Option<AgentStatus>,
+}
+
+impl Event {
+    fn for_terminal(self, terminal: u64) -> Report {
+        Report {
+            terminal,
+            session: self.session,
+            status: self.status,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct Input {
@@ -38,10 +54,18 @@ struct Input {
 
 /// Parse only the event fields Hive needs; ignore unknown future events and fields.
 pub fn parse(terminal: u64, bytes: &[u8]) -> Result<Report, serde_json::Error> {
-    Ok(report(terminal, serde_json::from_slice(bytes)?))
+    Ok(event(serde_json::from_slice(bytes)?).for_terminal(terminal))
 }
 
-fn report(terminal: u64, event: Input) -> Report {
+/// Read a hook's bounded input and keep only its sanitized lifecycle fields.
+pub(crate) fn read_event(input: impl Read) -> io::Result<Event> {
+    let input = io::BufReader::new(input.take(MAX_INPUT));
+    Ok(event(
+        serde_json::from_reader(input).map_err(io::Error::other)?,
+    ))
+}
+
+fn event(event: Input) -> Event {
     let status = match event.hook_event_name.as_str() {
         "SessionStart" => Some(AgentStatus::Idle),
         "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" => Some(AgentStatus::Working),
@@ -60,11 +84,7 @@ fn report(terminal: u64, event: Input) -> Report {
         _ => None,
     };
     let session = super::launch::valid_session_id(&event.session_id).then_some(event.session_id);
-    Report {
-        terminal,
-        session,
-        status,
-    }
+    Event { session, status }
 }
 
 /// Private per-process datagram endpoint, polled from the background executor.
@@ -134,9 +154,7 @@ impl Drop for Server {
 /// Blocking hook entrypoint: stream bounded stdin, discard sensitive fields, then send one
 /// report. Input past 64 MiB fails as truncated JSON.
 pub fn forward(path: &Path, terminal: u64, input: impl Read) -> io::Result<()> {
-    let input = io::BufReader::new(input.take(MAX_INPUT));
-    let event: Input = serde_json::from_reader(input).map_err(io::Error::other)?;
-    let report = report(terminal, event);
+    let report = read_event(input)?.for_terminal(terminal);
     let bytes = serde_json::to_vec(&report).map_err(io::Error::other)?;
     let socket = UnixDatagram::unbound()?;
     socket.set_write_timeout(Some(std::time::Duration::from_millis(200)))?;
@@ -151,6 +169,10 @@ pub fn settings(executable: &Path, endpoint: &Path, terminal: u64) -> String {
         crate::host::quote(&executable.to_string_lossy()),
         crate::host::quote(&endpoint.to_string_lossy())
     );
+    settings_for_command(&command)
+}
+
+pub(crate) fn settings_for_command(command: &str) -> String {
     let mut hooks = serde_json::Map::new();
     for event in [
         "SessionStart",

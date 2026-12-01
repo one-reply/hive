@@ -71,7 +71,7 @@ jobs:
             -e 's|http://ports\.ubuntu\.com/ubuntu-ports|https://mirrors.ocf.berkeley.edu/ubuntu-ports|g' \
             /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get -o APT::Update::Error-Mode=any update
-          sudo apt-get install -y musl-tools
+          sudo apt-get install -y musl-tools openssh-server
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Check and test shared filesystem on Linux
         run: |
@@ -84,6 +84,8 @@ jobs:
           CARGO_PROFILE_RELEASE_DEBUG: "false"
           CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: "off"
         run: cargo build --locked -p hive-core --no-default-features --features remote-helper --bin hive-remote --release --target "${{ matrix.target }}"
+      - name: Exercise packaged helper through loopback OpenSSH
+        run: python3 scripts/test-ssh-workspace.py --sshd "target/${{ matrix.target }}/release/hive-remote"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: hive-remote-${{ matrix.architecture }}

@@ -350,13 +350,25 @@ impl Render for TerminalView {
         let disconnected = !host.is_local()
             && (self.session.read(cx).exited
                 || matches!(self.session.read(cx).status, SessionStatus::Failed(_)));
+        let reattach = disconnected && self.session.read(cx).remote_pty.is_some();
         let launch_failed = self.shell.is_some()
             && matches!(self.session.read(cx).status, SessionStatus::Failed(_));
         let reconnect_hover = Hover::new("ssh-reconnect", window, cx);
+        let attach_hover = Hover::new("ssh-attach", window, cx);
         v_flex()
             .size_full()
             .children(draft)
-            .when(disconnected || launch_failed, |body| {
+            .when(reattach, |body| {
+                body.child(
+                    Button::new("ssh-attach")
+                        .label("Reconnect")
+                        .small()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, window, cx| this.reconnect(window, cx)))
+                        .smooth_hover(ButtonLook::Outline, &attach_hover, cx),
+                )
+            })
+            .when(!reattach && (disconnected || launch_failed), |body| {
                 body.child(
                     Button::new("ssh-reconnect")
                         .cursor_pointer()

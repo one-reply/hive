@@ -41,8 +41,12 @@ impl Workspace {
     /// Shows the right sidebar the selected worktree had: its own Files panel and the tab
     /// that was open there. Panels of worktrees that no longer exist are dropped.
     pub(super) fn sync_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.projects.read(cx).target();
+        AppState::get(cx)
+            .remote_changes
+            .clone()
+            .update(cx, |changes, cx| changes.select(target.clone(), cx));
         let projects = self.projects.read(cx);
-        let target = projects.target();
         self.files_panels.retain(|panel, _| {
             keeps_panel(panel.as_ref(), target.as_ref(), |worktree| {
                 projects.contains_target(worktree)
@@ -145,6 +149,35 @@ impl Workspace {
 
     pub(super) fn watch_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_files_visible(self.git_open && RightTab::selected(cx).is_files(), cx);
+        let changes = AppState::get(cx).remote_changes.clone();
+        let target = self.projects.read(cx).target();
+        changes.update(cx, |changes, cx| changes.select(target, cx));
+        self._observers.push(
+            cx.subscribe_in(&changes, window, |this, _, change, window, cx| {
+                let crate::state::remote_changes::Changed(target, delta) = change;
+                if this.projects.read(cx).target().as_ref() != Some(target) {
+                    return;
+                }
+                let files = this.files_panel.read(cx).files.clone();
+                files.update(cx, |files, cx| files.external_change(cx));
+                let git = AppState::get(cx).git.clone();
+                git.update(cx, |git, cx| {
+                    if git.target.as_ref() == Some(target) {
+                        git.refresh(true, cx);
+                    }
+                });
+                let open = AppState::get(cx).documents.read(cx).in_path(
+                    target,
+                    std::path::Path::new(""),
+                    cx,
+                );
+                for doc in open {
+                    if delta.affects(&doc.read(cx).path) {
+                        doc.update(cx, |doc, cx| doc.external_change(window, cx));
+                    }
+                }
+            }),
+        );
         let documents = AppState::get(cx).documents.clone();
         self._observers.push(
             cx.subscribe_in(

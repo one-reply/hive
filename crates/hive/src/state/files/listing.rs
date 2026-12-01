@@ -30,12 +30,10 @@ impl Files {
                     let files::open_directories::Listed {
                         directories,
                         failures,
-                    } = files::open_directories::read(&expanded, |path| {
-                        access.list_directory(&read_target.path, path)
-                    })
-                    .map_err(|error| error.to_string())?;
-                    let mut errors: Vec<String> =
-                        failures.iter().map(ToString::to_string).collect();
+                    } = access
+                        .open_directories(&read_target.path, &expanded)
+                        .map_err(|error| error.to_string())?;
+                    let mut errors = failures;
                     let paths = directories
                         .values()
                         .flatten()
