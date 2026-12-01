@@ -5,7 +5,10 @@ use super::{
 use gpui_kit as gpui;
 use hive_core::{
     command::Cancellation,
-    files::content_search::{FileMatches, LineMatch, Query},
+    files::{
+        content_search::{FileMatches, LineMatch, Query},
+        exclusions::Exclusions,
+    },
     host::Host,
     projects::Target,
 };
@@ -260,6 +263,7 @@ fn run_searches_a_plain_directory_in_path_order() {
         &query,
         None,
         &Buffers::new(),
+        &Exclusions::default(),
         &Cancellation::default(),
         |file| found.push(file),
     )
@@ -286,12 +290,48 @@ fn run_reports_an_invalid_pattern() {
         &query,
         None,
         &Buffers::new(),
+        &Exclusions::default(),
         &Cancellation::default(),
         |_| {},
     ) else {
         panic!("an invalid pattern must fail");
     };
     assert!(error.starts_with("Invalid regular expression"), "{error}");
+}
+
+#[test]
+fn run_leaves_out_excluded_files_and_their_unsaved_drafts() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.0.path.join("web/node_modules/pad")).unwrap();
+    fs::write(f.0.path.join("web/node_modules/pad/index.js"), "needle").unwrap();
+    fs::write(f.0.path.join("web/app.js"), "needle").unwrap();
+    fs::write(f.0.path.join("app.min.js"), "needle").unwrap();
+    let sources: Buffers = [(
+        PathBuf::from("web/node_modules/pad/draft.js"),
+        SearchBuffer {
+            text: Rope::from("needle"),
+            dirty: true,
+        },
+    )]
+    .into_iter()
+    .collect();
+    let (exclusions, invalid) = Exclusions::new(&["node_modules".into(), "*.min.js".into()]);
+    assert!(invalid.is_empty());
+    let mut found = Vec::new();
+    run(
+        &f.0,
+        &Query {
+            text: "needle".into(),
+            ..Default::default()
+        },
+        None,
+        &sources,
+        &exclusions,
+        &Cancellation::default(),
+        |file| found.push(file.path),
+    )
+    .unwrap();
+    assert_eq!(found, [PathBuf::from("web/app.js")]);
 }
 
 #[test]
@@ -327,6 +367,7 @@ fn scoped_search_uses_dirty_text_once_and_counts_unicode_columns() {
         },
         Some(Path::new("pkg")),
         &sources,
+        &Exclusions::default(),
         &Cancellation::default(),
         |hit| results.push(hit),
     )
@@ -361,6 +402,7 @@ fn search_results_use_the_open_version_even_if_saved_again_during_search() {
         },
         None,
         &sources,
+        &Exclusions::default(),
         &Cancellation::default(),
         |file| hits.push(file),
     )

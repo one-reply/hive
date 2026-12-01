@@ -85,7 +85,11 @@ impl Matches {
 /// of the whole path.
 /// Hidden ancestors hide a whole path.
 /// An empty query has no matches: callers use the ordinary tree in that case.
-pub fn find(paths: &[PathBuf], query: &str, show_hidden: bool) -> Matches {
+pub fn find<'a>(
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+    query: &str,
+    show_hidden: bool,
+) -> Matches {
     let query = lowercase(query);
     let mut matches = Matches::default();
     if query.is_empty() {

@@ -4,7 +4,10 @@
 use super::*;
 use hive_core::{
     command::Cancellation,
-    files::content_search::{self as engine, FileMatches, Query},
+    files::{
+        content_search::{self as engine, FileMatches, Query},
+        exclusions::Exclusions,
+    },
 };
 
 use gpui_kit::component::input::{Position, Rope};
@@ -367,6 +370,13 @@ impl Files {
         }
     }
 
+    /// New exclusions change which files the kept results may come from, in either mode.
+    pub(super) fn exclusions_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.content.query.text.is_empty() {
+            self.start_content_search(Duration::ZERO, cx);
+        }
+    }
+
     fn start_content_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let target = self.target.clone().filter(|target| target.host.is_local());
         let Some(target) = target.filter(|_| !self.content.query.text.is_empty()) else {
@@ -377,6 +387,7 @@ impl Files {
         let generation = self.content.begin();
         let query = self.content.query.clone();
         let folder = self.content.folder.clone();
+        let exclusions = Exclusions::new(&self.settings.search_exclude).0;
         self.content.buffers = buffers(&target, cx);
         let sources = self.content.buffers.clone();
         self.content.task = Some(cx.spawn(async move |this, cx| {
@@ -394,6 +405,7 @@ impl Files {
                         &query,
                         folder.as_deref(),
                         &sources,
+                        &exclusions,
                         cancellation,
                         |file| {
                             let _ = sender.try_send(file);
@@ -430,6 +442,7 @@ pub(crate) fn run(
     query: &Query,
     folder: Option<&Path>,
     buffers: &Buffers,
+    exclusions: &Exclusions,
     cancellation: &Cancellation,
     emit: impl FnMut(FileMatches),
 ) -> Result<Finished, String> {
@@ -443,9 +456,10 @@ pub(crate) fn run(
             .filter(|(_, b)| b.dirty)
             .map(|(path, _)| path.clone()),
     );
-    if let Some(folder) = folder {
-        index.paths.retain(|p| p.starts_with(folder));
-    }
+    // Exclusions win over open drafts too: a person excludes a folder to stop seeing it.
+    index.paths.retain(|path| {
+        !exclusions.excludes(path) && folder.is_none_or(|folder| path.starts_with(folder))
+    });
     index.paths.sort();
     index.paths.dedup();
     let summary = engine::search_with_buffers(

@@ -170,6 +170,7 @@ pub struct SettingsWindow {
     shortcuts: Entity<ShortcutsPage>,
     ai: Entity<AiPage>,
     git: Entity<git::GitPage>,
+    search_exclusions: Entity<files::ExclusionsField>,
     pipelines: Entity<pipelines::PipelinesPage>,
     updates: Entity<updates::UpdatesPage>,
     _subscriptions: Vec<Subscription>,
@@ -208,6 +209,7 @@ impl SettingsWindow {
             shortcuts,
             ai: cx.new(|cx| AiPage::new(window, cx)),
             git: cx.new(|cx| git::GitPage::new(window, cx)),
+            search_exclusions: cx.new(|cx| files::ExclusionsField::new(window, cx)),
             pipelines: cx.new(|cx| pipelines::PipelinesPage::new(window, cx)),
             updates: cx.new(updates::UpdatesPage::new),
             _subscriptions: vec![
@@ -342,7 +344,9 @@ impl SettingsWindow {
                 Page::Agents => agents::render(window, cx).into_any_element(),
                 Page::Terminal => terminal::render(window, cx).into_any_element(),
                 Page::Editor => editor::render(cx).into_any_element(),
-                Page::Files => files::render(window, cx).into_any_element(),
+                Page::Files => {
+                    files::render(&self.search_exclusions, window, cx).into_any_element()
+                }
                 Page::Git => self.git.clone().into_any_element(),
                 Page::Pipelines => self.pipelines.clone().into_any_element(),
                 Page::Ai => self.ai.clone().into_any_element(),

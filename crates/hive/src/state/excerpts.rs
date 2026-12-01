@@ -15,6 +15,7 @@ use hive_core::{
         self,
         content_search::Matcher,
         excerpts::{self, File, Hit},
+        exclusions::Exclusions,
     },
     projects::Target,
 };
@@ -43,6 +44,8 @@ pub(crate) struct Excerpts {
     /// Marks every match on a result line of a text search.
     matcher: Option<Matcher>,
     buffers: content_search::Buffers,
+    /// What a text search leaves out, read from the settings with its buffers.
+    exclusions: Exclusions,
     pub files: Vec<File>,
     pub rows: Vec<Row>,
     pub loading: bool,
@@ -113,6 +116,7 @@ impl Excerpts {
             query,
             matcher,
             buffers: Default::default(),
+            exclusions: Exclusions::default(),
             files: Vec::new(),
             rows: Vec::new(),
             loading: false,
@@ -140,13 +144,17 @@ impl Excerpts {
         self.loading = true;
         if matches!(self.query, Query::Content(..)) {
             self.buffers = content_search::buffers(&self.target, cx);
+            let files = &AppState::get(cx).store.read(cx).state.settings.files;
+            self.exclusions = Exclusions::new(&files.search_exclude).0;
         }
         self.run_query(cx);
         cx.notify();
     }
 
     fn run_query(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.run(&self.target, &self.buffers, cx);
+        let query = self
+            .query
+            .run(&self.target, &self.buffers, &self.exclusions, cx);
         self._query = Some(cx.spawn(async move |this, cx| {
             let result = query.await;
             let _ = this.update(cx, |this, cx| {

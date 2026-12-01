@@ -1,5 +1,6 @@
-//! Files page: how the file tree of every local worktree looks and what it shows. The Editor
-//! page edits the rest of the same `FilesSettings`, with the toggle rows defined here.
+//! Files page: how the file tree of every local worktree looks, what it shows and what search
+//! leaves out. The Editor page edits the rest of the same `FilesSettings`, with the toggle rows
+//! defined here.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{Sizable as _, button::Button, v_flex};
@@ -8,6 +9,9 @@ use hive_core::settings::{
     FILES_FONT_SIZE_DEFAULT, FILES_FONT_SIZE_MAX, FILES_FONT_SIZE_MIN, FileDensity, FileIcons,
     FilesSettings,
 };
+
+mod exclusions;
+pub(super) use exclusions::ExclusionsField;
 
 use super::page::Page;
 use super::search::Findable;
@@ -79,11 +83,16 @@ pub(super) fn findables() -> Vec<Findable> {
     [&FILE_ICONS, &FONT_SIZE, &DENSITY, &GIT_DECORATIONS.item]
         .into_iter()
         .chain(BEHAVIOR.iter().map(|toggle| &toggle.item))
+        .chain([&exclusions::EXCLUDE])
         .map(|item| Findable::setting(page, item))
         .collect()
 }
 
-pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(super) fn render(
+    exclusions: &Entity<ExclusionsField>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let files = AppState::get(cx)
         .store
         .read(cx)
@@ -136,6 +145,7 @@ pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
             Section::titled("Behavior")
                 .rows(BEHAVIOR.iter().map(|toggle| toggle_row(toggle, &files, cx))),
         )
+        .child(Section::titled("Search").row(exclusions.clone()))
 }
 
 /// The page's reset, offered while a file tree preference differs from its default.

@@ -1,5 +1,6 @@
 use super::*;
 use hive_core::files::{
+    exclusions::Exclusions,
     search,
     tree::{Contents, NodeKind},
 };
@@ -62,7 +63,7 @@ impl Search {
     fn complete(
         &mut self,
         query: &str,
-        visibility_changed: bool,
+        filters_changed: bool,
         result: Result<Loaded, String>,
     ) -> bool {
         self.running = false;
@@ -70,7 +71,7 @@ impl Search {
             Ok(loaded) => {
                 self.index = Some(loaded.index);
                 self.entries = loaded.entries;
-                if self.query != query || visibility_changed {
+                if self.query != query || filters_changed {
                     return true;
                 }
                 if let Some(error) = &loaded.error {
@@ -162,6 +163,8 @@ impl Files {
         let generation = self.search.generation;
         let query = self.search.query.clone();
         let show_hidden = self.settings.show_hidden;
+        let exclude = self.settings.search_exclude.clone();
+        let exclusions = Exclusions::new(&exclude).0;
         let index = self.search.index.clone();
         let entries = self.search.entries.clone();
         self.search.running = true;
@@ -174,6 +177,7 @@ impl Files {
                         &read_target,
                         &read_query,
                         show_hidden,
+                        &exclusions,
                         index,
                         entries,
                         cancellation,
@@ -184,10 +188,9 @@ impl Files {
                 if !this.search.accepts(generation) {
                     return;
                 }
-                if this
-                    .search
-                    .complete(&query, this.settings.show_hidden != show_hidden, result)
-                {
+                let filters_changed = this.settings.show_hidden != show_hidden
+                    || this.settings.search_exclude != exclude;
+                if this.search.complete(&query, filters_changed, result) {
                     this.search(cx);
                     return;
                 }
@@ -243,6 +246,7 @@ fn load(
     target: &Target,
     query: &str,
     show_hidden: bool,
+    exclusions: &Exclusions,
     index: Option<Arc<FileIndex>>,
     mut entries: Arc<BTreeMap<PathBuf, Vec<Entry>>>,
     cancellation: &hive_core::command::Cancellation,
@@ -256,7 +260,8 @@ fn load(
         ),
     };
     let name = file_query(query, &index).0;
-    let matches = search::find(&index.paths, name, show_hidden);
+    let paths = index.paths.iter().filter(|path| !exclusions.excludes(path));
+    let matches = search::find(paths, name, show_hidden);
     let mut errors = Vec::new();
     for directory in matches.directories() {
         if entries.contains_key(&directory) {
