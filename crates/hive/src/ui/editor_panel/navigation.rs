@@ -315,7 +315,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
                 .tab_group()
-                .child(div().track_focus(&self.before).tab_stop(true))
+                .child(div().track_focus(&self.before))
                 .child(breadcrumb_trail(
                     Path::new("/"),
                     Path::new("src/file.rs"),
@@ -323,7 +323,7 @@ mod tests {
                     Some("main"),
                     cx,
                 ))
-                .child(div().track_focus(&self.after).tab_stop(true))
+                .child(div().track_focus(&self.after))
         }
     }
 
@@ -331,8 +331,8 @@ mod tests {
     fn tab_skips_the_entire_file_and_symbol_trail(cx: &mut TestAppContext) {
         cx.update(gpui::init);
         let (host, cx) = cx.add_window_view(|_, cx| TrailBetweenControls {
-            before: cx.focus_handle(),
-            after: cx.focus_handle(),
+            before: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
         });
         cx.update(|window, cx| {
             window.activate_window();
