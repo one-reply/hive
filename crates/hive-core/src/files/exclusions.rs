@@ -1,7 +1,9 @@
-//! Paths a person keeps out of name and content search, written like `.gitignore` lines:
+//! What name and content search read. Exclusions are written like `.gitignore` lines:
 //! a pattern without a slash (`node_modules`, `*.min.js`) matches a file or folder name at any
 //! depth; one with a slash (`vendor/**`, `docs/generated`) starts at the worktree root.
-//! A matched folder excludes everything under it.
+//! A matched folder excludes everything under it, Git-ignored files included.
+use super::{Access, FileError, FileIndex};
+use crate::settings::FilesSettings;
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use std::path::Path;
 
@@ -53,6 +55,50 @@ impl Exclusions {
     /// Whether search leaves out this worktree-relative path.
     pub fn excludes(&self, path: &Path) -> bool {
         self.0.is_match(path)
+    }
+}
+
+/// What one search reads: Git's usual files and, when asked, the ignored ones too, minus the
+/// exclusions.
+#[derive(Clone, Debug, Default)]
+pub struct Scope {
+    exclusions: Exclusions,
+    include_ignored: bool,
+}
+
+impl From<&FilesSettings> for Scope {
+    /// Invalid patterns are left out; the Settings page names them.
+    fn from(settings: &FilesSettings) -> Self {
+        Self::new(
+            Exclusions::new(&settings.search_exclude).0,
+            settings.search_ignored,
+        )
+    }
+}
+
+impl Scope {
+    /// Search `exclusions` away, reading Git-ignored files only with `include_ignored`.
+    pub fn new(exclusions: Exclusions, include_ignored: bool) -> Self {
+        Self {
+            exclusions,
+            include_ignored,
+        }
+    }
+
+    /// Whether search leaves out this worktree-relative path.
+    pub fn excludes(&self, path: &Path) -> bool {
+        self.exclusions.excludes(path)
+    }
+
+    /// The files a search reads under `root`, in path order. Ignored folders that an exclusion
+    /// matches are never entered.
+    pub fn list(&self, access: &Access, root: &Path) -> Result<FileIndex, FileError> {
+        let mut index = access.list_files(root)?;
+        if self.include_ignored {
+            access.add_ignored_files(root, &mut index, |path| self.excludes(path))?;
+        }
+        index.paths.retain(|path| !self.excludes(path));
+        Ok(index)
     }
 }
 

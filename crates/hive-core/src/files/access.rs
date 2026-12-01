@@ -45,6 +45,16 @@ impl<'a> Access<'a> {
             crate::remote::list_files(self.host, root, self.cancellation)
         }
     }
+    /// Add Git-ignored files to an index for search, local worktrees only; see
+    /// [`super::add_ignored_files`].
+    pub fn add_ignored_files(
+        &self,
+        root: &Path,
+        index: &mut FileIndex,
+        skip: impl Fn(&Path) -> bool,
+    ) -> Result<(), FileError> {
+        super::add_ignored_files(self.host, root, index, skip, self.cancellation)
+    }
     /// Save conditionally against the last accepted snapshot.
     pub fn save(
         &self,

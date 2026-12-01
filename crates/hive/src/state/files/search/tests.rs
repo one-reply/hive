@@ -4,7 +4,11 @@ use hive_core::{
     host::Host,
 };
 use hive_core::{
-    files::{self, FileIndex, exclusions::Exclusions, search},
+    files::{
+        self, FileIndex,
+        exclusions::{Exclusions, Scope},
+        search,
+    },
     projects::Target,
     settings::FilesSettings,
 };
@@ -147,17 +151,38 @@ fn query_in_a_new_worktree_waits_for_the_old_worktrees_mutation() {
     assert!(!search.can_start(false));
 }
 
+#[gpui_kit::test]
+fn a_new_search_scope_drops_the_cached_index_and_keeps_the_query(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::AppContext as _;
+    let files = cx
+        .new(|cx| super::super::Files::listed_for_test(Default::default(), Default::default(), cx));
+    files.update(cx, |files, cx| {
+        files.search.index = Some(index(&["src/main.rs"]));
+        files.reindex_name_search(cx);
+        assert!(files.search.index.is_none());
+
+        files.search.query = "main".into();
+        files.search.index = Some(index(&["src/main.rs"]));
+        files.reindex_name_search(cx);
+        assert!(files.search.index.is_none());
+        assert_eq!(files.search_query(), "main");
+    });
+}
+
 #[test]
 fn excluded_paths_never_match_a_name_query() {
     let fixture = Fixture::new();
     fixture.write("src/main.rs");
+    fixture.write("node_modules/pad/main.js");
     let (exclusions, _) = Exclusions::new(&["node_modules".into()]);
     let loaded = load(
         &fixture.0,
         "main",
         true,
-        &exclusions,
-        Some(index(&["node_modules/pad/main.js", "src/main.rs"])),
+        &Scope::new(exclusions, false),
+        None,
         Arc::default(),
         &hive_core::command::Cancellation::default(),
     )
@@ -181,7 +206,7 @@ fn result_metadata_keeps_nonmatching_siblings_and_marks_symlinks_unsupported() {
         &fixture.0,
         "main",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(index(&["src/main.rs"])),
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -212,7 +237,7 @@ fn missing_directory_returns_partial_results_and_an_error() {
         &fixture.0,
         "main",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(index(&["good/main.rs", "gone/main.rs"])),
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -234,7 +259,7 @@ fn missing_directory_returns_partial_results_and_an_error() {
             &missing_root,
             "main",
             true,
-            &Exclusions::default(),
+            &Scope::default(),
             None,
             Arc::default(),
             &hive_core::command::Cancellation::default()
@@ -251,7 +276,7 @@ fn refreshed_index_follows_rename_and_delete() {
         &fixture.0,
         ".rs",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         None,
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -267,7 +292,7 @@ fn refreshed_index_follows_rename_and_delete() {
         &fixture.0,
         ".rs",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         None,
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -279,7 +304,7 @@ fn refreshed_index_follows_rename_and_delete() {
         &fixture.0,
         ".rs",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         None,
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -298,7 +323,7 @@ fn cached_queries_share_listings_and_new_directories_leave_the_old_snapshot_unch
         &fixture.0,
         "main",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(paths.clone()),
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -309,7 +334,7 @@ fn cached_queries_share_listings_and_new_directories_leave_the_old_snapshot_unch
         &fixture.0,
         "main",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(paths.clone()),
         cached.clone(),
         &hive_core::command::Cancellation::default(),
@@ -320,7 +345,7 @@ fn cached_queries_share_listings_and_new_directories_leave_the_old_snapshot_unch
         &fixture.0,
         "absent",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(paths.clone()),
         cached.clone(),
         &hive_core::command::Cancellation::default(),
@@ -331,7 +356,7 @@ fn cached_queries_share_listings_and_new_directories_leave_the_old_snapshot_unch
         &fixture.0,
         "guide",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(paths),
         cached.clone(),
         &hive_core::command::Cancellation::default(),
@@ -352,7 +377,7 @@ fn directory_read_failure_keeps_the_cached_snapshot_shared() {
         &fixture.0,
         "main",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(paths.clone()),
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -363,7 +388,7 @@ fn directory_read_failure_keeps_the_cached_snapshot_shared() {
         &fixture.0,
         "gone",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(paths),
         cached.clone(),
         &hive_core::command::Cancellation::default(),
@@ -384,7 +409,7 @@ fn large_directory_search_keeps_all_matching_rows() {
         &fixture.0,
         "file-1",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         None,
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -428,7 +453,7 @@ fn search_expansion_does_not_change_the_ordinary_tree() {
         &fixture.0,
         "main",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(index(&["src/deep/main.rs"])),
         Arc::default(),
         &hive_core::command::Cancellation::default(),
@@ -468,7 +493,7 @@ fn coordinates_filter_the_path_and_preserve_literal_colon_filenames() {
         &fixture.0,
         "src/lib.rs:4:3",
         true,
-        &Exclusions::default(),
+        &Scope::default(),
         Some(index),
         Arc::default(),
         &Default::default(),

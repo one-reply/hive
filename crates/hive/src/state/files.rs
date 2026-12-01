@@ -97,11 +97,12 @@ impl Files {
                 let settings = &store.read(cx).state.settings.files;
                 if *settings != this.settings {
                     let reveal = settings.auto_reveal && !this.settings.auto_reveal;
-                    let exclusions_changed =
-                        settings.search_exclude != this.settings.search_exclude;
+                    let scope_changed = settings.search_exclude != this.settings.search_exclude
+                        || settings.search_ignored != this.settings.search_ignored;
                     this.settings = settings.clone();
-                    if exclusions_changed {
-                        this.exclusions_changed(cx);
+                    if scope_changed {
+                        this.reindex_name_search(cx);
+                        this.restart_content_search(cx);
                     }
                     if reveal && let Some(path) = this.active.clone() {
                         this.follow_file(path, cx);

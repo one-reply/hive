@@ -77,13 +77,24 @@ const BEHAVIOR: [FilesToggle; 3] = [
     },
 ];
 
+const SEARCH_IGNORED: FilesToggle = FilesToggle {
+    item: Item::new(
+        "Search Git-ignored files",
+        "Also search build output and other ignored files, except the patterns excluded below. \
+         Local worktrees only.",
+    )
+    .keywords(&["gitignore", "ignored", "build output"]),
+    get: |files| files.search_ignored,
+    set: |files, on| files.search_ignored = on,
+};
+
 /// The Files settings for the settings search.
 pub(super) fn findables() -> Vec<Findable> {
     let page = Page::Files;
     [&FILE_ICONS, &FONT_SIZE, &DENSITY, &GIT_DECORATIONS.item]
         .into_iter()
         .chain(BEHAVIOR.iter().map(|toggle| &toggle.item))
-        .chain([&exclusions::EXCLUDE])
+        .chain([&SEARCH_IGNORED.item, &exclusions::EXCLUDE])
         .map(|item| Findable::setting(page, item))
         .collect()
 }
@@ -145,7 +156,11 @@ pub(super) fn render(
             Section::titled("Behavior")
                 .rows(BEHAVIOR.iter().map(|toggle| toggle_row(toggle, &files, cx))),
         )
-        .child(Section::titled("Search").row(exclusions.clone()))
+        .child(
+            Section::titled("Search")
+                .row(toggle_row(&SEARCH_IGNORED, &files, cx))
+                .row(exclusions.clone()),
+        )
 }
 
 /// The page's reset, offered while a file tree preference differs from its default.

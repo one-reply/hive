@@ -79,80 +79,36 @@ pub fn list_files(
         return crate::remote::list_files(host, root, cancellation);
     }
     resolve(host, root, Path::new(""))?;
-    let probe = command::run(
-        host.command("git", &["rev-parse", "--show-toplevel"], Some(root)),
-        &[],
-        cancellation,
-        Duration::from_secs(10),
-        COMMAND_LIMIT,
-    )
-    .map_err(|e| FileError::Listing {
-        path: root.into(),
-        message: e.to_string(),
-    })?;
-    if probe.code == Some(0) {
-        let output = command::run(
-            host.command(
-                "git",
-                &[
-                    "ls-files",
-                    "-z",
-                    "--cached",
-                    "--others",
-                    "--exclude-standard",
-                ],
-                Some(root),
-            ),
-            &[],
+    let mut result = FileIndex::default();
+    if is_git_worktree(host, root, cancellation)? {
+        let listed = git_paths(
+            host,
+            root,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
             cancellation,
-            Duration::from_secs(15),
-            COMMAND_LIMIT,
-        )
-        .map_err(|e| FileError::Listing {
-            path: root.into(),
-            message: e.to_string(),
-        })?;
-        if output.code != Some(0) {
-            return Err(FileError::Listing {
-                path: root.into(),
-                message: String::from_utf8_lossy(&output.stderr).into_owned(),
-            });
-        }
-        let mut result = FileIndex::default();
-        for bytes in output
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|bytes| !bytes.is_empty())
-        {
-            if result.paths.len() == INDEX_LIMIT {
-                result.truncated = true;
+        )?;
+        for bytes in nul_separated(&listed) {
+            if !add(&mut result, path_from(bytes)) {
                 break;
             }
-            result
-                .paths
-                .push(PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())));
         }
         result.paths.sort();
         result.paths.dedup();
         return Ok(result);
     }
-    let mut result = FileIndex::default();
     let mut pending = vec![PathBuf::new()];
     while let Some(directory) = pending.pop() {
-        if cancellation.is_cancelled() {
-            return Err(FileError::Listing {
-                path: root.into(),
-                message: command::Error::Cancelled.to_string(),
-            });
-        }
+        check_cancelled(root, cancellation)?;
         for entry in list_directory(host, root, &directory)? {
             if entry.directory {
                 pending.push(entry.path);
-            } else if !entry.unsupported {
-                result.paths.push(entry.path);
-            }
-            if result.paths.len() >= INDEX_LIMIT {
-                result.truncated = true;
+            } else if !entry.unsupported && !add(&mut result, entry.path) {
                 result.paths.sort();
                 return Ok(result);
             }
@@ -160,4 +116,141 @@ pub fn list_files(
     }
     result.paths.sort();
     Ok(result)
+}
+
+/// Append a local Git worktree's ignored files to `index`, behind the files it already holds,
+/// so they never displace them at the index limit. Ignored folders are walked without entering
+/// the ones `skip` matches: build output is reachable without crossing `node_modules`.
+/// A plain folder keeps its index, whose walk already lists everything; so does a remote host,
+/// whose helper has no such listing yet.
+pub fn add_ignored_files(
+    host: &Host,
+    root: &Path,
+    index: &mut FileIndex,
+    skip: impl Fn(&Path) -> bool,
+    cancellation: &command::Cancellation,
+) -> Result<(), FileError> {
+    if !host.is_local() || index.truncated || !is_git_worktree(host, root, cancellation)? {
+        return Ok(());
+    }
+    // `--directory` names a wholly ignored folder once instead of every file in it.
+    let listed = git_paths(
+        host,
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+        cancellation,
+    )?;
+    let mut folders = Vec::new();
+    let mut room = true;
+    for bytes in nul_separated(&listed) {
+        let folder = bytes.strip_suffix(b"/");
+        let path = path_from(folder.unwrap_or(bytes));
+        if skip(&path) {
+            continue;
+        }
+        if folder.is_some() {
+            folders.push(path);
+        } else if !add(index, path) {
+            room = false;
+            break;
+        }
+    }
+    while room && let Some(folder) = folders.pop() {
+        check_cancelled(root, cancellation)?;
+        // One unreadable build folder must not hide the rest of the worktree from search.
+        let entries = match list_directory(host, root, &folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                tracing::warn!(%error, "ignored folder skipped by search");
+                continue;
+            }
+        };
+        for entry in entries.into_iter().filter(|entry| !skip(&entry.path)) {
+            if entry.directory {
+                folders.push(entry.path);
+            } else if !entry.unsupported && !add(index, entry.path) {
+                room = false;
+                break;
+            }
+        }
+    }
+    index.paths.sort();
+    index.paths.dedup();
+    Ok(())
+}
+
+/// Add a path unless the index is full; a full index is marked truncated.
+fn add(index: &mut FileIndex, path: PathBuf) -> bool {
+    if index.paths.len() >= INDEX_LIMIT {
+        index.truncated = true;
+        return false;
+    }
+    index.paths.push(path);
+    true
+}
+
+fn is_git_worktree(
+    host: &Host,
+    root: &Path,
+    cancellation: &command::Cancellation,
+) -> Result<bool, FileError> {
+    let probe = command::run(
+        host.command("git", &["rev-parse", "--show-toplevel"], Some(root)),
+        &[],
+        cancellation,
+        Duration::from_secs(10),
+        COMMAND_LIMIT,
+    )
+    .map_err(|e| listing_error(root, e))?;
+    Ok(probe.code == Some(0))
+}
+
+/// The NUL-separated stdout of a `git ls-files -z` run in `root`.
+fn git_paths(
+    host: &Host,
+    root: &Path,
+    args: &[&str],
+    cancellation: &command::Cancellation,
+) -> Result<Vec<u8>, FileError> {
+    let output = command::run(
+        host.command("git", args, Some(root)),
+        &[],
+        cancellation,
+        Duration::from_secs(15),
+        COMMAND_LIMIT,
+    )
+    .map_err(|e| listing_error(root, e))?;
+    if output.code != Some(0) {
+        return Err(listing_error(root, String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(output.stdout)
+}
+
+fn nul_separated(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output.split(|b| *b == 0).filter(|bytes| !bytes.is_empty())
+}
+
+fn path_from(bytes: &[u8]) -> PathBuf {
+    PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()))
+}
+
+fn check_cancelled(root: &Path, cancellation: &command::Cancellation) -> Result<(), FileError> {
+    if cancellation.is_cancelled() {
+        return Err(listing_error(root, command::Error::Cancelled));
+    }
+    Ok(())
+}
+
+fn listing_error(root: &Path, message: impl ToString) -> FileError {
+    FileError::Listing {
+        path: root.into(),
+        message: message.to_string(),
+    }
 }

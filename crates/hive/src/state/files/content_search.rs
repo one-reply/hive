@@ -6,7 +6,7 @@ use hive_core::{
     command::Cancellation,
     files::{
         content_search::{self as engine, FileMatches, Query},
-        exclusions::Exclusions,
+        exclusions::Scope,
     },
 };
 
@@ -370,8 +370,8 @@ impl Files {
         }
     }
 
-    /// New exclusions change which files the kept results may come from, in either mode.
-    pub(super) fn exclusions_changed(&mut self, cx: &mut Context<Self>) {
+    /// A new search scope changes which files the kept results may come from, in either mode.
+    pub(super) fn restart_content_search(&mut self, cx: &mut Context<Self>) {
         if !self.content.query.text.is_empty() {
             self.start_content_search(Duration::ZERO, cx);
         }
@@ -387,7 +387,7 @@ impl Files {
         let generation = self.content.begin();
         let query = self.content.query.clone();
         let folder = self.content.folder.clone();
-        let exclusions = Exclusions::new(&self.settings.search_exclude).0;
+        let scope = Scope::from(&self.settings);
         self.content.buffers = buffers(&target, cx);
         let sources = self.content.buffers.clone();
         self.content.task = Some(cx.spawn(async move |this, cx| {
@@ -405,7 +405,7 @@ impl Files {
                         &query,
                         folder.as_deref(),
                         &sources,
-                        &exclusions,
+                        &scope,
                         cancellation,
                         |file| {
                             let _ = sender.try_send(file);
@@ -442,14 +442,17 @@ pub(crate) fn run(
     query: &Query,
     folder: Option<&Path>,
     buffers: &Buffers,
-    exclusions: &Exclusions,
+    scope: &Scope,
     cancellation: &Cancellation,
     emit: impl FnMut(FileMatches),
 ) -> Result<Finished, String> {
-    let mut index = files::Access::new(&target.host, cancellation)
-        .list_files(&target.path)
+    let mut index = scope
+        .list(
+            &files::Access::new(&target.host, cancellation),
+            &target.path,
+        )
         .map_err(|error| error.to_string())?;
-    // Clean ignored files remain outside a worktree scan; unsaved drafts still participate.
+    // Clean ignored files stay out unless the scope reads them; unsaved drafts still participate.
     index.paths.extend(
         buffers
             .iter()
@@ -458,7 +461,7 @@ pub(crate) fn run(
     );
     // Exclusions win over open drafts too: a person excludes a folder to stop seeing it.
     index.paths.retain(|path| {
-        !exclusions.excludes(path) && folder.is_none_or(|folder| path.starts_with(folder))
+        !scope.excludes(path) && folder.is_none_or(|folder| path.starts_with(folder))
     });
     index.paths.sort();
     index.paths.dedup();

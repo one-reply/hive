@@ -1,6 +1,6 @@
 use super::*;
 use hive_core::files::{
-    exclusions::Exclusions,
+    exclusions::Scope,
     search,
     tree::{Contents, NodeKind},
 };
@@ -153,6 +153,15 @@ impl Files {
         self.search(cx);
     }
 
+    /// The cached index was listed for another search scope; the next query lists again.
+    pub(super) fn reindex_name_search(&mut self, cx: &mut Context<Self>) {
+        if self.search.query.is_empty() {
+            self.search.reset();
+        } else {
+            self.refresh_search(cx);
+        }
+    }
+
     pub(super) fn search(&mut self, cx: &mut Context<Self>) {
         if !self.search.can_start(self.busy) {
             return;
@@ -163,8 +172,7 @@ impl Files {
         let generation = self.search.generation;
         let query = self.search.query.clone();
         let show_hidden = self.settings.show_hidden;
-        let exclude = self.settings.search_exclude.clone();
-        let exclusions = Exclusions::new(&exclude).0;
+        let scope = Scope::from(&self.settings);
         let index = self.search.index.clone();
         let entries = self.search.entries.clone();
         self.search.running = true;
@@ -177,7 +185,7 @@ impl Files {
                         &read_target,
                         &read_query,
                         show_hidden,
-                        &exclusions,
+                        &scope,
                         index,
                         entries,
                         cancellation,
@@ -188,8 +196,7 @@ impl Files {
                 if !this.search.accepts(generation) {
                     return;
                 }
-                let filters_changed = this.settings.show_hidden != show_hidden
-                    || this.settings.search_exclude != exclude;
+                let filters_changed = this.settings.show_hidden != show_hidden;
                 if this.search.complete(&query, filters_changed, result) {
                     this.search(cx);
                     return;
@@ -246,7 +253,7 @@ fn load(
     target: &Target,
     query: &str,
     show_hidden: bool,
-    exclusions: &Exclusions,
+    scope: &Scope,
     index: Option<Arc<FileIndex>>,
     mut entries: Arc<BTreeMap<PathBuf, Vec<Entry>>>,
     cancellation: &hive_core::command::Cancellation,
@@ -254,14 +261,16 @@ fn load(
     let index = match index {
         Some(index) => index,
         None => Arc::new(
-            files::Access::new(&target.host, cancellation)
-                .list_files(&target.path)
+            scope
+                .list(
+                    &files::Access::new(&target.host, cancellation),
+                    &target.path,
+                )
                 .map_err(|error| error.to_string())?,
         ),
     };
     let name = file_query(query, &index).0;
-    let paths = index.paths.iter().filter(|path| !exclusions.excludes(path));
-    let matches = search::find(paths, name, show_hidden);
+    let matches = search::find(&index.paths, name, show_hidden);
     let mut errors = Vec::new();
     for directory in matches.directories() {
         if entries.contains_key(&directory) {
