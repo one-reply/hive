@@ -18,7 +18,7 @@ pub(super) fn items(nodes: &[Node]) -> Vec<TreeItem> {
 }
 
 pub(super) fn reveal(tree: &mut TreeState, path: &Path, cx: &mut Context<TreeState>) -> bool {
-    // The navigator has no root row: its breadcrumb reveals the top of the tree.
+    // The navigator has no root row, so revealing the root scrolls to the top.
     if path.as_os_str().is_empty() {
         tree.set_selected_index(None, cx);
         if tree.entry(0).is_some() {

@@ -38,6 +38,7 @@ pub(super) fn render(
     let document = panel.document.read(cx);
     let diagnostics = DiagnosticCounts::from_diagnostics(&document.diagnostics);
     let raster = document.content.is_raster();
+    let breadcrumbs = navigation::breadcrumbs(document, cx);
     let ready = document.base.is_some() && !document.path_busy;
     let status = h_flex()
         .flex_none()
@@ -81,7 +82,7 @@ pub(super) fn render(
         .items_center()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(navigation::breadcrumbs(&panel.document, window, cx))
+        .child(breadcrumbs)
         .child(actions)
 }
 

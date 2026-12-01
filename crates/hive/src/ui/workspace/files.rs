@@ -224,18 +224,6 @@ impl Workspace {
                         );
                         cx.notify();
                     }
-                    DocumentEvent::Reveal(target, path) => {
-                        this.activate_target(target, cx);
-                        // The file's worktree gets its panel now, not when observers run.
-                        this.sync_right_sidebar(window, cx);
-                        this.show_right_tab(RightTab::Files, cx);
-                        let files = this.files_panel.read(cx).files.clone();
-                        files.update(cx, |files, cx| {
-                            if files.target() == Some(target) {
-                                files.reveal_in_tree(path.clone(), cx);
-                            }
-                        });
-                    }
                     DocumentEvent::Deleted(target, path) => {
                         for center in this.centers.values_mut() {
                             center.remove_files(target, path, window, cx);

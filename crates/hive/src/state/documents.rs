@@ -68,7 +68,6 @@ pub(crate) enum TabPlacement {
 pub(crate) enum DocumentEvent {
     Open(OpenFile),
     OpenReviewed(Vec<(OpenFile, Entity<Document>)>),
-    Reveal(Target, PathBuf),
     AgentDraft(Target, hive_core::agent::AgentKind, String),
     External(Target, PathBuf, Position),
     Activated(Target, PathBuf),

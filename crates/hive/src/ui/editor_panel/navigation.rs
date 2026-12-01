@@ -1,68 +1,20 @@
 use super::*;
-use crate::state::documents::DocumentEvent;
 use crate::ui::files_panel::icons;
 use gpui_kit::component::{
     IndexPath, WindowExt as _,
     list::{List, ListDelegate, ListItem, ListState},
 };
 use hive_core::{settings::FileIcons, symbols::Symbol};
-use std::{
-    cell::Cell,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{cell::Cell, path::Path, sync::Arc};
 
 const WIDTH: Pixels = px(580.);
 const HEIGHT: Pixels = px(360.);
 const CRUMB_ICON_SIZE: Rems = rems(13. / 16.);
 const FILE_ICON_SIZE: Rems = rems(14. / 16.);
-const SEPARATOR_SIZE: Rems = rems(12. / 16.);
+const SEPARATOR_SIZE: Rems = rems(10. / 16.);
 const SEPARATOR_OPACITY: f32 = 0.45;
 const SYMBOL_MAX_WIDTH: Pixels = px(220.);
 const BREADCRUMB_BASIS: Rems = rems(12.);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CrumbKind {
-    Root,
-    Folder,
-    File,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Crumb {
-    label: String,
-    path: PathBuf,
-    kind: CrumbKind,
-}
-
-/// Splits the worktree root and file-relative path into typed breadcrumb segments.
-fn path_crumbs(target_root: &Path, path: &Path) -> Vec<Crumb> {
-    let root = target_root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| target_root.display().to_string());
-    let mut crumbs = vec![Crumb {
-        label: root,
-        path: PathBuf::new(),
-        kind: CrumbKind::Root,
-    }];
-    let mut components = path.components().peekable();
-    let mut relative = PathBuf::new();
-    while let Some(component) = components.next() {
-        relative.push(component);
-        crumbs.push(Crumb {
-            label: component.as_os_str().to_string_lossy().into_owned(),
-            path: relative.clone(),
-            kind: if components.peek().is_none() {
-                CrumbKind::File
-            } else {
-                CrumbKind::Folder
-            },
-        });
-    }
-    crumbs
-}
 
 fn separator(cx: &App) -> impl IntoElement {
     Icon::new(Lucide::ChevronRight)
@@ -71,127 +23,87 @@ fn separator(cx: &App) -> impl IntoElement {
         .text_color(cx.theme().muted_foreground.opacity(SEPARATOR_OPACITY))
 }
 
-pub(super) fn breadcrumbs(
-    document: &Entity<Document>,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let d = document.read(cx);
-    let target = d.target.clone();
-    let path = d.path.clone();
-    let raster = d.content.is_raster();
-    let icons_mode = d.file_icons(cx);
-    let editor = d.editor.read(cx);
-    let current = d
+pub(super) fn breadcrumbs(document: &Document, cx: &App) -> impl IntoElement + use<> {
+    let editor = document.editor.read(cx);
+    let symbol = document
         .symbols_text
         .as_ref()
-        .filter(|text| *text == editor.text())
-        .and_then(|_| hive_core::symbols::containing(&d.symbols, editor.cursor()))
-        .map(|symbol| SharedString::from(symbol.name.clone()));
-    let muted = cx.theme().muted_foreground;
-    let foreground = cx.theme().foreground;
+        .filter(|text| !document.content.is_raster() && *text == editor.text())
+        .and_then(|_| hive_core::symbols::containing(&document.symbols, editor.cursor()))
+        .map(|symbol| symbol.name.as_str());
+    breadcrumb_trail(
+        &document.target.path,
+        &document.path,
+        document.file_icons(cx),
+        symbol,
+        cx,
+    )
+}
 
+fn breadcrumb_trail(
+    root: &Path,
+    path: &Path,
+    icons: FileIcons,
+    symbol: Option<&str>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let root_name = root.file_name().unwrap_or(root.as_os_str());
     let mut row = h_flex()
         .id("file-breadcrumbs")
+        .role(Role::Group)
+        .aria_label("File location")
         .flex_1()
         .flex_basis(BREADCRUMB_BASIS)
         .min_w_0()
         .overflow_x_scroll()
-        .items_center()
-        .gap_0p5();
+        .whitespace_nowrap()
+        .gap_px()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .child(Icon::new(Lucide::Folder).size(CRUMB_ICON_SIZE))
+                .child(root_name.to_string_lossy().into_owned()),
+        );
 
-    for (index, crumb) in path_crumbs(&target.path, &path).into_iter().enumerate() {
-        let target = target.clone();
-        let hover = Hover::new(("breadcrumb", index), window, cx);
-        if index > 0 {
-            row = row.child(separator(cx));
-        }
-        let text_color = match crumb.kind {
-            CrumbKind::File => foreground,
-            CrumbKind::Root | CrumbKind::Folder => hover.mix(muted, foreground),
-        };
-        let tooltip = if crumb.kind == CrumbKind::Root {
-            "Reveal worktree root in Files"
+    let mut components = path.components().peekable();
+    while let Some(part) = components.next() {
+        let name = part.as_os_str().to_string_lossy().into_owned();
+        row = row.child(separator(cx));
+        if components.peek().is_some() {
+            row = row.child(div().flex_none().child(name));
         } else {
-            "Reveal in Files"
-        };
-        let icon = match crumb.kind {
-            CrumbKind::Root => Some(
-                Icon::new(Lucide::Folder)
-                    .size(CRUMB_ICON_SIZE)
+            row = row.child(
+                h_flex()
                     .flex_none()
-                    .text_color(text_color)
-                    .into_any_element(),
-            ),
-            CrumbKind::File if icons_mode != FileIcons::Off => Some(icons::render(
-                &crumb.path,
-                false,
-                false,
-                icons_mode,
-                FILE_ICON_SIZE,
-                cx,
-            )),
-            _ => None,
-        };
-        let name: SharedString = crumb.label.into();
-        row = row.child(
-            Button::new(("breadcrumb", index))
-                .small()
-                .compact()
-                .cursor_pointer()
-                .accessibility_label(name.clone())
-                .tooltip(tooltip)
-                .children(icon)
+                    .gap_0p5()
+                    .text_color(theme.foreground)
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(icons != FileIcons::Off, |file| {
+                        file.child(icons::render(path, false, false, icons, FILE_ICON_SIZE, cx))
+                    })
+                    .child(name),
+            );
+        }
+    }
+
+    row.when_some(symbol, |row, symbol| {
+        row.child(separator(cx)).child(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .child(Icon::new(Lucide::Braces).size(CRUMB_ICON_SIZE))
                 .child(
                     div()
-                        .text_color(text_color)
-                        .when(crumb.kind == CrumbKind::File, |label| {
-                            label.font_weight(FontWeight::MEDIUM)
-                        })
-                        .child(name),
-                )
-                .on_click(move |_, _, cx| {
-                    AppState::get(cx).documents.clone().update(cx, |_, cx| {
-                        cx.emit(DocumentEvent::Reveal(target.clone(), crumb.path.clone()))
-                    });
-                })
-                .smooth_hover(ButtonLook::Ghost, &hover, cx)
-                .flex_shrink_0(),
-        );
-    }
-
-    if raster {
-        return row;
-    }
-
-    let document = document.clone();
-    let hover = Hover::new("symbol-picker", window, cx);
-    let (label, icon_color, look) = match current {
-        Some(name) => (name, cx.theme().primary, ButtonLook::Outline),
-        None => (
-            "Symbols".into(),
-            hover.mix(muted, foreground),
-            ButtonLook::Ghost,
-        ),
-    };
-    row.child(separator(cx)).child(
-        Button::new("symbol-picker")
-            .small()
-            .compact()
-            .cursor_pointer()
-            .max_w(SYMBOL_MAX_WIDTH)
-            .icon(Icon::new(Lucide::Braces).text_color(icon_color))
-            .label(label)
-            .tooltip(crate::ui::key_hint::tooltip(
-                "Go to symbol",
-                &super::GoToSymbol,
-                super::EDITOR_PANEL_CONTEXT,
-                window,
-            ))
-            .on_click(move |_, window, cx| open(&document, window, cx))
-            .smooth_hover(look, &hover, cx)
-            .flex_shrink_0(),
-    )
+                        .max_w(SYMBOL_MAX_WIDTH)
+                        .truncate()
+                        .child(symbol.to_owned()),
+                ),
+        )
+    })
 }
 
 struct Symbols {
@@ -381,66 +293,46 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
 
 #[cfg(test)]
 mod tests {
-    use super::{Crumb, CrumbKind, IndexPath, Symbol, breadcrumbs, initial_symbol, path_crumbs};
-    use crate::state::{
-        documents::{Document, Documents, OpenFile},
-        store::Store,
-    };
-    use crate::ui::destructive::testing::{is_open, press};
+    use super::{FileIcons, IndexPath, Symbol, breadcrumb_trail, initial_symbol};
     use gpui_kit as gpui;
-    use gpui_kit::{Context, Entity, TestAppContext, Window, base::Root, div, prelude::*};
-    use hive_core::{files::Snapshot, host::Host, projects::Target};
+    use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div, prelude::*};
     use std::path::Path;
 
-    struct Breadcrumbs(Entity<Document>);
+    struct TrailBetweenControls {
+        before: FocusHandle,
+        after: FocusHandle,
+    }
 
-    impl Render for Breadcrumbs {
-        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().tab_group().child(breadcrumbs(&self.0, window, cx))
+    impl Render for TrailBetweenControls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .tab_group()
+                .child(div().track_focus(&self.before).tab_stop(true))
+                .child(breadcrumb_trail(
+                    Path::new("/"),
+                    Path::new("src/file.rs"),
+                    FileIcons::Colored,
+                    Some("main"),
+                    cx,
+                ))
+                .child(div().track_focus(&self.after).tab_stop(true))
         }
     }
 
     #[gpui::test]
-    fn tab_reaches_each_breadcrumb_and_enter_opens_the_symbol_picker(cx: &mut TestAppContext) {
+    fn tab_skips_the_entire_file_and_symbol_trail(cx: &mut TestAppContext) {
         cx.update(gpui::init);
-        let store = cx.new(Store::with_held_recovery);
-        let documents = cx.new(|cx| Documents::new(store, Default::default(), cx));
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let path = Path::new("src/file.rs");
-            let text = "fn main() {}";
-            let request = OpenFile {
-                target: Target {
-                    host: Host::Local,
-                    project: "/unused".into(),
-                    path: "/unused".into(),
-                },
-                path: path.into(),
-                position: None,
-                preview: true,
-                placement: Default::default(),
-            };
-            let document = documents.update(cx, |documents, cx| {
-                let base = Snapshot::parse(path, text.as_bytes()).unwrap();
-                documents.open_edited_for_test(request, base, text, window, cx)
-            });
-            let view = cx.new(|_| Breadcrumbs(document));
-            Root::new(view, window, cx)
+        let (host, cx) = cx.add_window_view(|_, cx| TrailBetweenControls {
+            before: cx.focus_handle(),
+            after: cx.focus_handle(),
         });
         cx.update(|window, cx| {
-            window.blur(cx);
+            window.activate_window();
             window.draw(cx).clear(cx);
-            let mut visited = Vec::new();
-            // Root, directory, file, then symbol picker.
-            for _ in 0..4 {
-                window.focus_next(cx);
-                window.draw(cx).clear(cx);
-                let focused = window.focused(cx).expect("a focusable breadcrumb");
-                assert!(!visited.contains(&focused));
-                visited.push(focused);
-            }
+            host.read(cx).before.clone().focus(window, cx);
+            window.focus_next(cx);
+            assert!(host.read(cx).after.is_focused(window));
         });
-        press("enter", cx);
-        assert!(is_open(cx));
     }
 
     #[test]
@@ -456,31 +348,5 @@ mod tests {
         assert_eq!(initial_symbol(&symbols, 55), Some(IndexPath::new(2)));
         assert_eq!(initial_symbol(&symbols, 100), Some(IndexPath::new(0)));
         assert_eq!(initial_symbol(&[], 15), None);
-    }
-
-    #[test]
-    fn path_crumbs_keep_the_reveal_path_of_each_root_folder_and_file() {
-        use CrumbKind::{File, Folder, Root};
-        let crumb = |kind, label: &str, path: &str| Crumb {
-            kind,
-            label: label.into(),
-            path: path.into(),
-        };
-        assert_eq!(
-            path_crumbs(
-                Path::new("/worktrees/example"),
-                Path::new("src/helpers/index.js")
-            ),
-            [
-                crumb(Root, "example", ""),
-                crumb(Folder, "src", "src"),
-                crumb(Folder, "helpers", "src/helpers"),
-                crumb(File, "index.js", "src/helpers/index.js"),
-            ]
-        );
-        assert_eq!(
-            path_crumbs(Path::new("/"), Path::new("README.md")),
-            [crumb(Root, "/", ""), crumb(File, "README.md", "README.md")]
-        );
     }
 }
