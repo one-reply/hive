@@ -79,6 +79,16 @@ enum RemoteLaunch {
     Stopped,
 }
 
+impl RemoteLaunch {
+    fn stop(&mut self, stop_remote: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        if matches!(self, Self::MayBeRunning) {
+            stop_remote()?;
+        }
+        *self = Self::Stopped;
+        Ok(())
+    }
+}
+
 impl EventEmitter<SessionEvent> for TerminalSession {}
 
 impl TerminalSession {
@@ -496,11 +506,7 @@ impl TerminalSession {
         let gate = self.remote_launch.clone();
         Some(cx.background_executor().spawn(async move {
             let mut launch = gate.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(*launch, RemoteLaunch::MayBeRunning) {
-                hive_core::remote::pty::stop(&host, &id, &Default::default())?;
-            }
-            *launch = RemoteLaunch::Stopped;
-            Ok(())
+            launch.stop(|| hive_core::remote::pty::stop(&host, &id, &Default::default()))
         }))
     }
 
@@ -623,9 +629,26 @@ impl TerminalSession {
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, Input, Terminal, TerminalSession, TerminalSize};
+    use super::{Host, Input, RemoteLaunch, Terminal, TerminalSession, TerminalSize};
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[test]
+    fn closing_a_pending_pane_needs_no_ssh_but_an_unconfirmed_stop_is_retried() {
+        let mut pending = RemoteLaunch::Preparing;
+        pending
+            .stop(|| panic!("unsent launch cannot be running"))
+            .unwrap();
+        assert!(matches!(pending, RemoteLaunch::Stopped));
+
+        let mut started = RemoteLaunch::MayBeRunning;
+        assert!(started.stop(|| Err("offline".into())).is_err());
+        assert!(matches!(started, RemoteLaunch::MayBeRunning));
+        started.stop(|| Ok(())).unwrap();
+        started
+            .stop(|| panic!("stop was already confirmed"))
+            .unwrap();
+    }
 
     #[gpui::test]
     fn disconnect_discards_pending_input_and_preserves_remote_identity(cx: &mut TestAppContext) {
