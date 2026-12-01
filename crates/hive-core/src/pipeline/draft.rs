@@ -16,7 +16,7 @@ pub struct PendingLaunch {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchDraft {
     /// Host of the owning project and all its repository bindings.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::host::Host::is_local")]
     pub host: crate::host::Host,
     /// Project owning the composer.
     #[serde(with = "crate::path_encoding::persisted")]

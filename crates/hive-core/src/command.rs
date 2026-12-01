@@ -499,7 +499,7 @@ pub(crate) fn inheritable_descriptor() -> std::os::fd::OwnedFd {
 }
 
 /// Supervise SSH whose stdin/stdout have already been connected to a local socket.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", test))]
 pub(crate) fn relay(
     command: Command,
     cancellation: &Cancellation,

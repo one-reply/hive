@@ -12,6 +12,7 @@ from pathlib import Path
 import pty
 import select
 import shlex
+import shutil
 import socket
 import struct
 import subprocess
@@ -153,6 +154,18 @@ def smoke(root, binary, ssh):
     git("push", "origin", "main")
     assert git("rev-parse", "HEAD") == run(["git", "--git-dir", bare, "rev-parse", "main"])
 
+    # A cut request cannot change a file. A lost acknowledgement can hide a completed save.
+    interrupted_path = b64("dir01/source")
+    old = request("read", path=interrupted_path)["Ok"]["value"]
+    edit = frame(dict(operation="save", root=b64(repo), path=interrupted_path,
+                      expected=old, text="saved with no acknowledgement\n"))
+    cut = subprocess.run(command(binary), input=edit[:-1], capture_output=True, timeout=10)
+    assert cut.returncode and request("read", path=interrupted_path)["Ok"]["value"] == old
+    subprocess.run(command(binary), input=edit, stdout=subprocess.DEVNULL, check=True, timeout=10)
+    actual = request("read", path=interrupted_path)["Ok"]["value"]
+    assert base64.b64decode(actual) == b"saved with no acknowledgement\n"
+    assert "Err" in request("save", path=interrupted_path, expected=old, text="stale draft")
+
     with subprocess.Popen(command(binary, "--watch"), stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         proc.stdin.write(frame(b64(repo)))
         proc.stdin.flush()
@@ -181,7 +194,7 @@ def smoke(root, binary, ssh):
     git("worktree", "add", "--detach", linked, "HEAD")
     recorded, child_pid = root / "typed", root / "foreground-pid"
     next_helper = root / "hive-remote-next-version"
-    os.link(binary, next_helper)
+    shutil.copy2(binary, next_helper)
     # The shell and its foreground TUI have different groups. The TUI ignores hangup so
     # explicit Stop must reap it even after its login shell has exited.
     job = """import os, signal, sys
@@ -231,6 +244,9 @@ else:
                 proc.wait(timeout=10)
                 os.close(master)
         assert recorded.read_text() == "once\n"
+        if Path("/proc/self/stat").is_file():
+            observed = json.loads(helper("pty", "observe", identity))
+            assert observed == [[identity, {"agent": None, "conversation": None}]]
         busy = subprocess.run(remove, capture_output=True, timeout=10)
         assert busy.returncode and b"running remote terminal" in busy.stderr and linked.is_dir()
     finally:
@@ -242,22 +258,15 @@ else:
     run(remove)
     assert not linked.exists()
     if ssh:
-        with socket.socket() as server:
-            server.bind(("127.0.0.1", 0))
-            server.listen()
-            server.settimeout(8)
-            proc = subprocess.Popen([*ssh, "-W", f"127.0.0.1:{server.getsockname()[1]}", "127.0.0.1"],
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-            try:
-                proc.stdin.write(b"ping")
-                proc.stdin.flush()
-                with server.accept()[0] as peer:
-                    assert peer.recv(4) == b"ping"
-                    peer.sendall(b"pong")
-                assert proc.stdout.read(4) == b"pong"
-            finally:
-                proc.stdin.close()
-                proc.wait(timeout=10)
+        subprocess.run(
+            ["cargo", "test", "--locked", "-p", "hive-core", "--no-default-features",
+             "--features", "remote-helper", "--lib", "host::port::lifecycle::openssh_forward_lifecycle",
+             "--", "--ignored", "--exact"],
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "HIVE_TEST_SSH_OPTIONS": json.dumps(ssh[1:])},
+            check=True,
+            timeout=300,
+        )
 
 
 if __name__ == "__main__":

@@ -52,6 +52,22 @@ pub struct Workspace {
     pub projects: Vec<ProjectWorkspace>,
 }
 
+impl Workspace {
+    /// Whether restoring this snapshot would reconnect the pane on this host.
+    pub fn contains_remote_pty(&self, host: &Host, id: &crate::remote::pty::Id) -> bool {
+        self.projects.iter().filter(|p| &p.host == host).any(|p| {
+            p.layout.as_ref().is_some_and(|layout| {
+                layout.any(&|tabs| {
+                    tabs.items.iter().any(|tab| {
+                        matches!(tab, Tab::Terminal { panes, .. }
+                        if panes.any(&|pane| pane.remote_pty.as_ref() == Some(id)))
+                    })
+                })
+            })
+        })
+    }
+}
+
 /// One project's tabs and the selection that last accompanied them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectWorkspace {
@@ -118,6 +134,14 @@ pub enum Layout<T> {
 }
 
 impl<T> Layout<T> {
+    fn any(&self, predicate: &impl Fn(&T) -> bool) -> bool {
+        match self {
+            Self::Leaf { value } => predicate(value),
+            Self::Split { children, .. } => children.iter().any(|node| node.any(predicate)),
+            Self::Unknown => false,
+        }
+    }
+
     /// Maps surviving leaves and collapses empty or single-child splits.
     pub fn filter_map<U>(&self, map: &mut impl FnMut(&T) -> Option<U>) -> Option<Layout<U>> {
         match self {

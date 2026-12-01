@@ -40,11 +40,19 @@ impl Forward {
         let Host::Ssh { target } = host else {
             return Err(io::Error::other("select an SSH project to forward a port"));
         };
+        let target = target.clone();
+        Self::with_channels(preferred, move || channel(&target, remote), status)
+    }
+
+    fn with_channels(
+        preferred: NonZeroU16,
+        channel: impl Fn() -> Command + Send + 'static,
+        status: impl Fn(Option<String>) + Send + Sync + 'static,
+    ) -> io::Result<Self> {
         let listener = listen(preferred.get())?;
         let local = listener.local_addr()?.port();
         let (wake, closed) = UnixStream::pair()?;
         let cancel = Arc::new(Cancellation::default());
-        let target = target.clone();
         let stop = cancel.clone();
         let status = Arc::new(status);
         thread::Builder::new()
@@ -86,7 +94,7 @@ impl Forward {
                         continue;
                     }
                     let (cancel, report) = (stop.clone(), status.clone());
-                    let cmd = channel(&target, remote);
+                    let cmd = channel();
                     match thread::Builder::new()
                         .name("ssh port connection".into())
                         .spawn(move || {
@@ -171,3 +179,6 @@ mod tests {
         assert!(args.contains(&"ClearAllForwardings=yes"));
     }
 }
+
+#[cfg(test)]
+mod lifecycle;

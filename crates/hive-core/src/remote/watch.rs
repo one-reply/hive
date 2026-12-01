@@ -223,8 +223,26 @@ fn uninteresting(path: &std::path::Path) -> bool {
 
 #[cfg(all(test, feature = "remote-helper"))]
 mod tests {
-    use super::uninteresting;
+    use super::{Changes, uninteresting};
     use std::path::Path;
+
+    #[test]
+    fn a_folder_invalidation_is_selective_and_overflow_reconciles_every_document() {
+        let root = Path::new("/worktree");
+        let mut delta = Changes::default();
+        delta.add(root, &root.join("src"));
+        assert!(delta.affects(Path::new("src/file")));
+        assert!(!delta.affects(Path::new("src-other/file")));
+        for i in 0..129 {
+            delta.add(root, &root.join(i.to_string()));
+        }
+        assert!(delta.affects(Path::new("anywhere")));
+        assert!(delta.paths.is_empty());
+        let mut linked_git = Changes::default();
+        linked_git.add(root, Path::new("/repository/.git/HEAD"));
+        assert!(linked_git.affects(Path::new("README.md")));
+    }
+
     #[test]
     fn intermediate_writes_are_quiet_but_git_refs_and_source_locks_refresh() {
         for p in [

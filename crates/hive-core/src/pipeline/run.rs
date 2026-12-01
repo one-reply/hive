@@ -72,7 +72,7 @@ pub struct Run {
     /// Stable run identity.
     pub(super) id: u64,
     /// SSH identity on this client. Runs saved before SSH support belong to this Mac.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::host::Host::is_local")]
     pub(super) host: crate::host::Host,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pending_launch: Option<draft::PendingLaunch>,

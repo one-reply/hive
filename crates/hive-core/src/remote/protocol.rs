@@ -253,7 +253,7 @@ impl Failure {
         let error = FileError::Io {
             operation: "access remote file",
             path: self.path.clone(),
-            source: io::Error::new(kind, format!("{host:?}: {}", self.message)),
+            source: io::Error::new(kind, format!("{host}: {}", self.message)),
         };
         if matches!(self.kind, FailureKind::PartialDelete) {
             FileError::PartialDelete {

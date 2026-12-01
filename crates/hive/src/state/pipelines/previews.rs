@@ -292,6 +292,17 @@ mod tests {
         );
         assert!(
             previews
+                .resolved(
+                    &Host::Ssh {
+                        target: "builder".into()
+                    },
+                    "/repo".as_ref(),
+                    "abc"
+                )
+                .is_none()
+        );
+        assert!(
+            previews
                 .resolved(&Host::Local, "/other".as_ref(), "abc")
                 .is_none()
         );

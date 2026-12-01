@@ -39,7 +39,7 @@ pub(crate) enum SessionEvent {
 
 pub(crate) struct TerminalSession {
     pub(crate) remote_pty: Option<hive_core::remote::pty::Id>,
-    remote_stopping: std::sync::Arc<std::sync::Mutex<bool>>,
+    remote_launch: std::sync::Arc<std::sync::Mutex<RemoteLaunch>>,
     pub(crate) host: Host,
     pub(crate) status: SessionStatus,
     pub(crate) title: Option<String>,
@@ -71,6 +71,14 @@ pub(crate) struct TerminalSession {
     pub(crate) written: Vec<u8>,
 }
 
+#[derive(Default)]
+enum RemoteLaunch {
+    #[default]
+    Preparing,
+    MayBeRunning,
+    Stopped,
+}
+
 impl EventEmitter<SessionEvent> for TerminalSession {}
 
 impl TerminalSession {
@@ -89,7 +97,7 @@ impl TerminalSession {
     #[cfg(test)]
     fn with_status_for_test(status: SessionStatus) -> Self {
         Self {
-            remote_stopping: Default::default(),
+            remote_launch: Default::default(),
             remote_pty: None,
             host: Host::Local,
             status,
@@ -156,9 +164,22 @@ impl TerminalSession {
             existing.or_else(|| Some(hive_core::remote::pty::Id::fresh()))
         };
         let remote_identity = remote_pty.clone();
-        let remote_stopping = std::sync::Arc::new(std::sync::Mutex::new(false));
-        let launch_gate = remote_stopping.clone();
-        let starting = AppState::get(cx).terminals.begin();
+        let remote_launch = std::sync::Arc::new(std::sync::Mutex::new(if restoring {
+            RemoteLaunch::MayBeRunning
+        } else {
+            RemoteLaunch::Preparing
+        }));
+        let launch_gate = remote_launch.clone();
+        let checkpoint = remote_identity
+            .as_ref()
+            .filter(|_| connect && !restoring)
+            .map(|id| {
+                AppState::get(cx)
+                    .store
+                    .read(cx)
+                    .remote_pty_checkpoint(&host, id)
+            });
+        let terminals = AppState::get(cx).terminals.clone();
         let directory = cwd.clone();
         let endpoint = AppState::get(cx).agents.read(cx).endpoint();
         let terminal_id = cx.entity_id().as_u64();
@@ -168,13 +189,13 @@ impl TerminalSession {
         let resume = launch.as_ref().and_then(Launch::session).cloned();
         let remote_host = host.clone();
         let owning_worktree = worktree.clone();
-        let start = cx.background_executor().spawn(async move {
+        let open = async move {
             if !connect {
                 return Err(
                     "SSH session is disconnected. Open a new SSH session to continue.".to_owned(),
                 );
             }
-            let Some(starting) = starting else {
+            let Some(starting) = terminals.begin() else {
                 return Err("Hive is shutting down".to_owned());
             };
             let report_grant = if pipeline {
@@ -198,8 +219,8 @@ impl TerminalSession {
             let result = if let Some(id) = remote_identity {
                 use hive_core::remote::pty;
                 let cancel = hive_core::command::Cancellation::default();
-                let stopping = launch_gate.lock().unwrap_or_else(|e| e.into_inner());
-                if *stopping {
+                let mut launch_state = launch_gate.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(*launch_state, RemoteLaunch::Stopped) {
                     return Err("Remote terminal was stopped before launch.".into());
                 }
                 if restoring {
@@ -218,6 +239,7 @@ impl TerminalSession {
                         .into_iter()
                         .flat_map(|(_, args)| args.iter().map(String::as_str))
                         .collect();
+                    *launch_state = RemoteLaunch::MayBeRunning;
                     pty::start(
                         &remote_host,
                         &id,
@@ -289,10 +311,26 @@ impl TerminalSession {
             result
                 .map(|terminal| Some((terminal, report_grant)))
                 .map_err(|error| error.to_string())
-        });
+        };
         let registered_worktree = worktree.clone();
         let start = cx.spawn(async move |this, cx| {
-            let result = start.await;
+            if let Some(checkpoint) = checkpoint
+                && let Err(error) = checkpoint.recv().await
+                    .unwrap_or_else(|_| Err("Workspace writer stopped".into()))
+            {
+                let _ = this.update(cx, |this, cx| {
+                    tracing::warn!(%error, "could not save remote terminal before start");
+                    this.remote_pty = None;
+                    this.exited = true;
+                    this.status = SessionStatus::Failed(format!(
+                        "Could not save this terminal for reconnect. {error}"
+                    ));
+                    cx.emit(SessionEvent::DirectoryChanged);
+                    cx.notify();
+                });
+                return;
+            }
+            let result = cx.background_executor().spawn(open).await;
             // If the view closed while spawning, dropping the result closes the late PTY.
             let _ = this.update(cx, |this, cx| {
                 this.status = match result {
@@ -352,7 +390,7 @@ impl TerminalSession {
         });
         Self {
             remote_pty,
-            remote_stopping,
+            remote_launch,
             host,
             status: SessionStatus::Starting,
             title: None,
@@ -455,11 +493,14 @@ impl TerminalSession {
     pub(crate) fn stop_remote(&self, cx: &App) -> Option<Task<Result<(), String>>> {
         let id = self.remote_pty.clone()?;
         let host = self.host.clone();
-        let gate = self.remote_stopping.clone();
+        let gate = self.remote_launch.clone();
         Some(cx.background_executor().spawn(async move {
-            let mut stopping = gate.lock().unwrap_or_else(|e| e.into_inner());
-            *stopping = true;
-            hive_core::remote::pty::stop(&host, &id, &Default::default())
+            let mut launch = gate.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(*launch, RemoteLaunch::MayBeRunning) {
+                hive_core::remote::pty::stop(&host, &id, &Default::default())?;
+            }
+            *launch = RemoteLaunch::Stopped;
+            Ok(())
         }))
     }
 
@@ -577,5 +618,36 @@ impl TerminalSession {
         if let Some(text) = self.terminal().and_then(Terminal::selected_text) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Host, Input, Terminal, TerminalSession, TerminalSize};
+    use gpui_kit as gpui;
+    use gpui_kit::{AppContext as _, TestAppContext};
+
+    #[gpui::test]
+    fn disconnect_discards_pending_input_and_preserves_remote_identity(cx: &mut TestAppContext) {
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let session = cx.new(|_| TerminalSession::for_test(terminal));
+        session.update(cx, |session, cx| {
+            session
+                .pending_input
+                .push_back(Input::Bytes(b"run\n".to_vec()));
+            session.detach_remote(cx);
+            assert!(!session.exited);
+            assert_eq!(session.pending_input.len(), 1);
+
+            let id = hive_core::remote::pty::Id::fresh();
+            session.host = Host::Ssh {
+                target: "fixture".into(),
+            };
+            session.remote_pty = Some(id.clone());
+            session.detach_remote(cx);
+            assert!(session.exited);
+            assert!(session.pending_input.is_empty());
+            assert_eq!(session.remote_pty, Some(id));
+        });
     }
 }

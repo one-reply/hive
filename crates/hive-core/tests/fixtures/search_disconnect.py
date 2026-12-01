@@ -12,8 +12,8 @@ import tempfile
 MAGIC = b"HIVE-REMOTE\n"
 
 
-def start(root, env):
-    query = dict(operation="search", root=base64.b64encode(os.fsencode(root)).decode(),
+def start(root, env, operation="search"):
+    query = dict(operation=operation, root=base64.b64encode(os.fsencode(root)).decode(),
                  folder="", query=dict(text="needle"), buffers=[],
                  scope=dict(exclusions=[], include_ignored=False))
     payload = json.dumps(dict(version=1, value=query)).encode()
@@ -44,20 +44,21 @@ with tempfile.TemporaryDirectory() as temporary:
     git.write_text('#!/bin/sh\nexec 3>"$READY"\nprintf ready >&3\nread value < "$HOLD"\n')
     git.chmod(0o700)
     env = dict(os.environ, PATH=str(tools), READY=str(ready), HOLD=str(hold))
-    reader = os.open(ready, os.O_RDONLY | os.O_NONBLOCK)
-    child = start(root, env)
-    try:
-        assert select.select([reader], [], [], 5)[0]
-        assert os.read(reader, 5) == b"ready"
-        disconnect(child)
-        # Git still held the writer until its process group was killed.
-        assert select.select([reader], [], [], 5)[0]
-        assert os.read(reader, 1) == b""
-    finally:
-        os.close(reader)
-        if child.poll() is None:
-            child.kill()
-            child.wait()
+    for operation in ("index", "search"):
+        reader = os.open(ready, os.O_RDONLY | os.O_NONBLOCK)
+        child = start(root, env, operation)
+        try:
+            assert select.select([reader], [], [], 5)[0]
+            assert os.read(reader, 5) == b"ready"
+            disconnect(child)
+            # Git still held the writer until its process group was killed.
+            assert select.select([reader], [], [], 5)[0]
+            assert os.read(reader, 1) == b""
+        finally:
+            os.close(reader)
+            if child.poll() is None:
+                child.kill()
+                child.wait()
 
     # Thousands of max-size regular files backed by one inode. The first hit synchronizes
     # the disconnection with the scanning phase; all remaining input has no matching line.
@@ -68,7 +69,8 @@ with tempfile.TemporaryDirectory() as temporary:
     data.write_bytes(b"a" * (1024 * 1024))
     for ix in range(4096):
         os.link(data, repo / f"z{ix:04}")
-    child = start(repo, dict(os.environ, GIT_CEILING_DIRECTORIES=str(root)))
+    child = start(repo, dict(os.environ, GIT_CEILING_DIRECTORIES=str(root),
+                             GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
     try:
         assert child.stdout.read(len(MAGIC)) == MAGIC
         size = struct.unpack(">I", child.stdout.read(4))[0]

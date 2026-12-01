@@ -19,7 +19,7 @@ pub fn serve(reader: &mut impl Read, writer: &mut impl Write) -> Result<(), Erro
     serve_connected(reader, writer, |_| Ok(()))
 }
 
-/// Handle one request, installing the disconnect watcher only for a read-only content scan.
+/// Handle one request, installing the disconnect watcher only for read-only file and content searches.
 /// The caller controls the lifetime of the one-shot process that owns the scan workers.
 pub fn serve_connected(
     reader: &mut impl Read,
@@ -27,13 +27,15 @@ pub fn serve_connected(
     watch_search: impl FnOnce(std::sync::Arc<crate::command::Cancellation>) -> std::io::Result<()>,
 ) -> Result<(), Error> {
     let request = protocol::read(reader)?;
-    if let Request::Search(query) = request {
-        let cancel = std::sync::Arc::default();
+    let cancel = std::sync::Arc::default();
+    if matches!(request, Request::Search(_) | Request::Index { .. }) {
         watch_search(std::sync::Arc::clone(&cancel))
             .map_err(|e| Error::Connection(e.to_string()))?;
+    }
+    if let Request::Search(query) = request {
         return super::search::serve(&query, writer, &cancel);
     }
-    let response: Result<Response, Failure> = dispatch(request).map_err(Into::into);
+    let response: Result<Response, Failure> = dispatch(request, &cancel).map_err(Into::into);
     let output = match protocol::encode(&response) {
         Ok(output) => output,
         Err(_) if matches!(response, Ok(Response::Tree { .. })) => {
@@ -46,7 +48,10 @@ pub fn serve_connected(
         .map_err(|e| Error::Protocol(e.to_string()))
 }
 
-fn dispatch(request: Request) -> Result<Response, FileError> {
+fn dispatch(
+    request: Request,
+    cancel: &crate::command::Cancellation,
+) -> Result<Response, FileError> {
     let host = &Host::Local;
     Ok(match request {
         #[cfg(feature = "remote-helper")]
@@ -73,7 +78,7 @@ fn dispatch(request: Request) -> Result<Response, FileError> {
             }
         }
         Request::Index { root, scope } => {
-            Response::Index(scope.list(&files::Access::new(host, &Default::default()), &root)?)
+            Response::Index(scope.list(&files::Access::new(host, cancel), &root)?)
         }
         Request::Search(_) => {
             return Err(files::unsupported(
@@ -205,23 +210,29 @@ mod tests {
         };
         fs::write(root.join(&path), b"external").unwrap();
         assert!(matches!(
-            dispatch(Request::Save {
-                root: root.clone(),
-                path: path.clone(),
-                expected: base,
-                text: "mine".into()
-            }),
+            dispatch(
+                Request::Save {
+                    root: root.clone(),
+                    path: path.clone(),
+                    expected: base,
+                    text: "mine".into()
+                },
+                &Default::default()
+            ),
             Err(FileError::Conflict(_))
         ));
         fs::write(root.join("existing"), b"keep").unwrap();
         assert!(
-            dispatch(Request::Mutate {
-                root: root.clone(),
-                path: path.clone(),
-                mutation: Mutation::Move {
-                    to: "existing".into()
-                }
-            })
+            dispatch(
+                Request::Mutate {
+                    root: root.clone(),
+                    path: path.clone(),
+                    mutation: Mutation::Move {
+                        to: "existing".into()
+                    }
+                },
+                &Default::default()
+            )
             .is_err()
         );
         assert_eq!(fs::read(root.join("existing")).unwrap(), b"keep");

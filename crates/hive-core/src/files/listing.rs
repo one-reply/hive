@@ -121,8 +121,8 @@ pub fn list_files(
 /// Append a local Git worktree's ignored files to `index`, behind the files it already holds,
 /// so they never displace them at the index limit. Ignored folders are walked without entering
 /// the ones `skip` matches: build output is reachable without crossing `node_modules`.
-/// A plain folder keeps its index, whose walk already lists everything; so does a remote host,
-/// whose helper has no such listing yet.
+/// A plain folder keeps its index, whose walk already lists everything. For an SSH project
+/// the helper calls this function on its own local checkout.
 pub fn add_ignored_files(
     host: &Host,
     root: &Path,

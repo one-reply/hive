@@ -387,9 +387,6 @@ impl Pipelines {
         change: impl FnOnce(&mut Run) -> Result<(), String>,
     ) -> Result<(), String> {
         self.ensure_reports_saved(id)?;
-        if !self.run(id, cx)?.host().is_local() {
-            return Err("Remote changes require a decision acknowledged by the SSH host.".into());
-        }
         let before = self.run(id, cx)?.phase();
         let saved = self.apply_change(id, cx, change)?;
         let run = self.run(id, cx)?;
@@ -407,6 +404,9 @@ impl Pipelines {
         change: impl FnOnce(&mut Run) -> Result<(), String>,
     ) -> Result<Checkpoint, String> {
         let mut run = self.run(id, cx)?.clone();
+        if !run.host().is_local() {
+            return Err("Remote changes require a decision acknowledged by the SSH host.".into());
+        }
         let previous = run.phase();
         if let Err(error) = change(&mut run) {
             tracing::warn!(run = id, phase = ?previous, %error, "pipeline transition rejected");

@@ -98,3 +98,38 @@ fn snapshot_wire_uses_base64_and_preserves_bom_crlf() {
             .is_err()
     );
 }
+
+#[test]
+fn batched_listing_stays_within_the_requested_folders_and_has_exactly_one_root() {
+    let request = Request::Tree {
+        root: "/project".into(),
+        expanded: vec!["src".into()],
+    };
+    let folder = |path: &str, children: &[&str]| Folder {
+        path: path.into(),
+        entries: children
+            .iter()
+            .map(|name| Entry {
+                path: name.into(),
+                directory: false,
+                unsupported: false,
+            })
+            .collect(),
+    };
+    let response = |folders| Response::Tree {
+        folders,
+        errors: vec![],
+    };
+    assert!(accepts(
+        &request,
+        &response(vec![folder("", &["src"]), folder("src", &["src/main.rs"])])
+    ));
+    for folders in [
+        vec![folder("src", &[])],
+        vec![folder("", &[]), folder("", &[])],
+        vec![folder("", &[]), folder("other", &[])],
+        vec![folder("", &[]), folder("src", &["../elsewhere"])],
+    ] {
+        assert!(!accepts(&request, &response(folders)));
+    }
+}

@@ -47,6 +47,12 @@ pub struct Store {
 
 pub(super) type Checkpoint = async_channel::Receiver<Result<(), String>>;
 
+fn unavailable_checkpoint() -> Checkpoint {
+    let (send, recv) = async_channel::bounded(1);
+    let _ = send.try_send(Err("Workspace state cannot be saved".into()));
+    recv
+}
+
 pub(crate) struct SaveError(pub(crate) String);
 impl EventEmitter<SaveError> for Store {}
 
@@ -125,9 +131,21 @@ impl Store {
         {
             return writer.checkpoint(self.state.clone());
         }
-        let (send, recv) = async_channel::bounded(1);
-        let _ = send.try_send(Err("Workspace state cannot be saved".into()));
-        recv
+        unavailable_checkpoint()
+    }
+
+    /// Wait for a written layout from which this host's terminal can be recovered.
+    pub(super) fn remote_pty_checkpoint(
+        &self,
+        host: &Host,
+        id: &hive_core::remote::pty::Id,
+    ) -> Checkpoint {
+        if !self.stopping
+            && let Some(writer) = &self.writer
+        {
+            return writer.wait_for_pane(host, id);
+        }
+        unavailable_checkpoint()
     }
 
     pub(crate) fn set_reviewed(

@@ -156,7 +156,7 @@ fn request_once(
 fn unfinished(host: &Host, request: &Request, error: &command::Error) -> Error {
     if error.never_started() {
         return Error::Connection(format!(
-            "{host:?}: {error}. The request was not sent; nothing changed on the host."
+            "{host}: {error}. The request was not sent; nothing changed on the host."
         ));
     }
     transport_error(host, request, error.to_string())
@@ -175,17 +175,20 @@ fn transport_error(host: &Host, request: &Request, message: String) -> Error {
             "Check the connection. If authentication is needed, connect using ssh in a terminal first."
         }
     };
-    Error::Connection(format!("{host:?}: {message}. {guidance}"))
+    Error::Connection(format!("{host}: {message}. {guidance}"))
 }
 
 fn file_error(host: &Host, path: &Path, error: Error) -> FileError {
-    match error {
-        Error::File(error) => error,
-        error => FileError::Io {
-            operation: "access remote file",
-            path: path.into(),
-            source: io::Error::other(format!("{host:?}: {error}")),
-        },
+    let source = match error {
+        Error::File(error) => return error,
+        // SSH and installer diagnostics already identify their target when appropriate.
+        Error::Connection(message) => io::Error::other(message),
+        error => io::Error::other(format!("{host}: {error}")),
+    };
+    FileError::Io {
+        operation: "access remote file",
+        path: path.into(),
+        source,
     }
 }
 
@@ -205,6 +208,20 @@ mod tests {
             path: "notes.txt".into(),
             mutation: Mutation::Delete,
         }
+    }
+
+    #[test]
+    fn file_errors_display_the_ssh_target_once_without_debug_formatting() {
+        let path = Path::new("/app/notes");
+        let text = file_error(
+            &host(),
+            path,
+            unfinished(&host(), &delete(), &command::Error::TimedOut),
+        )
+        .to_string();
+        assert_eq!(text.matches("devbox").count(), 1);
+        assert!(text.contains("/app/notes"));
+        assert!(!text.contains("Ssh {"), "{text}");
     }
 
     #[test]

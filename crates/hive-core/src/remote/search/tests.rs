@@ -88,9 +88,13 @@ fn streamed_search_matches_local_scope_overlays_and_navigation_without_shipping_
         super::super::service::serve(&mut input.as_slice(), &mut wire).unwrap();
         assert!(!String::from_utf8_lossy(&wire).contains("unsaved tab"));
         assert!(!String::from_utf8_lossy(&wire).contains("stale needle"));
-        let mut client = query.clone();
-        client.root = root.join("path-that-does-not-exist-on-this-machine");
-        let (found, remote) = decode(&client, &wire);
+        // The helper has finished. Give the client different disk contents at exactly
+        // the same absolute path to catch any local re-index or fallback read.
+        fs::write(root.join("src/a"), "client file without a match").unwrap();
+        let (found, remote) = decode(&query, &wire);
+        let host_file = found.iter().find(|f| f.path == Path::new("src/a")).unwrap();
+        assert_eq!(host_file.lines[0].preview, "a needle");
+        fs::write(root.join("src/a"), "a needle").unwrap();
         assert_eq!((found.as_slice(), remote), (local.as_slice(), summary));
         let paths: Vec<_> = found.iter().map(|f| f.path.to_str().unwrap()).collect();
         assert_eq!(paths.contains(&"src/build/output"), include_ignored);

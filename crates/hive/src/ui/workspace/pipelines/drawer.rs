@@ -160,7 +160,7 @@ impl Workspace {
         panel.update(cx, |view, cx| view.show_draft(window, cx));
     }
 
-    /// Selects local project `owner` and opens its panel. `None` for a project that was
+    /// Selects the host’s project at `owner` and opens its panel. `None` for a project that was
     /// removed from Hive: showing its panel would leave the current project's on screen.
     fn reveal_pipeline_panel(
         &mut self,

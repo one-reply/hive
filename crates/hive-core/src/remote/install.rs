@@ -197,7 +197,7 @@ fn run(
     .map_err(connection)?;
     if output.code != Some(0) {
         return Err(connection(format!(
-            "{host:?}: {}. Connect with ssh in a terminal to confirm the host key and unlock your key.",
+            "{host}: {}. Connect with ssh in a terminal to confirm the host key and unlock your key.",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
