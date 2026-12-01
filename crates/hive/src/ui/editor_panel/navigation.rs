@@ -51,7 +51,10 @@ fn breadcrumb_trail(
     let root_name = root.file_name().unwrap_or(root.as_os_str());
     let displayed_path = Path::new(root_name).join(path);
     let location = match symbol {
-        Some(symbol) => format!("File location, {}, symbol {symbol}", displayed_path.display()),
+        Some(symbol) => format!(
+            "File location, {}, symbol {symbol}",
+            displayed_path.display()
+        ),
         None => format!("File location, {}", displayed_path.display()),
     };
     let mut row = h_flex()
