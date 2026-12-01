@@ -352,7 +352,7 @@ impl RunView {
                 )
         });
     }
-    pub(super) fn decide(&self, r: &Run, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn review_findings(&self, r: &Run, w: &mut Window, cx: &mut Context<Self>) {
         let gate = r.phase();
         let Phase::Decision(review) = gate else {
             return;
@@ -373,16 +373,15 @@ impl RunView {
         let view = cx.weak_entity();
         let apply: Apply = Rc::new(move |choice, reason, cx| {
             let result = AppState::get(cx).pipelines.clone().update(cx, |p, cx| {
-                p.edit(id, cx, |r| {
-                    if r.phase() != gate || r.findings() != findings {
-                        return Err("Findings changed. Reopen the decision.".into());
-                    }
-                    match choice {
-                        Choice::Repair => r.retry_gate(&reason),
-                        Choice::Dismiss(index) => r.dismiss_finding(index, &reason),
-                    }
-                    .map_err(|error| error.to_string())
-                })
+                let run = p.run(id, cx)?;
+                if run.phase() != gate || run.findings() != findings {
+                    return Err("Findings changed. Reopen the decision.".into());
+                }
+                let decision = match choice {
+                    Choice::Repair => Decision::RetryGate(reason),
+                    Choice::Dismiss(index) => Decision::Dismiss(index, reason),
+                };
+                p.decide(id, decision, cx)
             });
             let _ = view.update(cx, |this, cx| {
                 this.error = result.err();

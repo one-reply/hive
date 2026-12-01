@@ -10,7 +10,7 @@ impl RunView {
         placeholder: &'static str,
         w: &mut Window,
         cx: &mut Context<Self>,
-        decide: impl Fn(&mut Run, String) -> Result<(), String> + 'static,
+        decide: impl Fn(String) -> Decision + 'static,
     ) {
         let input = area("", placeholder, w, cx);
         let view = cx.weak_entity();
@@ -30,7 +30,7 @@ impl RunView {
                                 return false;
                             }
                             let decide = decide.clone();
-                            let _ = view.update(cx, |v, cx| v.edit(cx, move |r| decide(r, note)));
+                            let _ = view.update(cx, |v, cx| v.decide(decide(note), cx));
                             true
                         }),
                 )

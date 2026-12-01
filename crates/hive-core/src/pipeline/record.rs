@@ -15,7 +15,25 @@ impl Run {
     pub fn id(&self) -> u64 {
         self.id
     }
-    /// Local project that owns this task in the sidebar.
+    /// Host of the owner and every repository participating in this run.
+    pub fn host(&self) -> &crate::host::Host {
+        &self.host
+    }
+    /// Bind a newly constructed run before its initial checkpoint.
+    pub fn on_host(mut self, host: crate::host::Host) -> Self {
+        self.host = host;
+        self
+    }
+    /// Save a pristine copy of the exact user-approved bindings until the first SSH reply.
+    pub fn awaiting_submission(mut self, options: super::draft::PendingLaunch) -> Self {
+        self.pending_launch = Some(options);
+        self
+    }
+    /// The original options when the desktop has yet to confirm this run on its SSH host.
+    pub fn pending_launch(&self) -> Option<&super::draft::PendingLaunch> {
+        self.pending_launch.as_ref()
+    }
+    /// Project that owns this task in the sidebar.
     pub fn owner(&self) -> &Path {
         &self.owner
     }

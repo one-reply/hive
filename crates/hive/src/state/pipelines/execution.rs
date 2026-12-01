@@ -1,7 +1,6 @@
 //! Persist the next intent before a checkout, command or terminal is allowed to start.
 use super::*;
-use hive_core::agent::launch::{Launch, validate_pipeline_profile};
-use hive_core::pipeline::CommandResult;
+use hive_core::pipeline::execution::{self, Work};
 use runtime::Failure;
 
 /// Whether the run has a step for Hive to start: an agent's attempt or a command of its own.
@@ -18,32 +17,11 @@ pub(super) fn replaces_failure(before: Phase, after: Phase, has_work: bool) -> b
     before != after || has_work
 }
 
-/// Blocking: the paths the reviewed `trees` change, for a recipe with a review limited to
-/// some paths. `None` when no review asks or the paths cannot be listed; every review then
-/// runs, which is the safe reading of a condition nobody could judge.
-fn reviewed_paths(run: &Run, trees: &[String]) -> Option<Vec<String>> {
-    if !run.template().has_review_conditions() {
-        return None;
-    }
-    workspace::reviewed_paths(run.id(), run.lanes(), trees)
-        .inspect_err(|error| {
-            tracing::warn!(run = run.id(), %error, "changed paths unreadable; no review is skipped");
-        })
-        .ok()
-}
-
-enum Work {
-    Prepared(Vec<usize>, PathBuf),
-    Checked(Vec<CommandResult>, Option<String>),
-    Regression(hive_core::pipeline::workspace::RegressionResult),
-    Dispatch,
-    /// The fingerprint and trees of the pass about to be reviewed, with the paths they
-    /// change when a review of the recipe is limited to some and they could be listed.
-    ReviewRevision(String, Vec<String>, Option<Vec<String>>),
-}
-
 impl Pipelines {
     pub(super) fn schedule(&mut self, id: u64, saved: Checkpoint, cx: &mut Context<Self>) {
+        if self.run(id, cx).is_ok_and(|r| !r.host().is_local()) {
+            return;
+        }
         let generation = self.next_job();
         self.runtime_mut(id).generation = generation;
         cx.notify();
@@ -115,58 +93,7 @@ impl Pipelines {
                         .into(),
                 );
             }
-            if let Some((index, lane)) = run
-                .lanes()
-                .iter()
-                .enumerate()
-                .find(|(_, l)| l.worktree.as_os_str().is_empty())
-            {
-                for profile in (!run.direct_start())
-                    .then_some(&run.template().planner.profile)
-                    .into_iter()
-                    .chain(run.template().reviews.iter().map(|s| &s.profile))
-                    .chain(run.lanes().iter().map(|l| &l.profile))
-                {
-                    validate_pipeline_profile(profile).map_err(|e| e.to_string())?;
-                    Launch::New(profile.agent)
-                        .check_executable(&Host::Local)
-                        .map_err(|e| e.to_string())?;
-                }
-                if cancel.is_cancelled() {
-                    return Err("Cancelled".into());
-                }
-                let (members, path) =
-                    workspace::prepare_lanes(&run, index, &cancel).map_err(|e| {
-                        format!("Preparing {} ({}): {e}", lane.name, lane.project.display())
-                    })?;
-                return Ok(Work::Prepared(members, path));
-            }
-            for lane in run.lanes() {
-                if cancel.is_cancelled() {
-                    return Err("Cancelled".into());
-                }
-                workspace::verify(id, lane).map_err(|e| e.to_string())?;
-            }
-            if run.phase() == Phase::Review(0) && run.review_revision().is_none() {
-                let (revision, trees) = workspace::reviewed_trees(id, run.lanes(), &cancel)
-                    .map_err(|e| e.to_string())?;
-                let changed = reviewed_paths(&run, &trees);
-                return Ok(Work::ReviewRevision(revision, trees, changed));
-            }
-            if matches!(run.phase(), Phase::Regression(_)) && run.has_command_work() {
-                return workspace::run_regression(&run, &cancel)
-                    .map(Work::Regression)
-                    .map_err(|e| e.to_string());
-            }
-            if matches!(run.phase(), Phase::Commands(_)) {
-                let before =
-                    workspace::revision(id, run.lanes(), &cancel).map_err(|e| e.to_string())?;
-                let checks = workspace::checks(run.lanes(), &cancel);
-                let after =
-                    workspace::revision(id, run.lanes(), &cancel).map_err(|e| e.to_string())?;
-                return Ok(Work::Checked(checks, (before == after).then_some(after)));
-            }
-            Ok(Work::Dispatch)
+            execution::advance(&run, &cancel)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -245,6 +172,13 @@ impl Pipelines {
     }
 
     pub(crate) fn retry(&mut self, id: u64, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.run(id, cx)?.host().is_local() {
+            if self.run(id, cx)?.pending_launch().is_some() {
+                let saved = self.store.read(cx).pipeline_checkpoint();
+                return self.submit_remote(id, saved, cx);
+            }
+            return self.decide(id, hive_core::remote::pipelines::Decision::Retry, cx);
+        }
         if self.error(id).is_none() {
             return Err("There is no interrupted work to retry.".into());
         }
@@ -300,6 +234,13 @@ impl Pipelines {
     }
 
     pub(crate) fn resume(&mut self, ticket: &Ticket, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.run(ticket.run, cx)?.host().is_local() {
+            return self.decide(
+                ticket.run,
+                hive_core::remote::pipelines::Decision::Retry,
+                cx,
+            );
+        }
         self.ensure_reports_saved(ticket.run)?;
         let run = self.run(ticket.run, cx)?;
         let session = run

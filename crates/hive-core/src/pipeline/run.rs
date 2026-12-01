@@ -71,7 +71,12 @@ pub struct StageTiming {
 pub struct Run {
     /// Stable run identity.
     pub(super) id: u64,
-    /// Local project that owns this task in the sidebar.
+    /// SSH identity on this client. Runs saved before SSH support belong to this Mac.
+    #[serde(default, skip_serializing_if = "crate::host::Host::is_local")]
+    pub(super) host: crate::host::Host,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pending_launch: Option<draft::PendingLaunch>,
+    /// Project that owns this task in the sidebar.
     #[serde(with = "crate::path_encoding::persisted")]
     pub(super) owner: PathBuf,
     #[serde(default)]
@@ -188,6 +193,8 @@ impl Run {
         let reviews = template.reviews.len();
         let mut run = Self {
             id,
+            host: crate::host::Host::Local,
+            pending_launch: None,
             owner,
             task,
             template,
@@ -323,13 +330,20 @@ impl Run {
     /// Prompt for an invocation, including the current plan and cross-repository context.
     /// Images pasted into the task are named by their files on this machine.
     pub fn prompt(&self, ticket: &Ticket) -> Result<String, Error> {
+        self.prompt_with_images(ticket, &super::images::directory())
+    }
+
+    /// Build this attempt's prompt with attachments on the execution host.
+    pub fn prompt_with_images(
+        &self,
+        ticket: &Ticket,
+        images: &std::path::Path,
+    ) -> Result<String, Error> {
         let prompt = self.stage_prompt(ticket)?;
-        Ok(
-            match super::images::for_agent(&prompt, &super::images::directory()) {
-                std::borrow::Cow::Owned(expanded) => expanded,
-                std::borrow::Cow::Borrowed(_) => prompt,
-            },
-        )
+        Ok(match super::images::for_agent(&prompt, images) {
+            std::borrow::Cow::Owned(expanded) => expanded,
+            std::borrow::Cow::Borrowed(_) => prompt,
+        })
     }
 
     fn stage_prompt(&self, ticket: &Ticket) -> Result<String, Error> {
@@ -420,6 +434,8 @@ impl Run {
     /// Check indices and identities before rendering or resuming an on-disk snapshot.
     pub(crate) fn valid_snapshot(&self) -> bool {
         if self.id == 0
+            || self.host.validate().is_err()
+            || (self.pending_launch.is_some() && (self.host.is_local() || self.phase != Phase::Planning || !self.timings.is_empty() || !self.history.is_empty()))
             || !self.owner.is_absolute()
             || self.lanes.is_empty()
             || [self.review_trees(), self.feedback_trees()]

@@ -23,6 +23,7 @@ pub(crate) use task::key_bindings as task_key_bindings;
 const COMPOSER_WIDTH: Pixels = px(800.);
 
 pub(super) struct LaunchForm {
+    host: Host,
     project: PathBuf,
     template: Template,
     parent: WeakEntity<PipelinePanel>,
@@ -47,6 +48,7 @@ pub(super) struct LaunchForm {
 }
 impl LaunchForm {
     pub(super) fn new(
+        host: Host,
         project: PathBuf,
         template: Template,
         parent: WeakEntity<PipelinePanel>,
@@ -89,6 +91,7 @@ impl LaunchForm {
             }),
         ];
         let pristine = hive_core::pipeline::draft::LaunchDraft {
+            host: host.clone(),
             owner: project.clone(),
             template: template.clone(),
             original: None,
@@ -100,6 +103,7 @@ impl LaunchForm {
             lanes: Vec::new(),
         };
         let mut this = Self {
+            host,
             project,
             template: template.clone(),
             parent,
@@ -128,7 +132,7 @@ impl LaunchForm {
 
     fn apply_template(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
         self.direct = false;
-        let projects = repositories(cx);
+        let projects = repositories(&self.host, cx);
         let mut old = std::mem::take(&mut self.bindings);
         let previous = std::mem::replace(&mut self.template, template);
         let defaults = default_projects(&self.template.lanes, &self.project, &projects);
@@ -138,8 +142,13 @@ impl LaunchForm {
                 binding.preset = preset.clone();
                 self.bindings.push(binding);
             } else {
-                self.bindings
-                    .push(Binding::new(preset.clone(), project, window, cx));
+                self.bindings.push(Binding::new(
+                    self.host.clone(),
+                    preset.clone(),
+                    project,
+                    window,
+                    cx,
+                ));
             }
         }
         // Repositories the user added survive a recipe change; only the old recipe's lanes go.
@@ -162,7 +171,7 @@ impl LaunchForm {
             profile: self.template.development.profile.clone(),
             ..Default::default()
         };
-        let binding = Binding::new(preset, Some(project), window, cx);
+        let binding = Binding::new(self.host.clone(), preset, Some(project), window, cx);
         binding.read(cx);
         self.bindings.push(binding);
         cx.notify();
@@ -183,7 +192,7 @@ impl LaunchForm {
 
     /// The name lane `index` has once it is bound to `project`.
     fn lane_name(&self, index: usize, project: &Path, cx: &App) -> String {
-        let repository = repositories(cx)
+        let repository = repositories(&self.host, cx)
             .into_iter()
             .find(|(path, _)| path == project)
             .map_or_else(|| path_name(project), |(_, name)| name);
@@ -311,7 +320,7 @@ impl LaunchForm {
     }
 
     fn repositories(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let projects = repositories(cx);
+        let projects = repositories(&self.host, cx);
         let add = options_menu(
             Button::new("add-pipeline-repo")
                 .small()

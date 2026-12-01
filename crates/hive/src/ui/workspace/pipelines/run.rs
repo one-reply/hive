@@ -9,6 +9,7 @@ use gpui_kit::component::{
 };
 use hive_core::agent::AgentStatus;
 use hive_core::pipeline::{Phase, Ticket};
+use hive_core::remote::pipelines::Decision;
 
 mod acceptance;
 mod changes;
@@ -109,6 +110,7 @@ impl RunView {
         let agents = app.agents.clone();
         let pull_requests = app.pull_requests.clone();
         let run = saved_run(store.read(cx), id).cloned().map(Rc::new);
+        pipelines.update(cx, |p, cx| p.refresh_remote(id, cx));
         let subscriptions = vec![
             cx.observe(&store, move |this, store, cx| {
                 let state = store.read(cx);
@@ -176,17 +178,17 @@ impl RunView {
             _subscriptions: subscriptions,
         }
     }
-    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Run) -> Result<(), String>) {
+    fn decide(&mut self, decision: hive_core::remote::pipelines::Decision, cx: &mut Context<Self>) {
         self.error = AppState::get(cx)
             .pipelines
             .clone()
-            .update(cx, |p, cx| p.edit(self.id, cx, f))
+            .update(cx, |p, cx| p.decide(self.id, decision, cx))
             .err();
         cx.notify();
     }
     fn approve(&mut self, cx: &mut Context<Self>) {
         if !self.editing_plan {
-            self.edit(cx, |r| r.approve().map_err(|error| error.to_string()));
+            self.decide(Decision::ApproveCurrent, cx);
             return;
         }
         let assignments = self
@@ -200,15 +202,19 @@ impl RunView {
             })
             .collect::<Vec<_>>();
         let contract = self.contract.read(cx).value().to_string();
-        self.edit(cx, |run| {
-            Ok(run.approve_with_contract(assignments, &contract)?)
-        });
+        self.decide(Decision::Approve(assignments, contract), cx);
     }
     pub(super) fn terminal(&mut self, ticket: Ticket, w: &mut Window, cx: &mut Context<Self>) {
         if ticket.run != self.id {
             return;
         }
-        let session = AppState::get(cx).pipelines.read(cx).session(&ticket);
+        let session = AppState::get(cx).pipelines.clone().update(cx, |p, cx| {
+            if p.remote_attempts(ticket.run).any(|t| t == ticket) {
+                p.attach_attempt(ticket, cx)
+            } else {
+                p.session(&ticket)
+            }
+        });
         if let Some(session) = session {
             let view = cx.new(|cx| TerminalView::with_session(session, None, w, cx));
             view.focus_handle(cx).focus(w, cx);

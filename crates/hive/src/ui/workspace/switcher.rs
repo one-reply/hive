@@ -101,8 +101,8 @@ fn attention_sections(cx: &App) -> Vec<Section> {
         }
     }
     rows.extend(pipeline_rows(true, cx));
-    for (id, path, status) in pipelines.attention(cx) {
-        if let Some(project) = projects.project(&Host::Local, &path) {
+    for (id, (host, path), status) in pipelines.attention(cx) {
+        if let Some(project) = projects.project(&host, &path) {
             rows.push(destinations::gate_row(
                 id,
                 &project.name,
@@ -129,7 +129,7 @@ fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
         let Some(run) = library.runs.iter().find(|r| r.id() == ticket.run) else {
             continue;
         };
-        let Some(project) = projects.project(&Host::Local, run.owner()) else {
+        let Some(project) = projects.project(run.host(), run.owner()) else {
             continue;
         };
         rows.push(destinations::pipeline_row(

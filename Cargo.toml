@@ -16,6 +16,7 @@ repository = "https://github.com/one-reply/hive"
 publish = false
 
 [workspace.dependencies]
+notify = { version = "8.2.1", default-features = false, features = ["macos_kqueue"] }
 hive-core = { path = "crates/hive-core" }
 
 # Every gpui-kit grammar except C#, Kotlin, Scala and Swift: those four are 19 MB of parse
@@ -52,6 +53,8 @@ base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 thiserror = "2"
 alacritty_terminal = "0.26"
+# Serialize a detached PTY's visible screen and input modes without replaying control requests.
+vt100 = { version = "0.18.1", default-features = false }
 rustix-openpty = "0.2"
 libc = { version = "0.2", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "webp", "gif", "bmp", "ico"] }

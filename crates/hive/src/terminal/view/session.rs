@@ -12,7 +12,11 @@ impl TerminalView {
             cx.subscribe_in(session, window, |this, _, event, window, cx| match event {
                 SessionEvent::TitleChanged => cx.emit(TerminalViewEvent::TitleChanged),
                 SessionEvent::DirectoryChanged => cx.emit(TerminalViewEvent::DirectoryChanged),
-                SessionEvent::Exited if this.shell_after_exit => this.continue_in_shell(window, cx),
+                SessionEvent::Exited
+                    if this.shell_after_exit && this.session.read(cx).host.is_local() =>
+                {
+                    this.continue_in_shell(window, cx)
+                }
                 SessionEvent::Exited => cx.emit(TerminalViewEvent::Exited),
                 SessionEvent::PasteFailed(error) => window.push_notification(
                     Notification::error(error.clone()).title("Could not paste image"),
@@ -27,6 +31,28 @@ impl TerminalView {
                 ),
             }),
         ]
+    }
+
+    pub(super) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.session.read(cx);
+        let Some(id) = old.remote_pty.clone() else {
+            return;
+        };
+        let host = old.host.clone();
+        let directory = self.restore_directory(cx);
+        let worktree = self.cwd.clone();
+        let launched = old.launched_agent;
+        let resume = old.resume.clone();
+        let name = old.name.clone();
+        let session = cx.new(|cx| {
+            let mut session =
+                TerminalSession::attach_remote(host, Some(directory), worktree, id, cx);
+            session.launched_agent = launched;
+            session.resume = resume;
+            session.name = name;
+            session
+        });
+        self.replace_session(session, window, cx);
     }
 
     /// Replaces the ended agent with a shell in its last directory, keeping the tile in place.

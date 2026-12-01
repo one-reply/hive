@@ -8,19 +8,23 @@
 pub mod api;
 mod claude_config;
 pub mod conversation;
+#[cfg(feature = "desktop")]
 pub mod draft;
 pub mod hooks;
 pub mod launch;
+#[cfg(feature = "desktop")]
 mod process_table;
+#[cfg(feature = "desktop")]
 pub mod reference;
 
+#[cfg(feature = "desktop")]
 pub use process_table::{AgentError, ProcessTable};
 
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
-use crate::terminal::Activity;
-use crate::terminal::program_status::{Blocker, ProgramState};
+use crate::program_status::{Blocker, ProgramState};
+use crate::terminal_activity::Activity;
 
 /// An agent CLI Hive recognizes in a terminal.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -96,7 +100,7 @@ impl AgentKind {
 
     /// The agent a command line runs, if any. The process table joins argv with spaces, so a
     /// path with a space spills into the next word; that word still ends in the executable name.
-    fn from_command(args: &str) -> Option<Self> {
+    pub(crate) fn from_command(args: &str) -> Option<Self> {
         let mut words = args.split_whitespace();
         let first = words.next()?;
         if let Some(kind) = Self::from_executable(basename(first)) {
@@ -180,7 +184,7 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

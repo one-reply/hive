@@ -43,7 +43,7 @@ impl RunView {
         let cached = match app
             .pull_requests
             .read(cx)
-            .status(&Host::Local, &lane.worktree, &head)
+            .status(run.host(), &lane.worktree, &head)
         {
             Some(crate::state::pull_requests::Status::Ready(snapshot)) => {
                 snapshot.request().cloned()
@@ -85,6 +85,7 @@ impl RunView {
             return row;
         }
         let (project, worktree) = (lane.project.clone(), lane.worktree.clone());
+        let host = run.host().clone();
         let open_worktree = button(
             ("open-run-worktree", ix),
             "Open worktree",
@@ -97,7 +98,7 @@ impl RunView {
                     .projects
                     .clone()
                     .update(cx, |projects, cx| {
-                        projects.select(&Host::Local, &project, Some(&worktree), cx)
+                        projects.select(&host, &project, Some(&worktree), cx)
                     });
                 w.dispatch_action(Box::new(TogglePipelines), cx);
             },

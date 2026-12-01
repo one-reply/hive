@@ -9,6 +9,7 @@ impl Pipelines {
         if !matches!(run.phase(), Phase::Accepted | Phase::Cancelled) {
             return Err("Stop the run before deleting it.".into());
         }
+        let local = run.host().is_local();
         let lanes = run.lanes().to_vec();
         let saved = self.store.update(cx, |store, cx| {
             store.checkpoint_pipelines(cx, |library| library.runs.retain(|run| run.id() != id))
@@ -16,7 +17,7 @@ impl Pipelines {
         cx.background_executor()
             .spawn(async move {
                 // A failed save leaves the run on disk. Its review trees must survive too.
-                if !matches!(saved.recv().await, Ok(Ok(()))) {
+                if !local || !matches!(saved.recv().await, Ok(Ok(()))) {
                     return;
                 }
                 if let Err(error) = workspace::release_trees(id, &lanes) {
@@ -28,6 +29,7 @@ impl Pipelines {
         self.session_errors.retain(|ticket, _| ticket.run != id);
         self.resumes.retain(|ticket, _| ticket.run != id);
         self.drop_runtime(id);
+        self.remote.remove(&id);
         cx.notify();
         Ok(())
     }

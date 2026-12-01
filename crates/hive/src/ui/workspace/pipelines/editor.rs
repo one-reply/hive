@@ -19,6 +19,7 @@ pub(super) enum Item {
 }
 
 pub(super) struct TemplateEditor {
+    pub(super) host: Host,
     original: Option<Template>,
     /// The draft as the editor first showed it: what leaving without saving goes back to.
     pub(super) opened: Template,
@@ -41,6 +42,7 @@ pub(super) struct TemplateEditor {
 
 impl TemplateEditor {
     pub(super) fn new(
+        host: Host,
         original: Option<Template>,
         parent: WeakEntity<PipelinePanel>,
         window: &mut Window,
@@ -59,7 +61,7 @@ impl TemplateEditor {
         // A prompt edited or deleted since the recipe was saved must not show stale text.
         template.sync_prompts(library.prompts());
         let name = input(&template.name, "Template name", window, cx);
-        let inspector = Inspector::new(Item::Planner, &template, window, cx);
+        let inspector = Inspector::new(&host, Item::Planner, &template, window, cx);
         let models = cx.observe_in(
             &AppState::get(cx).pipelines.clone(),
             window,
@@ -73,6 +75,7 @@ impl TemplateEditor {
             cx.notify()
         });
         let mut editor = Self {
+            host,
             original,
             opened: template.clone(),
             parent,
@@ -127,7 +130,7 @@ impl TemplateEditor {
         cx.notify();
     }
     fn load(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
-        self.inspector = Inspector::new(item, &self.template, w, cx);
+        self.inspector = Inspector::new(&self.host, item, &self.template, w, cx);
         self.selected = item;
     }
     /// Moves a lane or a review into the gap before position `before` among its own kind,

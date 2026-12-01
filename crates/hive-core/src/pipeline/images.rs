@@ -3,12 +3,18 @@
 //! saved state, the run header, a pull request) carries a path into the user's home. An
 //! agent gets absolute paths when its prompt is built.
 
+#[cfg(feature = "desktop")]
 use super::Library;
-use crate::state::{Access, hive_dir};
+#[cfg(feature = "desktop")]
+use crate::state::Access;
+use crate::state::hive_dir;
+#[cfg(feature = "desktop")]
 use crate::terminal::paste::{PasteError, save_image_in};
 use regex::{Captures, Regex};
 use std::borrow::Cow;
+#[cfg(feature = "desktop")]
 use std::collections::HashSet;
+#[cfg(feature = "desktop")]
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -23,6 +29,7 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"!\[[^\]\n]*\]\(task-images/([A-Za-z0-9-]+\.png)\)")
         .expect("the reference pattern is a valid regular expression")
 });
+#[cfg(feature = "desktop")]
 static FILE_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^[A-Za-z0-9-]+\.png$").expect("the name pattern is a valid regular expression")
 });
@@ -34,6 +41,7 @@ pub fn directory() -> PathBuf {
 
 /// Blocking: saves clipboard image bytes as a PNG in `directory` and returns the Markdown
 /// reference to put into the task.
+#[cfg(feature = "desktop")]
 pub fn save(bytes: &[u8], directory: &Path) -> Result<String, PasteError> {
     fs::create_dir_all(directory).map_err(|source| PasteError::Io {
         operation: "create the folder of the",
@@ -82,6 +90,7 @@ pub fn without(text: &str) -> Cow<'_, str> {
 /// once at startup, before a form can hold a reference the library has not saved yet.
 ///
 /// Does nothing for a Hive that only reads the data folder: the files are another's.
+#[cfg(feature = "desktop")]
 pub fn tidy(access: &Access, library: &Library) {
     if !access.can_write() {
         return;
@@ -97,6 +106,7 @@ pub fn tidy(access: &Access, library: &Library) {
     tidy_in(&directory(), &kept);
 }
 
+#[cfg(feature = "desktop")]
 fn tidy_in(directory: &Path, kept: &HashSet<&str>) {
     // No folder means no image was ever pasted.
     let Ok(entries) = fs::read_dir(directory) else {
@@ -117,11 +127,14 @@ fn tidy_in(directory: &Path, kept: &HashSet<&str>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::{directory, for_agent, references, save, tidy_in, without};
+    #[cfg(feature = "desktop")]
     use crate::terminal::paste::PasteError;
+    #[cfg(feature = "desktop")]
     use std::collections::HashSet;
+    #[cfg(feature = "desktop")]
     use std::fs;
     use std::path::{Path, PathBuf};
 

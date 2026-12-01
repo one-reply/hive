@@ -20,6 +20,7 @@ fn paths_roundtrip_without_loss_and_shell_banners_are_bounded() {
 #[test]
 fn truncated_oversized_unknown_version_and_trailing_messages_fail() {
     let encoded = encode(&Request::Index {
+        scope: Default::default(),
         root: "/repo".into(),
     })
     .unwrap();
@@ -61,6 +62,7 @@ fn remote_not_found_and_conflict_remain_typed() {
 #[test]
 fn wrong_operation_and_unsafe_paths_are_not_accepted() {
     let request = Request::Index {
+        scope: Default::default(),
         root: "/project".into(),
     };
     for path in ["../secret", "/etc/passwd", ".git/config", ""] {
@@ -95,4 +97,39 @@ fn snapshot_wire_uses_base64_and_preserves_bom_crlf() {
         serde_json::from_value::<Response>(serde_json::json!({"kind":"snapshot","value":"!!!"}))
             .is_err()
     );
+}
+
+#[test]
+fn batched_listing_stays_within_the_requested_folders_and_has_exactly_one_root() {
+    let request = Request::Tree {
+        root: "/project".into(),
+        expanded: vec!["src".into()],
+    };
+    let folder = |path: &str, children: &[&str]| Folder {
+        path: path.into(),
+        entries: children
+            .iter()
+            .map(|name| Entry {
+                path: name.into(),
+                directory: false,
+                unsupported: false,
+            })
+            .collect(),
+    };
+    let response = |folders| Response::Tree {
+        folders,
+        errors: vec![],
+    };
+    assert!(accepts(
+        &request,
+        &response(vec![folder("", &["src"]), folder("src", &["src/main.rs"])])
+    ));
+    for folders in [
+        vec![folder("src", &[])],
+        vec![folder("", &[]), folder("", &[])],
+        vec![folder("", &[]), folder("other", &[])],
+        vec![folder("", &[]), folder("src", &["../elsewhere"])],
+    ] {
+        assert!(!accepts(&request, &response(folders)));
+    }
 }

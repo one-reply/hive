@@ -86,6 +86,33 @@ fn save(document: &Entity<Document>, cx: &mut VisualTestContext) -> bool {
 }
 
 #[gpui::test]
+fn change_during_save_is_reconciled_without_replacing_the_draft(cx: &mut TestAppContext) {
+    let tree = Worktree::new();
+    let (doc, cx) = open(
+        cx,
+        &tree,
+        "watched",
+        ["changed elsewhere", "original", "draft"],
+    );
+    cx.update(|window, cx| {
+        doc.update(cx, |d, cx| {
+            d.saving = true;
+            d.external_change(window, cx);
+            assert!(d.pending_external_refresh && !d.loading);
+            d.saving = false;
+            d.refresh(window, cx);
+            assert!(!d.pending_external_refresh && d.loading);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let d = doc.read(cx);
+        assert_eq!(d.text(cx), "draft");
+        assert!(d.conflict.is_some() && d.dirty);
+    });
+}
+
+#[gpui::test]
 fn a_reopened_tab_shares_its_pending_save_and_discard_with_the_retained_buffer(
     cx: &mut TestAppContext,
 ) {

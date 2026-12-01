@@ -7,6 +7,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(super) fn directory(pid: u32) -> Option<PathBuf> {
+    crate::terminal::working_directory(pid).ok()
+}
+
 /// Agents keep a few dozen descriptors open; the cap bounds work for a misbehaving process.
 const OPEN_FILES_LIMIT: usize = 4096;
 /// `PROC_PIDFDVNODEPATHINFO` from `<sys/proc_info.h>`, missing from the `libc` crate.

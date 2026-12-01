@@ -14,7 +14,14 @@ pub(crate) async fn run<T: Send + 'static>(
     executor: BackgroundExecutor,
     work: impl FnOnce(&Cancellation) -> T + Send + 'static,
 ) -> T {
-    let cancellation = Arc::new(Cancellation::default());
+    run_with(executor, Arc::default(), work).await
+}
+
+pub(crate) async fn run_with<T: Send + 'static>(
+    executor: BackgroundExecutor,
+    cancellation: Arc<Cancellation>,
+    work: impl FnOnce(&Cancellation) -> T + Send + 'static,
+) -> T {
     let guard = CancelOnDrop(cancellation.clone());
     let result = executor.spawn(async move { work(&cancellation) }).await;
     drop(guard);

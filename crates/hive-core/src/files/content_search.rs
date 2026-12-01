@@ -22,7 +22,9 @@ use std::{
 
 mod lines;
 mod selection;
+mod worktree;
 pub use selection::selection_occurrences;
+pub use worktree::{BufferPath, WorktreeQuery, WorktreeSummary};
 
 /// Matched lines kept per search; a broader query must be narrowed to see more.
 pub const MAX_MATCHED_LINES: usize = 5_000;
@@ -67,6 +69,29 @@ pub struct LineMatch {
     pub preview: String,
     /// Sorted, non-overlapping byte ranges of the matches inside `preview`.
     pub ranges: Vec<Range<usize>>,
+}
+
+impl FileMatches {
+    /// Wire results must be safe to slice and display in the same order as locally found rows.
+    pub(crate) fn valid_lines(&self) -> bool {
+        self.lines
+            .windows(2)
+            .all(|pair| pair[0].line < pair[1].line)
+            && self.lines.iter().all(|line| {
+                line.preview.len() <= lines::PREVIEW_WIRE_LIMIT
+                    && line
+                        .end
+                        .is_none_or(|end| (end.line, end.character) >= (line.line, line.column))
+                    && line
+                        .ranges
+                        .iter()
+                        .all(|r| r.start < r.end && line.preview.get(r.clone()).is_some())
+                    && line
+                        .ranges
+                        .windows(2)
+                        .all(|pair| pair[0].end <= pair[1].start)
+            })
+    }
 }
 
 /// How a completed search ended.
@@ -121,6 +146,10 @@ impl Matcher {
     /// Compiles `query` exactly as [`search`] does, so both agree on what matches.
     pub fn new(query: &Query) -> Result<Self, Error> {
         compile(query).map(Self)
+    }
+
+    pub(crate) fn matching_lines(&self, text: &str, limit: usize) -> Vec<LineMatch> {
+        lines::matches(text, &self.0, limit)
     }
 
     /// Sorted, non-overlapping byte ranges of the non-empty matches in `text`.

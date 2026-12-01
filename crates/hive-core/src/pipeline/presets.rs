@@ -6,6 +6,7 @@ use super::{LanePreset, Library, PlanApproval, ReviewKind, Step, Template};
 
 /// Stock instructions shipped before catalog version 2, by stage name. A saved starter recipe
 /// still holding one of them was never edited, so it may receive the current text.
+#[cfg(any(test, feature = "desktop"))]
 const RETIRED: [(&str, &str); 6] = [
     (
         "Plan",
@@ -104,6 +105,7 @@ impl Template {
 
 /// Gives saved starter recipes the current stock instructions wherever the user kept the
 /// retired default, leaving edited stages, renamed recipes and run snapshots untouched.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn refresh_stock_instructions(templates: &mut [Template]) {
     let presets = Template::presets();
     for template in templates {

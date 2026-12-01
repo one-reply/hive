@@ -75,7 +75,10 @@ fn quitting_and_closing_the_window_ask_the_same_question_as_closing_a_tab() {
 fn an_agent_is_listed_by_its_cli_and_status_and_a_remote_one_as_ssh() {
     let agent = agent(1, AgentKind::ClaudeCode);
     assert_eq!(agent_line(&agent, true).as_ref(), "Claude Code · Working");
-    assert_eq!(agent_line(&agent, false).as_ref(), "Claude Code · SSH");
+    assert_eq!(
+        agent_line(&agent, false).as_ref(),
+        "Claude Code · Working · SSH"
+    );
 }
 
 /// What became of the action waiting for the answer: how often it ran, with which

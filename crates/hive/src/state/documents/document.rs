@@ -74,6 +74,7 @@ pub(crate) struct Document {
     pub visible: bool,
     pub pinned: bool,
     pub path_busy: bool,
+    pending_external_refresh: bool,
     store: Entity<Store>,
     /// Starts language tools for this document; it owns the shared servers.
     pub(super) registry: WeakEntity<Documents>,
@@ -206,7 +207,11 @@ impl Document {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 if this
                     .update_in(cx, |this, window, cx| {
-                        if window.is_window_active() && this.should_poll(cx) {
+                        if this.pending_external_refresh
+                            || window.is_window_active()
+                                && this.should_poll(cx)
+                                && !crate::state::remote_changes::watching(&this.target, cx)
+                        {
                             this.refresh(window, cx);
                         }
                     })
@@ -256,6 +261,7 @@ impl Document {
             visible: false,
             pinned: !request.preview || recovered.is_some(),
             path_busy: false,
+            pending_external_refresh: false,
             store,
             registry,
             recovery_key,

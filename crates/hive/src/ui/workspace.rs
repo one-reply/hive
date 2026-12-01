@@ -89,7 +89,7 @@ pub struct Workspace {
     centers: HashMap<(Host, PathBuf), ProjectCenter>,
     /// The project whose center fills the window; `None` shows the welcome screen.
     shown: Option<(Host, PathBuf)>,
-    pipeline_panels: HashMap<PathBuf, pipelines::PanelSlot>,
+    pipeline_panels: HashMap<(Host, PathBuf), pipelines::PanelSlot>,
     git_panel: Entity<GitPanel>,
     /// The Files panel of the selected worktree, one of `files_panels`.
     files_panel: Entity<crate::ui::files_panel::FilesPanel>,
@@ -181,7 +181,7 @@ impl Workspace {
                 &pipeline_runs,
                 window,
                 |this, _, event: &crate::state::pipelines::RevealDraft, window, cx| {
-                    this.show_pipeline_draft(&event.0, window, cx)
+                    this.show_pipeline_draft(&event.0, &event.1, window, cx)
                 },
             ),
             cx.subscribe_in(
@@ -419,9 +419,7 @@ impl Workspace {
                 .then(|| project.clone())
         });
         if let Some(project) = project {
-            if project.0.is_local()
-                && let Some(slot) = self.pipeline_panels.get_mut(&project.1)
-            {
+            if let Some(slot) = self.pipeline_panels.get_mut(&project) {
                 slot.hide_for_reveal();
             }
             self.shown = Some(project);
@@ -476,7 +474,7 @@ impl Workspace {
     fn drop_removed_centers(&mut self, cx: &App) {
         let projects = self.projects.read(cx);
         self.pipeline_panels
-            .retain(|path, _| projects.project(&Host::Local, path).is_some());
+            .retain(|(host, path), _| projects.project(host, path).is_some());
         self.centers
             .retain(|(host, path), _| projects.project(host, path).is_some());
     }

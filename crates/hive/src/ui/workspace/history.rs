@@ -26,7 +26,7 @@ const STAGGERED_ROWS: u32 = 8;
 enum Load {
     Reading,
     Ready(Vec<Conversation>),
-    Remote,
+    Failed(String),
 }
 
 struct History {
@@ -49,7 +49,7 @@ impl History {
     fn conversations(&self) -> &[Conversation] {
         match &self.load {
             Load::Ready(conversations) => conversations,
-            Load::Reading | Load::Remote => &[],
+            Load::Reading | Load::Failed(_) => &[],
         }
     }
 
@@ -94,7 +94,7 @@ impl History {
             .opacity(opacity)
             .text_color(cx.theme().muted_foreground)
             .child(Spinner::new().xsmall())
-            .child(empty_message(&self.load, &self.query))
+            .child(empty_message(&self.load, &self.query).to_owned())
             .into_any_element()
     }
 }
@@ -186,10 +186,10 @@ impl ListDelegate for History {
     ) -> impl IntoElement {
         match self.load {
             Load::Reading => self.reading_placeholder(window, cx),
-            Load::Ready(_) | Load::Remote => div()
+            Load::Ready(_) | Load::Failed(_) => div()
                 .p_4()
                 .text_color(cx.theme().muted_foreground)
-                .child(empty_message(&self.load, &self.query))
+                .child(empty_message(&self.load, &self.query).to_owned())
                 .into_any_element(),
         }
     }
@@ -214,10 +214,9 @@ fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &
     let app = AppState::get(cx);
     let agents = app.agents.clone();
     let now = cx.background_executor().now();
-    let local = host.is_local();
     let delegate = History {
-        load: if local { Load::Reading } else { Load::Remote },
-        running: agents.read(cx).running(cx),
+        load: Load::Reading,
+        running: agents.read(cx).running(&host, cx),
         host: host.clone(),
         worktree: worktree.clone(),
         query: String::new(),
@@ -231,7 +230,7 @@ fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &
     list.update(cx, |list, cx| {
         list.set_selected_index(Some(IndexPath::default()), window, cx);
     });
-    if local {
+    {
         let read = agents.read(cx).history(&host, &worktree, cx);
         let weak = list.downgrade();
         let load = cx.spawn(async move |cx| {
@@ -239,8 +238,16 @@ fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &
             let _ = weak.update(cx, |list, cx| {
                 let now = cx.background_executor().now();
                 let reduce_motion = cx.reduce_motion();
-                list.delegate_mut()
-                    .loaded(conversations, now, reduce_motion);
+                match conversations {
+                    Ok(conversations) => {
+                        list.delegate_mut()
+                            .loaded(conversations, now, reduce_motion)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read conversation history");
+                        list.delegate_mut().load = Load::Failed(error);
+                    }
+                }
                 cx.notify();
             });
         });
@@ -249,7 +256,7 @@ fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &
     let weak = list.downgrade();
     // The dialog closure retains the subscription exactly as long as the list is visible.
     let subscription = cx.observe(&agents, move |agents, cx| {
-        let running = agents.read(cx).running(cx);
+        let running = agents.read(cx).running(&host, cx);
         let _ = weak.update(cx, |list, cx| {
             list.delegate_mut().running = running;
             cx.notify();
@@ -330,10 +337,10 @@ fn matches(query: &str, title: &str, agent: &str) -> bool {
         .all(|term| haystack.contains(term))
 }
 
-fn empty_message(load: &Load, query: &str) -> &'static str {
+fn empty_message<'a>(load: &'a Load, query: &str) -> &'a str {
     match (load, query.trim().is_empty()) {
         (Load::Reading, _) => "Reading conversations…",
-        (Load::Remote, _) => "Conversation history is available for local projects only.",
+        (Load::Failed(error), _) => error,
         (Load::Ready(_), true) => "No Claude Code or Codex conversations in this folder yet.",
         (Load::Ready(_), false) => "No matching conversations. Try another search.",
     }
@@ -378,8 +385,8 @@ mod tests {
     fn empty_state_names_reading_remote_no_history_and_no_match() {
         assert_eq!(empty_message(&Load::Reading, ""), "Reading conversations…");
         assert_eq!(
-            empty_message(&Load::Remote, "x"),
-            "Conversation history is available for local projects only."
+            empty_message(&Load::Failed("offline".into()), "x"),
+            "offline"
         );
         assert_eq!(
             empty_message(&Load::Ready(Vec::new()), " "),

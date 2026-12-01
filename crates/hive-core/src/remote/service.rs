@@ -16,23 +16,75 @@ use std::{
 
 /// Handle one bounded request using the same filesystem rules as the desktop app.
 pub fn serve(reader: &mut impl Read, writer: &mut impl Write) -> Result<(), Error> {
+    serve_connected(reader, writer, |_| Ok(()))
+}
+
+/// Handle one request, installing the disconnect watcher only for read-only file and content searches.
+/// The caller controls the lifetime of the one-shot process that owns the scan workers.
+pub fn serve_connected(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    watch_search: impl FnOnce(std::sync::Arc<crate::command::Cancellation>) -> std::io::Result<()>,
+) -> Result<(), Error> {
     let request = protocol::read(reader)?;
-    let response: Result<Response, Failure> = dispatch(request).map_err(Into::into);
-    let output = protocol::encode(&response)?;
+    let cancel = std::sync::Arc::default();
+    if matches!(request, Request::Search(_) | Request::Index { .. }) {
+        watch_search(std::sync::Arc::clone(&cancel))
+            .map_err(|e| Error::Connection(e.to_string()))?;
+    }
+    if let Request::Search(query) = request {
+        return super::search::serve(&query, writer, &cancel);
+    }
+    let response: Result<Response, Failure> = dispatch(request, &cancel).map_err(Into::into);
+    let output = match protocol::encode(&response) {
+        Ok(output) => output,
+        Err(_) if matches!(response, Ok(Response::Tree { .. })) => {
+            protocol::encode(&Ok::<_, Failure>(Response::TreeTooLarge))?
+        }
+        Err(error) => return Err(error),
+    };
     writer
         .write_all(&output)
         .map_err(|e| Error::Protocol(e.to_string()))
 }
 
-fn dispatch(request: Request) -> Result<Response, FileError> {
+fn dispatch(
+    request: Request,
+    cancel: &crate::command::Cancellation,
+) -> Result<Response, FileError> {
     let host = &Host::Local;
     Ok(match request {
+        #[cfg(feature = "remote-helper")]
+        Request::Pipeline(op) => Response::Pipeline(super::pipelines::handle(*op)),
+        #[cfg(all(feature = "desktop", not(feature = "remote-helper")))]
+        Request::Pipeline(_) => Response::Pipeline(Err(
+            "Use the Linux Hive helper to execute a pipeline.".into(),
+        )),
         Request::Browse { path } => Response::Directory(browse(&path)?),
         Request::List { root, path } => {
             Response::Entries(files::list_directory(host, &root, &path)?)
         }
-        Request::Index { root } => {
-            Response::Index(files::list_files(host, &root, &Default::default())?)
+        Request::Tree { root, expanded } => {
+            let listed = files::open_directories::read(&expanded.into_iter().collect(), |path| {
+                files::list_directory(host, &root, path)
+            })?;
+            Response::Tree {
+                folders: listed
+                    .directories
+                    .into_iter()
+                    .map(|(path, entries)| protocol::Folder { path, entries })
+                    .collect(),
+                errors: listed.failures.into_iter().map(|e| e.to_string()).collect(),
+            }
+        }
+        Request::Index { root, scope } => {
+            Response::Index(scope.list(&files::Access::new(host, cancel), &root)?)
+        }
+        Request::Search(_) => {
+            return Err(files::unsupported(
+                Path::new(""),
+                "search requires a streaming response",
+            ));
         }
         Request::Read { root, path } => Response::Snapshot(files::read(host, &root, &path)?),
         Request::Image { root, path } => {
@@ -158,23 +210,29 @@ mod tests {
         };
         fs::write(root.join(&path), b"external").unwrap();
         assert!(matches!(
-            dispatch(Request::Save {
-                root: root.clone(),
-                path: path.clone(),
-                expected: base,
-                text: "mine".into()
-            }),
+            dispatch(
+                Request::Save {
+                    root: root.clone(),
+                    path: path.clone(),
+                    expected: base,
+                    text: "mine".into()
+                },
+                &Default::default()
+            ),
             Err(FileError::Conflict(_))
         ));
         fs::write(root.join("existing"), b"keep").unwrap();
         assert!(
-            dispatch(Request::Mutate {
-                root: root.clone(),
-                path: path.clone(),
-                mutation: Mutation::Move {
-                    to: "existing".into()
-                }
-            })
+            dispatch(
+                Request::Mutate {
+                    root: root.clone(),
+                    path: path.clone(),
+                    mutation: Mutation::Move {
+                        to: "existing".into()
+                    }
+                },
+                &Default::default()
+            )
             .is_err()
         );
         assert_eq!(fs::read(root.join("existing")).unwrap(), b"keep");

@@ -3,20 +3,31 @@
 //! we need queries over history.
 
 use crate::host::Host;
-use crate::identity::{self, ProjectIdentity};
-use crate::settings::Settings;
-use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use crate::identity::ProjectIdentity;
 
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[cfg(feature = "desktop")]
 mod access;
 pub(crate) mod lenient;
+#[cfg(feature = "desktop")]
 mod persistence;
+#[cfg(feature = "desktop")]
 mod retention;
+#[cfg(feature = "desktop")]
 mod sidebar;
+#[cfg(feature = "desktop")]
 pub use access::{Access, Lock};
-pub use sidebar::ProjectExpansion;
+#[cfg(feature = "desktop")]
+mod desktop;
+#[cfg(feature = "desktop")]
+pub use desktop::State;
+#[cfg(feature = "desktop")]
 pub mod workspace;
+#[cfg(feature = "desktop")]
 pub use persistence::{LoadedState, Recovery, RecoveryCause, SCHEMA_VERSION, StateError};
+#[cfg(feature = "desktop")]
 pub use retention::tidy;
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -39,6 +50,20 @@ pub struct ProjectRef {
     /// Run the package manager after saving a changed package manifest in this project.
     #[serde(default, deserialize_with = "lenient::or_default")]
     pub install_on_save: bool,
+}
+
+/// A user's explicit choice takes precedence over automatic startup visibility.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectExpansion {
+    /// Keep the project expanded across launches.
+    Expanded,
+    /// Keep the project collapsed across launches, even when it has open tabs.
+    Collapsed,
+    /// Derive the initial visibility from the saved selection and open tabs.
+    #[default]
+    #[serde(other)]
+    Automatic,
 }
 
 impl ProjectRef {
@@ -87,112 +112,6 @@ impl WorktreeFilter {
             WorktreeFilter::Hive => WorktreeFilter::All,
             WorktreeFilter::All => WorktreeFilter::Hive,
         }
-    }
-}
-
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
-#[serde(default)]
-pub struct State {
-    pub settings: Settings,
-    pub projects: Vec<ProjectRef>,
-    /// Workspace layout and selection, restored without replaying commands.
-    pub workspace: workspace::Workspace,
-    /// Shared pipeline templates and task checkpoints.
-    pub pipelines: crate::pipeline::Library,
-    /// Installed version whose release highlights were last presented.
-    pub last_seen_release: Option<String>,
-    /// Exact acknowledged diff revisions; never stores source text.
-    #[serde(deserialize_with = "lenient::elements")]
-    pub reviewed: Vec<crate::git::reviewed::Revision>,
-    /// Top-level sections a newer Hive wrote without bumping [`SCHEMA_VERSION`]. Saving writes
-    /// them back as they were read, so running this version does not erase them.
-    #[serde(skip)]
-    unknown_sections: serde_json::Map<String, serde_json::Value>,
-}
-
-impl State {
-    /// Marks release highlights as presented; returns false on repeated launches.
-    pub fn mark_release_seen(&mut self, version: &str) -> bool {
-        if self.last_seen_release.as_deref() == Some(version) {
-            return false;
-        }
-        self.last_seen_release = Some(version.to_owned());
-        true
-    }
-
-    /// Adds `project` unless its folder is already listed; returns whether it was added.
-    /// A project without a custom color gets one no other project shows yet.
-    pub fn add_project(&mut self, mut project: ProjectRef) -> bool {
-        if self.projects.iter().any(|p| p.is_same_folder(&project)) {
-            return false;
-        }
-        if project.identity.color().is_none() {
-            let used: Vec<u32> = self
-                .projects
-                .iter()
-                .enumerate()
-                .map(|(ix, p)| p.identity.color_or_default(ix))
-                .collect();
-            project.identity.set_color(identity::unused_color(&used));
-        }
-        self.projects.push(project);
-        true
-    }
-
-    /// Remove only this host's project and its workspace, leaving other hosts untouched.
-    pub fn remove_project(&mut self, host: &Host, path: &Path) -> bool {
-        let before = self.projects.len();
-        self.projects.retain(|p| p.host != *host || p.path != path);
-        if self.projects.len() == before {
-            return false;
-        }
-        self.workspace
-            .projects
-            .retain(|p| p.host != *host || p.project != path);
-        if self
-            .workspace
-            .selection
-            .as_ref()
-            .is_some_and(|s| s.host == *host && s.project == path)
-        {
-            self.workspace.selection = None;
-        }
-        true
-    }
-
-    /// Moves `project` before another project, or to the end when `before` is `None`.
-    /// Matches folders by path and host, preserves their colors, and returns whether order changed.
-    /// Missing folders and drops that leave the order unchanged are ignored.
-    pub fn move_project(&mut self, project: &ProjectRef, before: Option<&ProjectRef>) -> bool {
-        let Some(source) = self.projects.iter().position(|p| p.is_same_folder(project)) else {
-            return false;
-        };
-        let target = match before {
-            Some(before) => {
-                let Some(target) = self.projects.iter().position(|p| p.is_same_folder(before))
-                else {
-                    return false;
-                };
-                target
-            }
-            None => self.projects.len(),
-        };
-        let destination = if source < target { target - 1 } else { target };
-        if source == destination {
-            return false;
-        }
-        // Pin position-based colors before moving the affected folders.
-        let start = source.min(destination);
-        for (offset, project) in self.projects[start..=source.max(destination)]
-            .iter_mut()
-            .enumerate()
-        {
-            let color = project.identity.color_or_default(start + offset);
-            project.identity.set_color(color);
-        }
-        let project = self.projects.remove(source);
-        self.projects.insert(destination, project);
-        true
     }
 }
 
@@ -270,9 +189,37 @@ pub fn home_dir() -> Option<PathBuf> {
     std::env::home_dir().filter(|home| home.is_absolute())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
+    use crate::identity;
+    use std::path::Path;
+
+    #[test]
+    fn forwards_survive_old_or_damaged_records_until_the_last_project_on_that_host_is_removed() {
+        let mut state = State::default();
+        let old: workspace::Workspace = serde_json::from_str("{}").unwrap();
+        assert!(old.forwarded_ports.is_empty());
+        state.workspace = serde_json::from_str(
+            r#"{"forwarded_ports":[
+            {"target":"dev","remote":3000,"local":4567,"future":true},
+            {"target":"broken","remote":0,"local":1},
+            {"target":"other","remote":8000,"local":8000}
+        ]}"#,
+        )
+        .unwrap();
+        let host = Host::Ssh {
+            target: "dev".into(),
+        };
+        for path in ["/one", "/two"] {
+            state.add_project(ProjectRef::new(path.into(), host.clone()));
+        }
+        assert!(state.remove_project(&host, Path::new("/one")));
+        assert_eq!(state.workspace.forwarded_ports.len(), 2);
+        assert!(state.remove_project(&host, Path::new("/two")));
+        assert_eq!(state.workspace.forwarded_ports.len(), 1);
+        assert_eq!(state.workspace.forwarded_ports[0].target, "other");
+    }
 
     #[test]
     fn equal_paths_on_three_hosts_keep_independent_state_and_layouts() {

@@ -8,6 +8,7 @@ const PREVIEW_MAX_BYTES: usize = 240;
 /// Context kept before a match that starts far into its line, so it stays visible.
 const PREVIEW_LEAD_BYTES: usize = 24;
 const ELLIPSIS: &str = "…";
+pub(in crate::files) const PREVIEW_WIRE_LIMIT: usize = PREVIEW_MAX_BYTES + ELLIPSIS.len() * 2;
 
 /// The line being assembled while matches on it keep arriving.
 struct Line {

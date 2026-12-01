@@ -13,13 +13,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub mod content_search;
 pub mod decorations;
 pub mod excerpts;
-#[cfg(feature = "desktop")]
 pub mod exclusions;
 pub mod images;
 mod language;
 mod listing;
+pub(crate) use mutations::transfer;
 mod mutations;
-#[cfg(feature = "desktop")]
 pub mod open_directories;
 #[cfg(feature = "desktop")]
 pub mod tree;

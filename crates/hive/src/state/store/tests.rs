@@ -100,3 +100,93 @@ fn a_dictation_edit_is_saved_only_when_it_changes_the_recipe(cx: &mut TestAppCon
     let provider = store.read_with(cx, |store, _| store.state.settings.dictation.provider());
     assert_eq!(provider, Some(Provider::OpenRouter));
 }
+
+fn remote_layout(
+    host: &hive_core::host::Host,
+    id: &hive_core::remote::pty::Id,
+) -> hive_core::state::workspace::ProjectWorkspace {
+    serde_json::from_value(serde_json::json!({
+        "project": "/repo", "host": host, "layout": {
+            "kind": "split", "axis": "horizontal", "children": [
+                {"kind":"leaf","value":{"items":[{"kind":"terminal","panes":{
+                    "kind":"split","axis":"vertical","children":[
+                        {"kind":"leaf","value":{"directory":"/repo","remote_pty":id}}
+                    ]
+                }}]}}
+            ]
+        }
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn remote_launch_requires_a_successful_save_of_its_exact_host_and_pane(cx: &mut TestAppContext) {
+    use hive_core::{host::Host, remote::pty::Id};
+    let host = Host::Ssh {
+        target: "fixture".into(),
+    };
+    let id = Id::fresh();
+    let (store, written) = store(None, Access::Unguarded, cx);
+    let ready = store.read_with(cx, |store, _| store.remote_pty_checkpoint(&host, &id));
+    for (saved_host, saved_id) in [(&Host::Local, &id), (&host, &Id::fresh())] {
+        store.update(cx, |store, cx| {
+            store.set_project_workspace(remote_layout(saved_host, saved_id), cx)
+        });
+        cx.run_until_parked();
+        assert!(ready.is_empty());
+    }
+    // Both changes reach the queue before the background writer takes its next snapshot.
+    store.update(cx, |store, cx| {
+        store.set_project_workspace(remote_layout(&host, &id), cx);
+        store.set_project_workspace(remote_layout(&host, &Id::fresh()), cx);
+    });
+    cx.run_until_parked();
+    assert!(ready.is_empty(), "a coalesced-away pane was never saved");
+    store.update(cx, |store, cx| {
+        store.set_project_workspace(remote_layout(&host, &id), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(ready.try_recv().unwrap(), Ok(()));
+    assert!(
+        written
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .workspace
+            .contains_remote_pty(&host, &id)
+    );
+
+    let another = Id::fresh();
+    store.update(cx, |store, cx| {
+        store.set_test_writer(cx, |_| {
+            Err(hive_core::state::StateError::Io {
+                operation: "write",
+                path: "/test/state.json".into(),
+                source: std::io::Error::other("disk full"),
+            })
+        })
+    });
+    let failed = store.read_with(cx, |store, _| store.remote_pty_checkpoint(&host, &another));
+    store.update(cx, |store, cx| {
+        store.set_project_workspace(remote_layout(&host, &another), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        failed
+            .try_recv()
+            .unwrap()
+            .unwrap_err()
+            .contains("disk full")
+    );
+
+    let cancelled = store.read_with(cx, |store, _| {
+        store.remote_pty_checkpoint(&host, &Id::fresh())
+    });
+    store.update(cx, |store, _| store.stop());
+    assert!(cancelled.is_closed());
+    let stopped = store.read_with(cx, |store, _| {
+        store.remote_pty_checkpoint(&host, &Id::fresh())
+    });
+    assert!(stopped.try_recv().unwrap().is_err());
+}

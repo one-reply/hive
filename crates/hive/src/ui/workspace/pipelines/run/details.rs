@@ -189,7 +189,7 @@ impl RunView {
             .filter(|t| Stage::from_phase(r.ticket_phase(t), t.lane) == Some(stage))
         {
             let p = AppState::get(cx).pipelines.read(cx);
-            if p.session(&ticket).is_some() {
+            if p.session(&ticket).is_some() || p.remote_attempts(r.id()).any(|t| t == ticket) {
                 detail = detail.child(h_flex().child(button(
                     ("open-pipeline-attempt", ticket.attempt as usize),
                     "Open session",

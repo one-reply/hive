@@ -1,4 +1,4 @@
-//! Paste: copy entries from anywhere on this Mac into a folder of a local worktree, as Finder
+//! Paste: copy entries from anywhere on this Mac into a worktree folder, as Finder
 //! does. Nothing at the destination is ever replaced: a taken name gets Finder's " copy" suffix.
 //! Sources are read through directory handles without following symlinks below the pasted entry,
 //! so a link inside a copied folder is recreated as a link, never followed out of it.
@@ -15,6 +15,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod transfer;
 /// Bytes moved per read, between cancellation checks.
 const COPY_BUFFER: usize = 256 * 1024;
 /// Names tried for one entry before giving up rather than scanning a folder of copies forever.
@@ -38,7 +39,7 @@ pub fn paste_name(name: &str, directory: bool, attempt: usize) -> String {
     }
 }
 
-/// Copy `sources`, absolute paths on this Mac, into `directory` of a local worktree.
+/// Copy `sources`, absolute paths on this Mac, into `directory` of the selected worktree.
 ///
 /// Returns the created entries relative to `root`, in the order of `sources`. Every entry is
 /// created exclusively; one whose name the volume reports as taken (on APFS that ignores case
@@ -54,10 +55,14 @@ pub fn paste_entries(
     cancellation: &Cancellation,
 ) -> Result<Vec<PathBuf>, FileError> {
     if !host.is_local() {
-        return Err(unsupported(
+        return crate::remote::transfer::upload(
+            host,
             root,
-            "pasting files from this Mac works only in local worktrees",
-        ));
+            directory,
+            sources,
+            cancellation,
+            |_| {},
+        );
     }
     let destination = open_destination(host, root, directory)?;
     let destination_path = root.join(directory);

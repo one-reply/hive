@@ -134,10 +134,6 @@ pub(super) fn status_text(
             (text, Tone::Muted)
         }
         ContentStatus::Failed(error) => (error.clone(), Tone::Danger),
-        ContentStatus::Remote => (
-            "Content search is not available for SSH projects yet.".into(),
-            Tone::Muted,
-        ),
     }
 }
 
@@ -245,6 +241,5 @@ mod tests {
             status(ContentStatus::Failed("bad".into()), 0, 0),
             ("bad".into(), Tone::Danger)
         );
-        assert_eq!(status(ContentStatus::Remote, 0, 0).1, Tone::Muted);
     }
 }

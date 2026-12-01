@@ -46,7 +46,7 @@ pub(crate) struct ListedRun {
 pub(crate) enum Entry {
     Run(ListedRun),
     /// The unsubmitted launch form of the project at this path.
-    Draft(PathBuf),
+    Draft(Host, PathBuf),
 }
 
 /// The runs and drafts of every project, grouped for a list that has to stay short.
@@ -72,7 +72,7 @@ impl Overview {
 /// of the finished runs only the newest few are.
 fn arrange(
     runs: impl IntoIterator<Item = ListedRun>,
-    drafts: impl IntoIterator<Item = PathBuf>,
+    drafts: impl IntoIterator<Item = (Host, PathBuf)>,
 ) -> Overview {
     let mut overview = Overview::default();
     let mut listed: Vec<(Group, Entry)> = Vec::new();
@@ -96,7 +96,7 @@ fn arrange(
     listed.extend(
         drafts
             .into_iter()
-            .map(|owner| (Group::Drafts, Entry::Draft(owner))),
+            .map(|(host, owner)| (Group::Drafts, Entry::Draft(host, owner))),
     );
     // The sort is stable, so each group keeps the newest run first.
     listed.sort_by_key(|(group, _)| *group);
@@ -117,13 +117,13 @@ impl Pipelines {
         let runs = library.runs.iter().rev().map(|run| ListedRun {
             id: run.id(),
             status: self.status(run, cx),
-            reachable: self.registered(run.owner(), cx),
+            reachable: self.registered_on(run.host(), run.owner(), cx),
         });
         let drafts = library
             .drafts
             .iter()
-            .filter(|draft| self.registered(&draft.owner, cx))
-            .map(|draft| draft.owner.clone());
+            .filter(|draft| self.registered_on(&draft.host, &draft.owner, cx))
+            .map(|draft| (draft.host.clone(), draft.owner.clone()));
         arrange(runs, drafts)
     }
 }
@@ -169,7 +169,7 @@ mod tests {
             run(2, Failed),
             run(1, Running),
         ];
-        let overview = arrange(runs, [PathBuf::from("/api")]);
+        let overview = arrange(runs, [(Default::default(), PathBuf::from("/api"))]);
         assert_eq!(
             overview.groups,
             [
@@ -178,7 +178,10 @@ mod tests {
                     vec![listed(4, NeedsYou), listed(2, Failed)]
                 ),
                 (Group::Running, vec![listed(5, Running), listed(1, Running)]),
-                (Group::Drafts, vec![Entry::Draft("/api".into())]),
+                (
+                    Group::Drafts,
+                    vec![Entry::Draft(Default::default(), "/api".into())]
+                ),
                 (
                     Group::Recent,
                     vec![listed(6, Completed), listed(3, Cancelled)]
@@ -223,6 +226,6 @@ mod tests {
         let overview = arrange([], []);
         assert_eq!(overview, Overview::default());
         assert!(overview.is_empty());
-        assert!(!arrange([], [PathBuf::from("/api")]).is_empty());
+        assert!(!arrange([], [(Default::default(), PathBuf::from("/api"))]).is_empty());
     }
 }

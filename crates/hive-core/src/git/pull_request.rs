@@ -6,10 +6,14 @@ pub use published::{read_link, read_published};
 mod gitlab;
 mod source;
 use crate::{command, host::Host};
+#[cfg(feature = "remote-helper")]
+pub(crate) use create::prepare;
 pub use create::{Draft, create};
+#[cfg(feature = "remote-helper")]
+pub(crate) use published::read_accepted;
 use serde::Deserialize;
 // Pipelines delivery, the only user outside this module, exists only in the desktop build.
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub(crate) use source::is_published;
 pub use source::{PublishedBranch, hosted_repository, published_branch, suggested_title};
 use std::{path::Path, time::Duration};
@@ -201,18 +205,15 @@ fn run_cli(
     provider: Provider,
     args: &[&str],
 ) -> Result<command::Output, Error> {
-    run_cli_within(host, cwd, provider, args, Duration::from_secs(15))
-}
-
-fn run_cli_within(
-    host: &Host,
-    cwd: &Path,
-    provider: Provider,
-    args: &[&str],
-    timeout: Duration,
-) -> Result<command::Output, Error> {
     let command =
         super::hosting::cli_command_on(provider, host, Some(cwd), args).ok_or(Error::Missing)?;
+    run_cli_command(command, Duration::from_secs(15))
+}
+
+fn run_cli_command(
+    command: std::process::Command,
+    timeout: Duration,
+) -> Result<command::Output, Error> {
     let output = command::run(
         command,
         &[],

@@ -11,7 +11,12 @@ pub(crate) enum AgentPlacement {
 
 impl TerminalSession {
     pub(crate) fn request_agent(&mut self, agent: AgentKind, cx: &mut Context<Self>) {
-        if !self.host.is_local() || self.worktree.is_none() || self.exited {
+        if self.worktree.is_none() || self.exited {
+            return;
+        }
+        if !self.host.is_local() {
+            // Keep the durable PTY addressable; an interactive program can still own this shell.
+            cx.emit(SessionEvent::StartAgent(agent, AgentPlacement::Below));
             return;
         }
         self.launch_task = None;

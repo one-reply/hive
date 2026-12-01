@@ -8,6 +8,7 @@ enum EntryAction {
     Changes,
     FindInFolder,
     Reveal,
+    Download,
     File,
     Folder,
     Paste,
@@ -19,15 +20,16 @@ enum EntryAction {
 }
 
 impl EntryAction {
-    fn label(self, local: bool) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             EntryAction::Open => "Open",
             EntryAction::Changes => "Show Changes",
             EntryAction::FindInFolder => "Find in Folder…",
             EntryAction::Reveal => "Reveal in Finder",
+            EntryAction::Download => "Download to…",
             EntryAction::File => "New File…",
             EntryAction::Folder => "New Folder…",
-            EntryAction::Paste => pasting::menu_label(local),
+            EntryAction::Paste => "Paste",
             EntryAction::Rename => "Rename…",
             EntryAction::Move => "Move to Folder…",
             EntryAction::CopyRelative => "Copy Relative Path",
@@ -42,6 +44,7 @@ impl EntryAction {
             EntryAction::Changes => Lucide::FileDiff,
             EntryAction::FindInFolder => Lucide::TextSearch,
             EntryAction::Reveal => Lucide::SquareArrowOutUpRight,
+            EntryAction::Download => Lucide::Download,
             EntryAction::File => Lucide::FilePlus,
             EntryAction::Folder => Lucide::FolderPlus,
             EntryAction::Paste => Lucide::ClipboardPaste,
@@ -115,22 +118,24 @@ fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
     if facts.changed {
         look.push(ready(EntryAction::Changes));
     }
-    if folder && facts.local {
+    if folder {
         look.push(ready(EntryAction::FindInFolder));
     }
     if on_disk && facts.local {
         look.push(ready(EntryAction::Reveal));
+    }
+    if on_disk && !facts.local {
+        look.push(change(EntryAction::Download));
     }
     let mut add = Vec::new();
     let mut edit = Vec::new();
     let mut remove = Vec::new();
     if on_disk {
         add.extend([change(EntryAction::File), change(EntryAction::Folder)]);
-        // Over SSH the line stays, dimmed, to say why the copied files cannot go there.
         if facts.copied_in_finder {
             add.push(Line {
                 action: EntryAction::Paste,
-                enabled: facts.local && !facts.busy,
+                enabled: !facts.busy,
             });
         }
         edit.extend([change(EntryAction::Rename), change(EntryAction::Move)]);
@@ -177,7 +182,7 @@ pub(super) fn menu(
         }
         for Line { action, enabled } in group {
             let (panel, path) = (panel.clone(), path.clone());
-            let item = PopupMenuItem::new(action.label(local))
+            let item = PopupMenuItem::new(action.label())
                 .icon(action.icon())
                 .disabled(!enabled)
                 .on_click(move |_, window, cx| {
@@ -203,6 +208,7 @@ impl FilesPanel {
         cx: &mut Context<Self>,
     ) {
         match action {
+            EntryAction::Download => self.download(path, window, cx),
             EntryAction::Open => self
                 .files
                 .update(cx, |files, cx| files.open(path, false, cx)),
@@ -439,24 +445,16 @@ mod menu_tests {
     }
 
     #[test]
-    fn ssh_hides_finder_actions_and_explains_paste() {
+    fn ssh_offers_transfer_in_both_directions() {
         let remote = MenuFacts {
             local: false,
             copied_in_finder: true,
             ..facts(Subject::Folder)
         };
-        assert_eq!(line(remote, FindInFolder), None);
+        assert!(line(remote, FindInFolder).is_some());
         assert_eq!(line(remote, Reveal), None);
-        assert_eq!(
-            line(remote, Paste).map(|l| l.enabled),
-            Some(false),
-            "dimmed with its explanation"
-        );
-        assert_eq!(
-            actions(remote)[0],
-            [File, Folder, Paste],
-            "no empty first group"
-        );
+        assert_eq!(line(remote, Paste).map(|l| l.enabled), Some(true));
+        assert_eq!(actions(remote)[0], [FindInFolder, Download]);
     }
 
     #[test]

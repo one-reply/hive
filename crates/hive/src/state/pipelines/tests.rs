@@ -8,7 +8,7 @@ use hive_core::{
 };
 use std::path::{Path, PathBuf};
 
-fn recovering(cx: &mut TestAppContext) -> Entity<Pipelines> {
+pub(super) fn recovering(cx: &mut TestAppContext) -> Entity<Pipelines> {
     let store = cx.new(Store::with_held_recovery);
     store.update(cx, |s, _| {
         let path = PathBuf::from("/unused-pipeline-test-project");
@@ -1172,10 +1172,18 @@ fn acceptance_waits_until_queued_line_comments_are_sent_or_removed(cx: &mut Test
             *run = reviewed(run, Phase::Acceptance, &tree);
         });
         let note = line_comment(&tree);
-        p.edit_comments(42, cx, |r| r.add_comment(0, tree.clone(), note.clone()))
-            .unwrap();
+        p.decide(
+            42,
+            hive_core::remote::pipelines::Decision::AddComment(0, tree.clone(), note.clone()),
+            cx,
+        )
+        .unwrap();
         // A comment on a tree the review no longer shows is refused and nothing is saved.
-        let stale = p.edit_comments(42, cx, |r| r.add_comment(0, "b".repeat(40), note.clone()));
+        let stale = p.decide(
+            42,
+            hive_core::remote::pipelines::Decision::AddComment(0, "b".repeat(40), note.clone()),
+            cx,
+        );
         assert!(stale.unwrap_err().contains("no longer matches"));
         assert_eq!(p.run(42, cx).unwrap().comments().len(), 1);
 
@@ -1184,11 +1192,11 @@ fn acceptance_waits_until_queued_line_comments_are_sent_or_removed(cx: &mut Test
         assert!(!p.accepting(42));
         assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Acceptance);
 
-        let queued = (0, tree.clone(), note.clone());
-        p.edit_comments(42, cx, |r| {
-            r.remove_comment(&queued);
-            Ok(())
-        })
+        p.decide(
+            42,
+            hive_core::remote::pipelines::Decision::RemoveComment(0, tree.clone(), note.clone()),
+            cx,
+        )
         .unwrap();
         p.accept(42, cx).unwrap();
         assert!(p.accepting(42));
@@ -1208,8 +1216,12 @@ async fn comments_for_an_unreadable_checkout_stay_queued_and_the_run_stays_at_ac
             let run = &mut s.state.pipelines.runs[0];
             *run = reviewed(run, Phase::Acceptance, &tree);
         });
-        p.edit_comments(42, cx, |r| r.add_comment(0, tree.clone(), note.clone()))
-            .unwrap();
+        p.decide(
+            42,
+            hive_core::remote::pipelines::Decision::AddComment(0, tree.clone(), note.clone()),
+            cx,
+        )
+        .unwrap();
         p.send_comments(42, 0, tree.clone(), vec![note.clone()], cx)
     });
     assert!(sending.await.is_err());
@@ -1326,6 +1338,7 @@ impl TempRepository {
 
     fn key(&self, reference: &str) -> PreviewKey {
         PreviewKey {
+            host: Host::Local,
             project: self.0.clone(),
             checkout: self.0.clone(),
             reference: reference.into(),
@@ -1383,8 +1396,16 @@ fn reading_a_base_again_sees_where_its_branch_moved_and_what_changed_locally(
         assert!(dirty);
         assert!(!p.is_reading_preview(&key));
         // A run starts only from the commit read last.
-        assert!(p.previews.resolved(&repository.0, &second).is_some());
-        assert!(p.previews.resolved(&repository.0, &first).is_none());
+        assert!(
+            p.previews
+                .resolved(&Host::Local, &repository.0, &second)
+                .is_some()
+        );
+        assert!(
+            p.previews
+                .resolved(&Host::Local, &repository.0, &first)
+                .is_none()
+        );
     });
 }
 
@@ -1433,6 +1454,7 @@ fn a_repository_removed_from_hive_fails_its_read_instead_of_staying_unread(
 ) {
     let pipelines = recovering(cx);
     let key = PreviewKey {
+        host: Host::Local,
         project: "/removed-from-hive".into(),
         checkout: "/removed-from-hive".into(),
         reference: "HEAD".into(),
@@ -1450,6 +1472,7 @@ fn a_repository_removed_from_hive_fails_its_read_instead_of_staying_unread(
 
 fn launch_draft(owner: &str) -> hive_core::pipeline::draft::LaunchDraft {
     hive_core::pipeline::draft::LaunchDraft {
+        host: Host::Local,
         owner: owner.into(),
         template: Template::default(),
         original: None,
@@ -1517,7 +1540,10 @@ fn the_overview_covers_every_project_and_marks_what_a_removed_one_left_behind(
                 // Nothing could open the draft of the removed project.
                 (
                     Group::Drafts,
-                    vec![Entry::Draft("/unused-pipeline-test-project".into())]
+                    vec![Entry::Draft(
+                        Host::Local,
+                        "/unused-pipeline-test-project".into()
+                    )]
                 ),
             ]
         );
@@ -1532,10 +1558,10 @@ fn revealing_a_draft_names_its_project_to_the_windows(cx: &mut TestAppContext) {
     let sink = seen.clone();
     let _subscription = cx.update(|cx| {
         cx.subscribe(&pipelines, move |_, event: &super::RevealDraft, _| {
-            sink.borrow_mut().push(event.0.clone())
+            sink.borrow_mut().push(event.1.clone())
         })
     });
-    pipelines.update(cx, |p, cx| p.reveal_draft("/api".into(), cx));
+    pipelines.update(cx, |p, cx| p.reveal_draft(Host::Local, "/api".into(), cx));
     cx.run_until_parked();
     assert_eq!(*seen.borrow(), [PathBuf::from("/api")]);
 }

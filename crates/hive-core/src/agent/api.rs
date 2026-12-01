@@ -292,6 +292,7 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// Reads a saved pane name; `state.json` is untrusted, so anything but a valid name is dropped.
+#[cfg(feature = "desktop")]
 pub(crate) fn deserialize_name<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
