@@ -50,10 +50,11 @@ def disconnect(process, pidfile):
             stat = Path("/proc") / pidfile.read_text().strip() / "stat"
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
+                # The helper can disappear between opening and reading /proc/<pid>/stat.
                 try:
                     if stat.read_text().rsplit(") ", 1)[1].startswith("Z "):
                         break
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     break
                 time.sleep(0.01)
             else:

@@ -2,7 +2,7 @@ use super::*;
 use crate::host::{Host, as_login_shell};
 use std::{
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::symlink,
     path::PathBuf,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -53,10 +53,12 @@ impl Scratch {
     fn path(&self) -> String {
         format!("{}:/usr/bin:/bin", self.bin().display())
     }
-    fn executable(&self, name: &str, script: &str) {
-        let path = self.bin().join(name);
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    fn link_recorder(&self, name: &str) {
+        // A concurrent fork can inherit a writer to a newly created executable and cause
+        // ETXTBSY on Linux. For `sh`, dash then silently tries the system shell on PATH.
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/host/login_shell/fixtures/record-argv.sh");
+        symlink(fixture, self.bin().join(name)).unwrap();
     }
 }
 impl Drop for Scratch {
@@ -84,10 +86,7 @@ fn every_login_shell_runs_the_same_argv_in_the_same_directory() {
         .0
         .join("it's \\'quoted\\' \\\\back\\\\  and $HOME `id` !1");
     fs::create_dir(&directory).unwrap();
-    scratch.executable(
-        "hive-argv",
-        "#!/bin/sh\nprintf '%s\\0' \"$@\" > argv\npwd -P > pwd\n",
-    );
+    scratch.link_recorder("hive-argv");
     let plain = [
         "a'b",
         "c\\'d",
@@ -136,14 +135,11 @@ fn every_login_shell_runs_the_same_argv_in_the_same_directory() {
     assert!(shells.iter().any(|shell| shell.ends_with("sh")));
 }
 
-/// A stand-in `sh` that records the arguments the login shell handed it.
-const RECORD_SH: &str = "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$HIVE_ARGV\"\n";
-
 /// The script every installed login shell passes to `sh -c` for `line`.
 fn scripts_given_to_sh(line: &OsStr) -> Vec<(PathBuf, Vec<u8>)> {
     let scratch = Scratch::new("record");
-    scratch.executable("sh", RECORD_SH);
-    let record = scratch.0.join("argv");
+    scratch.link_recorder("sh");
+    let record = scratch.home().join("argv");
     let mut command = Command::new("/usr/bin/ssh");
     command.arg(line);
     installed_shells()
@@ -151,7 +147,6 @@ fn scripts_given_to_sh(line: &OsStr) -> Vec<(PathBuf, Vec<u8>)> {
         .map(|shell| {
             let output = as_login_shell(&command, &shell, &scratch.home())
                 .env("PATH", scratch.path())
-                .env("HIVE_ARGV", &record)
                 .output()
                 .unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr);
