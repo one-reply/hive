@@ -453,6 +453,13 @@ impl Document {
         }
     }
 
+    pub(crate) fn focused(&self, cx: &mut Context<Self>) {
+        self.emit(
+            DocumentEvent::Focused(self.target.clone(), self.path.clone()),
+            cx,
+        );
+    }
+
     fn schedule_recovery(&mut self, cx: &mut Context<Self>) {
         self._backup = Some(cx.spawn(async |this, cx| {
             cx.background_executor()

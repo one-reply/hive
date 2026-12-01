@@ -99,10 +99,23 @@ impl Files {
         }
     }
 
-    /// An explicit breadcrumb reveal leaves search; automatic reveals keep its filter.
+    /// An explicit reveal opens the full tree, even if a different file is active.
     pub(crate) fn reveal_in_tree(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.set_search_text(String::new(), cx);
+        self.content.file_to_reveal = None;
         self.set_search_mode(SearchMode::Names, cx);
+        self.search.reset();
+        self.reveal(path, cx);
+    }
+
+    pub(super) fn follow_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.search_mode == SearchMode::Content {
+            // A preview keeps Content visible until the user returns to the tree.
+            self.content.file_to_reveal = Some(path);
+            return;
+        }
+        if !self.search.query.is_empty() && !self.search.matches.contains(&path) {
+            self.search.reset();
+        }
         self.reveal(path, cx);
     }
 

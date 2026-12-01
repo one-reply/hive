@@ -1,10 +1,14 @@
 use super::{
-    Buffers, ContentSearch, ContentStatus, Finished, Rope, SearchBuffer, SearchOption, run,
+    Buffers, ContentSearch, ContentStatus, Finished, Rope, SearchBuffer, SearchMode, SearchOption,
+    run,
 };
 use gpui_kit as gpui;
 use hive_core::{
     command::Cancellation,
-    files::content_search::{FileMatches, LineMatch, Query},
+    files::{
+        content_search::{FileMatches, LineMatch, Query},
+        exclusions::{Exclusions, Scope},
+    },
     host::Host,
     projects::Target,
 };
@@ -185,10 +189,43 @@ fn clearing_cancels_the_run_and_keeps_options() {
     assert_eq!(search.status, ContentStatus::Idle);
     assert_eq!(search.query.text, "needle");
 
-    search.reset();
-    assert!(search.query.text.is_empty());
-    assert!(search.folder.is_none());
+    assert_eq!(search.folder.as_deref(), Some(Path::new("src")));
     assert!(search.query.regex && search.query.case_sensitive && !search.query.whole_word);
+}
+
+#[gpui::test]
+fn switching_search_modes_restores_each_query_and_its_results(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    let files =
+        cx.new(|cx| super::Files::listed_for_test(Default::default(), Default::default(), cx));
+    files.update(cx, |files, cx| {
+        files.set_search_text(SearchMode::Names, "lib.rs".into(), cx);
+        files.search_folder(Some("src".into()), cx);
+        assert_eq!(files.search_text(), "");
+        files.set_search_text(SearchMode::Content, "needle".into(), cx);
+        files.toggle_search_option(SearchOption::WholeWord, cx);
+        let run = files.content.begin();
+        files.content.receive(run, vec![file("src/lib.rs", 2)]);
+        files.content.finish(run, done());
+        files.content.pending_open = Some(gpui::Task::ready(()));
+
+        files.set_search_mode(SearchMode::Names, cx);
+        assert_eq!(files.search_text(), "lib.rs");
+        assert!(files.content.pending_open.is_none());
+        files.set_search_text(SearchMode::Names, String::new(), cx);
+        files.set_search_mode(SearchMode::Content, cx);
+        assert_eq!(files.search_text(), "needle");
+        assert_eq!(files.content_matched_lines(), 2);
+        assert_eq!(files.content_folder(), Some(Path::new("src")));
+        assert!(files.content_query().whole_word);
+
+        files.set_search_mode(SearchMode::Names, cx);
+        assert_eq!(files.search_text(), "");
+        files.search_folder(None, cx);
+        assert_eq!(files.search_text(), "needle");
+        assert_eq!(files.content_folder(), None);
+        assert_eq!(files.content_matched_lines(), 0);
+    });
 }
 
 #[gpui::test]
@@ -226,6 +263,7 @@ fn run_searches_a_plain_directory_in_path_order() {
         &query,
         None,
         &Buffers::new(),
+        &Scope::default(),
         &Cancellation::default(),
         |file| found.push(file),
     )
@@ -252,12 +290,48 @@ fn run_reports_an_invalid_pattern() {
         &query,
         None,
         &Buffers::new(),
+        &Scope::default(),
         &Cancellation::default(),
         |_| {},
     ) else {
         panic!("an invalid pattern must fail");
     };
     assert!(error.starts_with("Invalid regular expression"), "{error}");
+}
+
+#[test]
+fn run_leaves_out_excluded_files_and_their_unsaved_drafts() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.0.path.join("web/node_modules/pad")).unwrap();
+    fs::write(f.0.path.join("web/node_modules/pad/index.js"), "needle").unwrap();
+    fs::write(f.0.path.join("web/app.js"), "needle").unwrap();
+    fs::write(f.0.path.join("app.min.js"), "needle").unwrap();
+    let sources: Buffers = [(
+        PathBuf::from("web/node_modules/pad/draft.js"),
+        SearchBuffer {
+            text: Rope::from("needle"),
+            dirty: true,
+        },
+    )]
+    .into_iter()
+    .collect();
+    let (exclusions, invalid) = Exclusions::new(&["node_modules".into(), "*.min.js".into()]);
+    assert!(invalid.is_empty());
+    let mut found = Vec::new();
+    run(
+        &f.0,
+        &Query {
+            text: "needle".into(),
+            ..Default::default()
+        },
+        None,
+        &sources,
+        &Scope::new(exclusions, false),
+        &Cancellation::default(),
+        |file| found.push(file.path),
+    )
+    .unwrap();
+    assert_eq!(found, [PathBuf::from("web/app.js")]);
 }
 
 #[test]
@@ -293,6 +367,7 @@ fn scoped_search_uses_dirty_text_once_and_counts_unicode_columns() {
         },
         Some(Path::new("pkg")),
         &sources,
+        &Scope::default(),
         &Cancellation::default(),
         |hit| results.push(hit),
     )
@@ -327,6 +402,7 @@ fn search_results_use_the_open_version_even_if_saved_again_during_search() {
         },
         None,
         &sources,
+        &Scope::default(),
         &Cancellation::default(),
         |file| hits.push(file),
     )

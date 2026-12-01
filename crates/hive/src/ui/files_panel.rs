@@ -7,6 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, WindowExt as _,
     button::Button,
     h_flex,
+    input::InputState,
     menu::{DropdownMenu as _, PopupMenuItem},
     tree::{Tree, TreeEvent, TreeState},
     v_flex,
@@ -59,7 +60,8 @@ pub(crate) struct FilesPanel {
     selection: selection::Selection,
     /// The tree's cursor row when the selection was last brought in line with it.
     synced_cursor: Option<SharedString>,
-    search_input: Entity<gpui_kit::component::input::InputState>,
+    name_input: Entity<InputState>,
+    content_input: Entity<InputState>,
     content: content::Results,
     filtered_tree: bool,
     edit: Option<Edit>,
@@ -77,7 +79,8 @@ pub(crate) struct FilesPanel {
 }
 impl FilesPanel {
     pub fn new(files: Entity<Files>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (search_input, search_subscription) = search::input(window, cx);
+        let (name_input, name_subscription) = search::input(SearchMode::Names, window, cx);
+        let (content_input, content_subscription) = search::input(SearchMode::Content, window, cx);
         // A panel created while Hive is in the background must not poll until it returns.
         let window_active = window.is_window_active();
         files.update(cx, |files, cx| files.set_window_active(window_active, cx));
@@ -85,7 +88,8 @@ impl FilesPanel {
         let mut motion = motion::TreeMotion::default();
         motion.observe(tree.read(cx), true);
         let subscriptions = vec![
-            search_subscription,
+            name_subscription,
+            content_subscription,
             cx.observe(&tree, |this, _, cx| this.tree_notified(cx)),
             cx.subscribe(&tree, |this, _, event, cx| {
                 let (path, expanded) = match event {
@@ -149,7 +153,8 @@ impl FilesPanel {
             synced_generation: None,
             selection: selection::Selection::default(),
             synced_cursor: None,
-            search_input,
+            name_input,
+            content_input,
             content: content::Results::new(cx),
             filtered_tree: false,
             edit: None,
@@ -172,7 +177,9 @@ impl FilesPanel {
     /// a pending reveal once its row exists.
     fn sync_tree(&mut self, cx: &mut Context<Self>) {
         let files = self.files.read(cx);
-        if self.synced_generation == Some(files.tree_generation()) {
+        if files.search_mode() == SearchMode::Content
+            || self.synced_generation == Some(files.tree_generation())
+        {
             return;
         }
         self.synced_generation = Some(files.tree_generation());

@@ -66,7 +66,7 @@ impl Page {
             Page::Pipelines => {
                 "Dictation of tasks, and reusable prompts for the stages of your templates."
             }
-            Page::Files => "The file tree of every local worktree.",
+            Page::Files => "The file tree and search of every local worktree.",
             Page::Updates => "Your version of Hive and software updates.",
             Page::Ai => {
                 "Connect LLM providers. Keys are verified online and stored in macOS Keychain."

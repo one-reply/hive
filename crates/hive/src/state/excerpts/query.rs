@@ -11,6 +11,7 @@ impl Query {
         &self,
         target: &Target,
         sources: &content_search::Buffers,
+        scope: &Scope,
         cx: &mut App,
     ) -> Task<Result<(Vec<Hit>, bool), String>> {
         match self {
@@ -49,6 +50,7 @@ impl Query {
             }
             Self::Content(query, folder) => {
                 let (folder, sources) = (folder.clone(), sources.clone());
+                let scope = scope.clone();
                 let (target, query) = (target.clone(), query.clone());
                 cx.background_executor().spawn(super::super::file_io::run(
                     cx.background_executor().clone(),
@@ -62,6 +64,7 @@ impl Query {
                             &query,
                             folder.as_deref(),
                             &sources,
+                            &scope,
                             cancel,
                             |file| {
                                 hits.extend(file.lines.into_iter().map(|line| Hit {

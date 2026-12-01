@@ -1,5 +1,6 @@
 use super::*;
 use hive_core::files::{
+    exclusions::Scope,
     search,
     tree::{Contents, NodeKind},
 };
@@ -62,7 +63,7 @@ impl Search {
     fn complete(
         &mut self,
         query: &str,
-        visibility_changed: bool,
+        filters_changed: bool,
         result: Result<Loaded, String>,
     ) -> bool {
         self.running = false;
@@ -70,7 +71,7 @@ impl Search {
             Ok(loaded) => {
                 self.index = Some(loaded.index);
                 self.entries = loaded.entries;
-                if self.query != query || visibility_changed {
+                if self.query != query || filters_changed {
                     return true;
                 }
                 if let Some(error) = &loaded.error {
@@ -123,6 +124,13 @@ impl Files {
         if self.destination_for.is_some() || !self.search.set_query(query) {
             return;
         }
+        if self.search.query.is_empty()
+            && self.settings.auto_reveal
+            && let Some(path) = self.active.clone()
+        {
+            self.reveal(path, cx);
+            return;
+        }
         self.pending_reveal = None;
         self.rebuild(cx);
         self.search(cx);
@@ -132,9 +140,26 @@ impl Files {
         if self.search.query.is_empty() {
             return;
         }
+        // The empty snapshot temporarily removes even the selected row from the widget.
+        if self.settings.auto_reveal
+            && self.pending_reveal.is_none()
+            && let Some(path) = &self.active
+            && self.search.matches.contains(path)
+        {
+            self.pending_reveal = Some(path.clone());
+        }
         self.search.refresh();
         self.rebuild(cx);
         self.search(cx);
+    }
+
+    /// The cached index was listed for another search scope; the next query lists again.
+    pub(super) fn reindex_name_search(&mut self, cx: &mut Context<Self>) {
+        if self.search.query.is_empty() {
+            self.search.reset();
+        } else {
+            self.refresh_search(cx);
+        }
     }
 
     pub(super) fn search(&mut self, cx: &mut Context<Self>) {
@@ -147,6 +172,7 @@ impl Files {
         let generation = self.search.generation;
         let query = self.search.query.clone();
         let show_hidden = self.settings.show_hidden;
+        let scope = Scope::from(&self.settings);
         let index = self.search.index.clone();
         let entries = self.search.entries.clone();
         self.search.running = true;
@@ -159,6 +185,7 @@ impl Files {
                         &read_target,
                         &read_query,
                         show_hidden,
+                        &scope,
                         index,
                         entries,
                         cancellation,
@@ -169,10 +196,8 @@ impl Files {
                 if !this.search.accepts(generation) {
                     return;
                 }
-                if this
-                    .search
-                    .complete(&query, this.settings.show_hidden != show_hidden, result)
-                {
+                let filters_changed = this.settings.show_hidden != show_hidden;
+                if this.search.complete(&query, filters_changed, result) {
                     this.search(cx);
                     return;
                 }
@@ -228,6 +253,7 @@ fn load(
     target: &Target,
     query: &str,
     show_hidden: bool,
+    scope: &Scope,
     index: Option<Arc<FileIndex>>,
     mut entries: Arc<BTreeMap<PathBuf, Vec<Entry>>>,
     cancellation: &hive_core::command::Cancellation,
@@ -235,8 +261,11 @@ fn load(
     let index = match index {
         Some(index) => index,
         None => Arc::new(
-            files::Access::new(&target.host, cancellation)
-                .list_files(&target.path)
+            scope
+                .list(
+                    &files::Access::new(&target.host, cancellation),
+                    &target.path,
+                )
                 .map_err(|error| error.to_string())?,
         ),
     };

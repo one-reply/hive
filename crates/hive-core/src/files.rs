@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub mod content_search;
 pub mod decorations;
 pub mod excerpts;
+#[cfg(feature = "desktop")]
+pub mod exclusions;
 pub mod images;
 mod language;
 mod listing;
@@ -31,7 +33,7 @@ pub mod recovery;
 pub mod search;
 pub(crate) use language::lowercase_extension;
 pub use language::{editor_language, is_dockerfile};
-pub use listing::{Entry, FileIndex, list_directory, list_files};
+pub use listing::{Entry, FileIndex, add_ignored_files, list_directory, list_files};
 
 /// Largest document accepted by the editor.
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;

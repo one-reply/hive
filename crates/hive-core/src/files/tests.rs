@@ -230,6 +230,132 @@ fn git_index_excludes_ignored_but_tree_keeps_them() {
     );
 }
 
+/// A repository whose ignored files sit in a build folder, a dependency folder, a nested
+/// folder and at the root.
+fn repository_with_ignored_files() -> Fixture {
+    let f = Fixture::new();
+    crate::git::testing::init(&f.0);
+    fs::write(
+        f.0.join(".gitignore"),
+        "build/\nnode_modules/\n.env\n*.log\n",
+    )
+    .unwrap();
+    for (path, text) in [
+        ("src/main.rs", "fn main() {}"),
+        ("src/sub/debug.log", "log"),
+        ("build/out.txt", "out"),
+        ("build/deep/node_modules/pad.js", "pad"),
+        ("build/deep/report.txt", "report"),
+        ("node_modules/pad/index.js", "pad"),
+        (".env", "KEY=1"),
+    ] {
+        let path = f.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    symlink("out.txt", f.0.join("build/link.txt")).unwrap();
+    f
+}
+
+#[test]
+fn ignored_files_follow_the_index_and_skip_matched_folders() {
+    let f = repository_with_ignored_files();
+    let mut index = list_files(&Host::Local, &f.0, &Default::default()).unwrap();
+    let listed = index.paths.clone();
+    let skip = |path: &Path| path.file_name().is_some_and(|name| name == "node_modules");
+    add_ignored_files(&Host::Local, &f.0, &mut index, skip, &Default::default()).unwrap();
+    let expected: Vec<PathBuf> = [
+        ".env",
+        ".gitignore",
+        "build/deep/report.txt",
+        "build/out.txt",
+        "src/main.rs",
+        "src/sub/debug.log",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect();
+    assert_eq!(
+        index.paths, expected,
+        "symlinks and skipped folders stay out"
+    );
+    assert!(!index.truncated);
+    assert!(listed.iter().all(|path| index.paths.contains(path)));
+}
+
+#[test]
+fn ignored_files_leave_a_plain_folder_and_a_full_index_alone() {
+    let plain = Fixture::new();
+    fs::write(plain.0.join("a.txt"), "a").unwrap();
+    let mut index = list_files(&Host::Local, &plain.0, &Default::default()).unwrap();
+    add_ignored_files(
+        &Host::Local,
+        &plain.0,
+        &mut index,
+        |_| false,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(index.paths, [PathBuf::from("a.txt")]);
+
+    let f = repository_with_ignored_files();
+    let mut full = FileIndex {
+        paths: vec!["src/main.rs".into()],
+        truncated: true,
+    };
+    add_ignored_files(
+        &Host::Local,
+        &f.0,
+        &mut full,
+        |_| false,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(full.paths, [PathBuf::from("src/main.rs")]);
+}
+
+#[test]
+fn a_cancelled_ignored_walk_fails() {
+    let f = repository_with_ignored_files();
+    let mut index = FileIndex::default();
+    let cancellation = crate::command::Cancellation::default();
+    cancellation.cancel();
+    let Err(error) = add_ignored_files(&Host::Local, &f.0, &mut index, |_| false, &cancellation)
+    else {
+        panic!("a cancelled walk must fail");
+    };
+    assert!(error.to_string().contains("cancelled"), "{error}");
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn a_search_scope_lists_ignored_files_only_when_asked_and_never_excluded_ones() {
+    use exclusions::{Exclusions, Scope};
+    let f = repository_with_ignored_files();
+    let cancellation = crate::command::Cancellation::default();
+    let access = Access::new(&Host::Local, &cancellation);
+    let (exclusions, _) = Exclusions::new(&["node_modules".into(), "*.log".into()]);
+    let usual = Scope::new(exclusions.clone(), false)
+        .list(&access, &f.0)
+        .unwrap();
+    assert_eq!(
+        usual.paths,
+        [PathBuf::from(".gitignore"), PathBuf::from("src/main.rs")]
+    );
+    let everything = Scope::new(exclusions, true).list(&access, &f.0).unwrap();
+    assert_eq!(
+        everything.paths,
+        [
+            ".env",
+            ".gitignore",
+            "build/deep/report.txt",
+            "build/out.txt",
+            "src/main.rs",
+        ]
+        .map(PathBuf::from)
+    );
+}
+
 #[test]
 fn cancelled_listing_fails_without_listing() {
     let f = Fixture::new();

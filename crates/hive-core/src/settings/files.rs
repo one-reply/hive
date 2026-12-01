@@ -51,6 +51,12 @@ pub struct FilesSettings {
     pub show_hidden: bool,
     /// Include ignored paths, rendered with subdued labels.
     pub show_ignored: bool,
+    /// Glob patterns kept out of name and content search, read by
+    /// `files::exclusions::Exclusions`. The tree still shows the paths they match.
+    #[serde(deserialize_with = "crate::state::lenient::elements")]
+    pub search_exclude: Vec<String>,
+    /// Also search Git-ignored files of local worktrees, except the excluded ones.
+    pub search_ignored: bool,
     /// Save a dirty editor buffer when keyboard focus leaves it, and on close
     /// instead of asking.
     pub save_on_focus_change: bool,
@@ -79,6 +85,8 @@ impl Default for FilesSettings {
             auto_reveal: true,
             show_hidden: true,
             show_ignored: true,
+            search_exclude: vec!["node_modules".to_owned()],
+            search_ignored: false,
             save_on_focus_change: true,
             code_completion: true,
             inline_blame: true,
@@ -122,6 +130,8 @@ impl FilesSettings {
         self.auto_reveal = defaults.auto_reveal;
         self.show_hidden = defaults.show_hidden;
         self.show_ignored = defaults.show_ignored;
+        self.search_exclude = defaults.search_exclude;
+        self.search_ignored = defaults.search_ignored;
     }
 
     /// The editor's preferences back to their defaults; the file tree's stay as they are.
@@ -174,6 +184,8 @@ mod tests {
             auto_reveal: false,
             show_hidden: false,
             show_ignored: false,
+            search_exclude: vec!["dist".to_owned()],
+            search_ignored: true,
             save_on_focus_change: false,
             code_completion: false,
             inline_blame: false,
@@ -212,6 +224,23 @@ mod tests {
         assert_eq!(settings, FilesSettings::default());
         assert!(FilesSettings::default().is_tree_default());
         assert!(FilesSettings::default().is_editor_default());
+    }
+
+    #[test]
+    fn search_exclusions_default_to_node_modules_and_keep_an_emptied_list() {
+        let old: FilesSettings = serde_json::from_str(r#"{"show_hidden":false}"#).unwrap();
+        assert_eq!(old.search_exclude, ["node_modules"]);
+        assert!(
+            !old.search_ignored,
+            "older settings keep ignored files out of search"
+        );
+        let emptied: FilesSettings = serde_json::from_str(r#"{"search_exclude":[]}"#).unwrap();
+        let saved = serde_json::to_string(&emptied).unwrap();
+        let reloaded: FilesSettings = serde_json::from_str(&saved).unwrap();
+        assert!(reloaded.search_exclude.is_empty());
+        let mixed: FilesSettings =
+            serde_json::from_str(r#"{"search_exclude":["dist",7,null,"*.min.js"]}"#).unwrap();
+        assert_eq!(mixed.search_exclude, ["dist", "*.min.js"]);
     }
 
     #[test]

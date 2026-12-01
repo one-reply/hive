@@ -20,6 +20,11 @@ struct Match {
 }
 
 impl Matches {
+    /// Whether the filtered tree includes this path.
+    pub fn contains(&self, path: &Path) -> bool {
+        self.rows.contains_key(path)
+    }
+
     /// Directories whose full listing is needed to render and act on the results.
     pub fn directories(&self) -> BTreeSet<PathBuf> {
         self.rows

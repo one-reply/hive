@@ -4,7 +4,10 @@
 use super::*;
 use hive_core::{
     command::Cancellation,
-    files::content_search::{self as engine, FileMatches, Query},
+    files::{
+        content_search::{self as engine, FileMatches, Query},
+        exclusions::Scope,
+    },
 };
 
 use gpui_kit::component::input::{Position, Rope};
@@ -118,6 +121,8 @@ pub(super) struct ContentSearch {
     revision: u64,
     task: Option<Task<()>>,
     pub(super) pending_open: Option<Task<()>>,
+    /// Editor navigation during Content search is revealed when the tree returns.
+    pub(super) file_to_reveal: Option<PathBuf>,
 }
 
 impl ContentSearch {
@@ -189,13 +194,6 @@ impl ContentSearch {
         self.revision += 1;
     }
 
-    /// Forget the query text too, keeping the comparison options.
-    pub(super) fn reset(&mut self) {
-        self.clear();
-        self.folder = None;
-        self.query.text.clear();
-    }
-
     fn toggle(&mut self, option: SearchOption) {
         let flag = match option {
             SearchOption::MatchCase => &mut self.query.case_sensitive,
@@ -224,12 +222,10 @@ impl Files {
     }
 
     pub(crate) fn search_folder(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
-        let changed = self.content.folder != folder;
-        self.content.folder = folder;
-        if self.search_mode != SearchMode::Content {
-            self.set_search_mode(SearchMode::Content, cx);
-        } else if changed {
-            self.start_content_search(Duration::ZERO, cx);
+        self.set_search_mode(SearchMode::Content, cx);
+        if self.content.folder != folder {
+            self.content.folder = folder;
+            self.rerun_content_search(cx);
         }
     }
 
@@ -326,30 +322,30 @@ impl Files {
         }
     }
 
-    /// Switch what the field searches, carrying the typed text over to the other search.
+    /// Show the selected search with its existing query and results.
     pub(crate) fn set_search_mode(&mut self, mode: SearchMode, cx: &mut Context<Self>) {
         if self.destination_for.is_some() || self.search_mode == mode {
             return;
         }
-        let text = self.search_text().to_owned();
+        self.content.pending_open = None;
         self.search_mode = mode;
-        match mode {
-            SearchMode::Content => {
-                self.set_search_query(String::new(), cx);
-                self.content.query.text = text;
-                self.start_content_search(Duration::ZERO, cx);
-            }
-            SearchMode::Names => {
-                self.content.reset();
-                self.set_search_query(text, cx);
-            }
+        if mode == SearchMode::Names
+            && let Some(path) = self.content.file_to_reveal.take()
+            && self.settings.auto_reveal
+        {
+            self.follow_file(path, cx);
+        } else {
+            cx.notify();
         }
-        cx.notify();
     }
 
-    /// Route the field's text to the search of the current mode.
-    pub(crate) fn set_search_text(&mut self, text: String, cx: &mut Context<Self>) {
-        match self.search_mode {
+    pub(crate) fn set_search_text(
+        &mut self,
+        mode: SearchMode,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        match mode {
             SearchMode::Names => self.set_search_query(text, cx),
             SearchMode::Content if self.content.query.text != text => {
                 self.content.query.text = text;
@@ -374,6 +370,13 @@ impl Files {
         }
     }
 
+    /// A new search scope changes which files the kept results may come from, in either mode.
+    pub(super) fn restart_content_search(&mut self, cx: &mut Context<Self>) {
+        if !self.content.query.text.is_empty() {
+            self.start_content_search(Duration::ZERO, cx);
+        }
+    }
+
     fn start_content_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let target = self.target.clone().filter(|target| target.host.is_local());
         let Some(target) = target.filter(|_| !self.content.query.text.is_empty()) else {
@@ -384,6 +387,7 @@ impl Files {
         let generation = self.content.begin();
         let query = self.content.query.clone();
         let folder = self.content.folder.clone();
+        let scope = Scope::from(&self.settings);
         self.content.buffers = buffers(&target, cx);
         let sources = self.content.buffers.clone();
         self.content.task = Some(cx.spawn(async move |this, cx| {
@@ -401,6 +405,7 @@ impl Files {
                         &query,
                         folder.as_deref(),
                         &sources,
+                        &scope,
                         cancellation,
                         |file| {
                             let _ = sender.try_send(file);
@@ -437,22 +442,27 @@ pub(crate) fn run(
     query: &Query,
     folder: Option<&Path>,
     buffers: &Buffers,
+    scope: &Scope,
     cancellation: &Cancellation,
     emit: impl FnMut(FileMatches),
 ) -> Result<Finished, String> {
-    let mut index = files::Access::new(&target.host, cancellation)
-        .list_files(&target.path)
+    let mut index = scope
+        .list(
+            &files::Access::new(&target.host, cancellation),
+            &target.path,
+        )
         .map_err(|error| error.to_string())?;
-    // Clean ignored files remain outside a worktree scan; unsaved drafts still participate.
+    // Clean ignored files stay out unless the scope reads them; unsaved drafts still participate.
     index.paths.extend(
         buffers
             .iter()
             .filter(|(_, b)| b.dirty)
             .map(|(path, _)| path.clone()),
     );
-    if let Some(folder) = folder {
-        index.paths.retain(|p| p.starts_with(folder));
-    }
+    // Exclusions win over open drafts too: a person excludes a folder to stop seeing it.
+    index.paths.retain(|path| {
+        !scope.excludes(path) && folder.is_none_or(|folder| path.starts_with(folder))
+    });
     index.paths.sort();
     index.paths.dedup();
     let summary = engine::search_with_buffers(

@@ -129,7 +129,7 @@ pub(super) fn line(
             .text_right()
             .font_family(mono.clone())
             .text_size(rems(meta / 16.))
-            .text_color(cx.theme().muted_foreground)
+            .text_color(cx.theme().blue)
             .child((found.line + 1).to_string()),
     )
     .child(
@@ -139,6 +139,7 @@ pub(super) fn line(
             .truncate()
             .font_family(mono)
             .text_size(rems((settings.font_size() - 1.) / 16.))
+            .text_color(cx.theme().muted_foreground)
             .child(StyledText::new(found.preview).with_highlights(highlights)),
     )
 }
