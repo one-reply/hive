@@ -1,93 +1,140 @@
 use super::*;
-use crate::state::documents::DocumentEvent;
+use crate::ui::files_panel::icons;
 use gpui_kit::component::{
     IndexPath, WindowExt as _,
     list::{List, ListDelegate, ListItem, ListState},
 };
-use hive_core::symbols::Symbol;
-use std::{cell::Cell, sync::Arc};
+use hive_core::{settings::FileIcons, symbols::Symbol};
+use std::{cell::Cell, path::Path, sync::Arc};
 
 const WIDTH: Pixels = px(580.);
 const HEIGHT: Pixels = px(360.);
+const CRUMB_ICON_SIZE: Rems = rems(13. / 16.);
+const FILE_ICON_SIZE: Rems = rems(14. / 16.);
+const SEPARATOR_SIZE: Rems = rems(14. / 16.);
+const SEPARATOR_OPACITY: f32 = 0.85;
+// Center painted glyphs on the lowercase letters, slightly below the middle of the line box.
+const TEXT_CENTER_OFFSET: Rems = rems(1. / 16.);
+// The file glyph's inset adds whitespace between it and the preceding chevron.
+const FILE_ICON_INSET: Rems = rems(1. / 16.);
+const SYMBOL_MAX_WIDTH: Pixels = px(220.);
+const BREADCRUMB_BASIS: Rems = rems(12.);
 
-pub(super) fn breadcrumbs(
-    document: &Entity<Document>,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    let d = document.read(cx);
-    let target = d.target.clone();
-    let path = d.path.clone();
-    let current = hive_core::symbols::containing(&d.symbols, d.editor.read(cx).cursor())
-        .filter(|_| d.symbols_text.as_ref() == Some(d.editor.read(cx).text()))
-        .map(|symbol| symbol.name.clone());
+fn separator(cx: &App) -> Icon {
+    Icon::new(Lucide::ChevronRight)
+        .size(SEPARATOR_SIZE)
+        .flex_none()
+        .relative()
+        .top(TEXT_CENTER_OFFSET)
+        .text_color(cx.theme().muted_foreground.opacity(SEPARATOR_OPACITY))
+}
+
+pub(super) fn breadcrumbs(document: &Document, cx: &App) -> impl IntoElement + use<> {
+    let editor = document.editor.read(cx);
+    let symbol = document
+        .symbols_text
+        .as_ref()
+        .filter(|text| !document.content.is_raster() && *text == editor.text())
+        .and_then(|_| hive_core::symbols::containing(&document.symbols, editor.cursor()))
+        .map(|symbol| symbol.name.as_str());
+    breadcrumb_trail(
+        &document.target.path,
+        &document.path,
+        document.file_icons(cx),
+        symbol,
+        cx,
+    )
+}
+
+fn breadcrumb_trail(
+    root: &Path,
+    path: &Path,
+    icons: FileIcons,
+    symbol: Option<&str>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let root_name = root.file_name().unwrap_or(root.as_os_str());
+    let displayed_path = Path::new(root_name).join(path);
+    let location = match symbol {
+        Some(symbol) => format!(
+            "File location, {}, symbol {symbol}",
+            displayed_path.display()
+        ),
+        None => format!("File location, {}", displayed_path.display()),
+    };
     let mut row = h_flex()
         .id("file-breadcrumbs")
+        .role(Role::Group)
+        .aria_label(location)
         .flex_1()
+        .flex_basis(BREADCRUMB_BASIS)
         .min_w_0()
         .overflow_x_scroll()
-        .gap_1();
-    let root = target
-        .path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let mut parts = vec![(root, std::path::PathBuf::new())];
-    let mut relative = std::path::PathBuf::new();
-    for component in path.components() {
-        relative.push(component);
-        parts.push((
-            component.as_os_str().to_string_lossy().into_owned(),
-            relative.clone(),
-        ));
-    }
-    for (index, (label, path)) in parts.into_iter().enumerate() {
-        let target = target.clone();
-        let hover = Hover::new(("breadcrumb", index), window, cx);
-        if index > 0 {
+        .whitespace_nowrap()
+        .gap_px()
+        .text_sm()
+        .text_color(theme.muted_foreground)
+        .child(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .child(Icon::new(Lucide::Folder).size(CRUMB_ICON_SIZE))
+                .child(root_name.to_string_lossy().into_owned()),
+        );
+
+    let mut components = path.components().peekable();
+    while let Some(part) = components.next() {
+        let name = part.as_os_str().to_string_lossy().into_owned();
+        let is_file = components.peek().is_none();
+        let has_icon = is_file && icons != FileIcons::Off;
+        row = row.child(separator(cx).when(has_icon, |icon| icon.left(FILE_ICON_INSET)));
+        if !is_file {
+            row = row.child(div().flex_none().child(name));
+        } else {
             row = row.child(
-                div()
-                    .flex_shrink_0()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("/"),
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .text_color(theme.foreground)
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(has_icon, |file| {
+                        file.child(
+                            h_flex()
+                                .size(FILE_ICON_SIZE)
+                                .flex_none()
+                                .relative()
+                                .top(TEXT_CENTER_OFFSET)
+                                .right(FILE_ICON_INSET)
+                                .child(icons::render(
+                                    path,
+                                    false,
+                                    false,
+                                    icons,
+                                    FILE_ICON_SIZE,
+                                    cx,
+                                )),
+                        )
+                    })
+                    .child(name),
             );
         }
-        row = row.child(
-            Button::new(("breadcrumb", index))
-                .flex_shrink_0()
-                .small()
-                .cursor_pointer()
-                .label(label)
-                .tooltip("Reveal in Files")
-                .on_click(move |_, _, cx| {
-                    AppState::get(cx).documents.clone().update(cx, |_, cx| {
-                        cx.emit(DocumentEvent::Reveal(target.clone(), path.clone()))
-                    });
-                })
-                .smooth_hover(ButtonLook::Ghost, &hover, cx)
-                .flex_shrink_0(),
-        );
     }
-    let document = document.clone();
-    let hover = Hover::new("symbol-picker", window, cx);
-    row.child(
-        Button::new("symbol-picker")
-            .flex_shrink_0()
-            .small()
-            .cursor_pointer()
-            .icon(Lucide::ChevronRight)
-            .label(current.unwrap_or_else(|| "Symbols".into()))
-            .tooltip(crate::ui::key_hint::tooltip(
-                "Go to symbol",
-                &super::GoToSymbol,
-                super::EDITOR_PANEL_CONTEXT,
-                window,
-            ))
-            .on_click(move |_, window, cx| open(&document, window, cx))
-            .smooth_hover(ButtonLook::Ghost, &hover, cx)
-            .flex_shrink_0(),
-    )
+
+    row.when_some(symbol, |row, symbol| {
+        row.child(separator(cx)).child(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .child(Icon::new(Lucide::Braces).size(CRUMB_ICON_SIZE))
+                .child(
+                    div()
+                        .max_w(SYMBOL_MAX_WIDTH)
+                        .truncate()
+                        .child(symbol.to_owned()),
+                ),
+        )
+    })
 }
 
 struct Symbols {
@@ -211,8 +258,19 @@ impl ListDelegate for Symbols {
     }
 }
 
+/// The unfiltered picker opens at the innermost declaration, or its first row outside one.
+fn initial_symbol(symbols: &[Symbol], cursor: usize) -> Option<IndexPath> {
+    let first = symbols.first()?;
+    let current = hive_core::symbols::containing(symbols, cursor).unwrap_or(first);
+    symbols
+        .iter()
+        .position(|symbol| std::ptr::eq(symbol, current))
+        .map(IndexPath::new)
+}
+
 pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut App) {
     let d = document.read(cx);
+    let cursor = d.editor.read(cx).cursor();
     let mut delegate = Symbols {
         document: document.clone(),
         symbols: d.symbols.clone(),
@@ -222,15 +280,29 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
         query: String::new(),
     };
     delegate.refresh(cx);
+    let initial = initial_symbol(&delegate.symbols, cursor);
     let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
     list.update(cx, |list, cx| {
-        list.set_selected_index(Some(IndexPath::default()), window, cx)
+        list.set_selected_index(initial, window, cx);
+        list.scroll_to_selected_item(window, cx);
     });
     let focus = Cell::new(true);
     let weak = list.downgrade();
-    let subscription = cx.observe(document, move |_, cx| {
+    let subscription = window.observe(document, cx, move |document, window, cx| {
         let _ = weak.update(cx, |list, cx| {
+            let empty = list.delegate().rows.is_empty();
             list.delegate_mut().refresh(cx);
+            // The outline can arrive after the dialog opens while the buffer is being parsed.
+            if empty && !list.delegate().rows.is_empty() {
+                let initial = if list.delegate().query.is_empty() {
+                    let cursor = document.read(cx).editor.read(cx).cursor();
+                    initial_symbol(&list.delegate().symbols, cursor)
+                } else {
+                    Some(IndexPath::default())
+                };
+                list.set_selected_index(initial, window, cx);
+                list.scroll_to_selected_item(window, cx);
+            }
             cx.notify();
         });
     });
@@ -248,4 +320,64 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
                 .search_placeholder("Find a function, class, type…"),
         )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileIcons, IndexPath, Symbol, breadcrumb_trail, initial_symbol};
+    use gpui_kit as gpui;
+    use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div, prelude::*};
+    use std::path::Path;
+
+    struct TrailBetweenControls {
+        before: FocusHandle,
+        after: FocusHandle,
+    }
+
+    impl Render for TrailBetweenControls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .tab_group()
+                .child(div().track_focus(&self.before))
+                .child(breadcrumb_trail(
+                    Path::new("/"),
+                    Path::new("src/file.rs"),
+                    FileIcons::Colored,
+                    Some("main"),
+                    cx,
+                ))
+                .child(div().track_focus(&self.after))
+        }
+    }
+
+    #[gpui::test]
+    fn tab_skips_the_entire_file_and_symbol_trail(cx: &mut TestAppContext) {
+        cx.update(gpui::init);
+        let (host, cx) = cx.add_window_view(|_, cx| TrailBetweenControls {
+            before: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+            host.read(cx).before.clone().focus(window, cx);
+            window.focus_next(cx);
+            assert!(host.read(cx).after.is_focused(window));
+        });
+    }
+
+    #[test]
+    fn picker_selects_the_innermost_symbol_or_the_first_available_row() {
+        let symbols = [0..40, 4..20, 50..60].map(|range| Symbol {
+            name: "same".into(),
+            kind: "function".into(),
+            offset: range.start,
+            range,
+            depth: 0,
+        });
+        assert_eq!(initial_symbol(&symbols, 15), Some(IndexPath::new(1)));
+        assert_eq!(initial_symbol(&symbols, 55), Some(IndexPath::new(2)));
+        assert_eq!(initial_symbol(&symbols, 100), Some(IndexPath::new(0)));
+        assert_eq!(initial_symbol(&[], 15), None);
+    }
 }

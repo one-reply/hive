@@ -166,6 +166,18 @@ impl Document {
         }
     }
 
+    pub(super) fn save_on_focus_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.saves_on_focus_change(cx) {
+            return;
+        }
+        if self.saving {
+            // Even undoing to the previous baseline can leave edits after the write lands.
+            self.pending_focus_save = Some(self.revision);
+        } else if self.dirty {
+            self.start_save(None, window, cx);
+        }
+    }
+
     /// Completion is true only if this exact buffer is clean after the serialized write.
     pub fn save(
         &mut self,
@@ -174,11 +186,25 @@ impl Document {
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<bool> {
         let (done, receiver) = async_channel::bounded(1);
-        // A focus-out save may already be writing when the user saves or closes.
-        if self.saving {
-            self.save_waiters.push(done);
-            return receiver;
+        self.save_waiters.push(done);
+        if !self.saving {
+            self.start_save(overwrite, window, cx);
         }
+        receiver
+    }
+
+    fn finish_save(&mut self, success: bool) {
+        for waiter in self.save_waiters.drain(..) {
+            let _ = waiter.try_send(success);
+        }
+    }
+
+    fn start_save(
+        &mut self,
+        overwrite: Option<Snapshot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.content.is_raster()
             || (!self.target.host.is_local()
                 && matches!(
@@ -189,11 +215,12 @@ impl Document {
             || self.base.is_none()
             || (self.conflict.is_some() && overwrite.is_none())
         {
-            let _ = done.try_send(false);
-            return receiver;
+            self.finish_save(false);
+            return;
         }
         let Some(expected) = overwrite.or_else(|| self.base.clone()) else {
-            return receiver;
+            self.finish_save(false);
+            return;
         };
         // A pending read must not install an old version after this write completes.
         self._read = None;
@@ -211,40 +238,49 @@ impl Document {
                         .map_err(|e| e.to_string())
                 })
                 .await;
-            let success = this
-                .update_in(cx, |this, window, cx| {
+            let completed = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                cx.notify();
+                let focus_revision = this.pending_focus_save.take();
+                match result {
+                    Ok(snapshot) => {
+                        if install_changed && this.install_on_save(cx) {
+                            this.queue_package_install(snapshot.text(), cx);
+                        }
+                        this.base = Some(snapshot);
+                        this.conflict = None;
+                        this.update_dirty(cx);
+                        this._backup = None;
+                        this.flush_recovery(cx);
+                        this.language_saved(cx);
+                        this.emit(DocumentEvent::Saved(this.target.clone()), cx);
+                        if focus_revision == Some(this.revision)
+                            && this.dirty
+                            && this.saves_on_focus_change(cx)
+                        {
+                            this.start_save(None, window, cx);
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "file save failed");
+                        this.error = Some(DocumentError::Save(error));
+                        this.refresh(window, cx);
+                    }
+                }
+                this.finish_save(!this.dirty && this.error.is_none());
+            });
+            if completed.is_err() {
+                // The window can close while another owner still waits on this document.
+                let _ = this.update(cx, |this, cx| {
                     this.saving = false;
-                    match result {
-                        Ok(snapshot) => {
-                            if install_changed && this.install_on_save(cx) {
-                                this.queue_package_install(snapshot.text(), cx);
-                            }
-                            this.base = Some(snapshot);
-                            this.conflict = None;
-                            this.update_dirty(cx);
-                            this._backup = None;
-                            this.flush_recovery(cx);
-                            this.language_saved(cx);
-                            this.emit(DocumentEvent::Saved(this.target.clone()), cx);
-                        }
-                        Err(error) => {
-                            tracing::warn!(%error, "file save failed");
-                            this.error = Some(DocumentError::Save(error));
-                            this.refresh(window, cx);
-                        }
-                    }
+                    this.pending_focus_save = None;
+                    this.finish_save(false);
                     cx.notify();
-                    let success = !this.dirty && this.error.is_none();
-                    for waiter in this.save_waiters.drain(..) {
-                        let _ = waiter.try_send(success);
-                    }
-                    success
-                })
-                .unwrap_or(false);
-            let _ = done.try_send(success);
+                });
+            }
         }));
         cx.notify();
-        receiver
     }
 }
 

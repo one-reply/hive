@@ -84,7 +84,9 @@ pub(crate) struct Document {
     _read: Option<Task<()>>,
     _save: Option<Task<()>>,
     _format: Option<Task<()>>,
-    /// Callers that asked to save while a write was already running.
+    /// Save this revision after the active write if the editor lost focus again.
+    pending_focus_save: Option<u64>,
+    /// Callers waiting for the serialized writes to finish.
     save_waiters: Vec<async_channel::Sender<bool>>,
     _backup: Option<Task<()>>,
     _poll: Task<()>,
@@ -191,14 +193,17 @@ impl Document {
                 if this.import_menu.take().is_some() {
                     cx.notify();
                 }
-                if this.dirty && this.saves_on_focus_change(cx) {
-                    this.save(None, window, cx);
-                }
+                this.save_on_focus_loss(window, cx);
             }),
             cx.on_release(|this, cx| this.invalidate_image(cx)),
-            cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() && this.should_poll(cx) {
-                    this.refresh(window, cx);
+            cx.observe_window_activation(window, move |this, window, cx| {
+                if window.is_window_active() {
+                    if this.should_poll(cx) {
+                        this.refresh(window, cx);
+                    }
+                } else if editor_focus.contains_focused(window, cx) {
+                    // A covered or hidden macOS window can defer the draw that delivers focus-out.
+                    this.save_on_focus_loss(window, cx);
                 }
             }),
         ];
@@ -270,6 +275,7 @@ impl Document {
             _read: None,
             _save: None,
             _format: None,
+            pending_focus_save: None,
             save_waiters: Vec::new(),
             _backup: None,
             _poll: poll,
@@ -403,6 +409,11 @@ impl Document {
     /// Whether language servers and formatters may run programs from this worktree.
     pub fn runs_language_tools(&self, cx: &App) -> bool {
         self.store.read(cx).state.settings.files.language_tools
+    }
+
+    /// How file icons in the navigator and breadcrumbs are drawn.
+    pub(crate) fn file_icons(&self, cx: &App) -> hive_core::settings::FileIcons {
+        self.store.read(cx).state.settings.files.icons
     }
 
     fn should_poll(&self, cx: &App) -> bool {

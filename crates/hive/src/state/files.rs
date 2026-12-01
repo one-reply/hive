@@ -178,7 +178,6 @@ impl Files {
                     | DocumentEvent::Deleted(target, _) => target,
                     DocumentEvent::OpenReviewed(_)
                     | DocumentEvent::Open(_)
-                    | DocumentEvent::Reveal(_, _)
                     | DocumentEvent::External(_, _, _)
                     | DocumentEvent::AgentDraft(_, _, _) => return,
                 };
