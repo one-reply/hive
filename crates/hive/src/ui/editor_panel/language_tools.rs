@@ -4,13 +4,11 @@ use crate::state::documents::LanguageStatus;
 use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::component::{tag::Tag, tooltip::Tooltip};
 
-const FEATURES: &str = "Completion, hover, definitions and diagnostics";
 const DISABLED: &str = "Language servers and formatters are off. They run code the worktree \
                         controls: node_modules binaries, build scripts, proc macros. Click to \
                         turn them on for all worktrees (Settings → Editor).";
 const PREVIEW: &str =
     "Preview tabs start no language server. Click to keep this tab open and start one.";
-const DOT_SIZE: Pixels = px(6.);
 const SPINNER_SIZE: Rems = rems(13. / 16.);
 const STATUS_BACKGROUND: f32 = 0.1;
 const STATUS_BORDER: f32 = 0.2;
@@ -22,7 +20,7 @@ enum Action {
     Keep,
 }
 
-/// Returns a control only for file types with language server support.
+/// Shows startup progress or an action the user can take.
 pub(super) fn control(
     document: &Entity<Document>,
     spinner: &SteppedSpinner,
@@ -45,15 +43,8 @@ fn render_status(
 ) -> Option<AnyElement> {
     let theme = cx.theme();
     let (label, tooltip, action, icon, look) = match status {
-        LanguageStatus::Unsupported => return None,
-        LanguageStatus::Starting => {
-            let icon = spinner.icon(cx).size(SPINNER_SIZE);
-            return Some(status_badge("Starting…", theme.info, icon, cx));
-        }
-        LanguageStatus::Ready => {
-            let dot = div().size(DOT_SIZE).rounded_full().bg(theme.success);
-            return Some(status_badge("Tools ready", theme.success, dot, cx));
-        }
+        LanguageStatus::Unsupported | LanguageStatus::Ready => return None,
+        LanguageStatus::Starting => return Some(starting_badge(spinner, cx)),
         LanguageStatus::Disabled => (
             "Enable tools",
             SharedString::from(DISABLED),
@@ -90,18 +81,14 @@ fn render_status(
     )
 }
 
-fn status_badge(
-    label: &'static str,
-    accent: Hsla,
-    indicator: impl IntoElement,
-    cx: &App,
-) -> AnyElement {
+fn starting_badge(spinner: &SteppedSpinner, cx: &App) -> AnyElement {
+    let accent = cx.theme().info;
     div()
         .id("language-service")
         .role(Role::Status)
-        .aria_label(label)
+        .aria_label("Starting language tools")
         .flex_none()
-        .tooltip(|window, cx| Tooltip::new(FEATURES).build(window, cx))
+        .tooltip(|window, cx| Tooltip::new("Starting language tools").build(window, cx))
         .child(
             Tag::custom(
                 accent.opacity(STATUS_BACKGROUND),
@@ -114,8 +101,8 @@ fn status_badge(
             .gap_1p5()
             .px_2()
             .text_sm()
-            .child(indicator)
-            .child(label),
+            .child(spinner.icon(cx).size(SPINNER_SIZE))
+            .child("Starting…"),
         )
         .into_any_element()
 }
@@ -187,7 +174,6 @@ mod tests {
                 Some(Action::Retry),
             ),
             (LanguageStatus::Starting, None),
-            (LanguageStatus::Ready, None),
         ] {
             host.update(cx, |host, cx| {
                 host.status = status;
@@ -201,5 +187,11 @@ mod tests {
             cx.simulate_click(point, Modifiers::default());
             assert_eq!(clicked.take(), action);
         }
+        host.update(cx, |host, cx| {
+            host.status = LanguageStatus::Ready;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("tool-control").is_none());
     }
 }
