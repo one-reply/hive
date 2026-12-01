@@ -396,9 +396,11 @@ impl Sidebar {
                 this.toggle_collapsed(&collapse_target, cx);
             }))
             .smooth_hover(ButtonLook::Ghost, &collapse_hover, cx);
-        let actions = h_flex()
-            .flex_none()
-            .pl_1()
+        let pinned = holds_selection || is_menu_open || keyboard_focus;
+        let reveal = |pinned: bool| {
+            if pinned { 1. } else { project_hover.progress() }
+        };
+        let menu_and_create = h_flex()
             .gap_0p5()
             .child(self.project_menu(ix, project, menu_open))
             .when(!project.worktrees.is_empty(), |s| {
@@ -417,12 +419,14 @@ impl Sidebar {
                         .smooth_hover(ButtonLook::Ghost, &new_worktree_hover, cx),
                 )
             })
-            .child(collapse)
-            .opacity(if holds_selection || is_menu_open || keyboard_focus {
-                1.
-            } else {
-                project_hover.progress()
-            });
+            .opacity(reveal(pinned));
+        // An open project keeps its chevron, so the list shows at a glance which ones are open.
+        let actions = h_flex()
+            .flex_none()
+            .pl_1()
+            .gap_0p5()
+            .child(menu_and_create)
+            .child(h_flex().child(collapse).opacity(reveal(pinned || open)));
         h_flex()
             .id(("project", ix))
             .role(Role::Button)
