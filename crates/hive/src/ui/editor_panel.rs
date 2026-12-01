@@ -9,7 +9,7 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
 use gpui_kit::component::input::{Editor, EditorState, GutterDecorationCollection, RopeExt as _};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -35,6 +35,7 @@ mod render;
 pub(crate) mod source_preview;
 mod sticky;
 pub(crate) mod suggestions;
+mod toolbar;
 pub(super) mod workspace_symbols;
 
 actions!(
@@ -119,6 +120,7 @@ pub(crate) struct EditorPanel {
     signature: Option<crate::state::documents::CallSignature>,
     _signature: Option<Task<()>>,
     _position: Option<Task<()>>,
+    tools_spinner: crate::ui::stepped_spinner::SteppedSpinner,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -309,6 +311,7 @@ impl EditorPanel {
             signature: None,
             _signature: None,
             _position: None,
+            tools_spinner: crate::ui::stepped_spinner::SteppedSpinner::new(cx),
             _subscriptions: subscriptions,
         }
     }

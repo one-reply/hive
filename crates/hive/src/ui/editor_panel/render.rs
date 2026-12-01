@@ -1,25 +1,10 @@
 use super::*;
 use crate::ui::code_reference::{self, CopyCodeReference};
-use crate::ui::key_hint;
 
 impl Render for EditorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let [
-            save_hover,
-            changes_hover,
-            conflict_hover,
-            sources_hover,
-            format_hover,
-            agent_hover,
-        ] = [
-            "file-save",
-            "file-changes",
-            "file-conflict",
-            "file-sources",
-            "file-format",
-            "selection-agent",
-        ]
-        .map(|id| Hover::new(id, window, cx));
+        let conflict_hover = Hover::new("file-conflict", window, cx);
+        let toolbar = toolbar::render(self, window, cx);
         let document = self.document.read(cx);
         let packages = document.is_package_manifest();
         let package_notes = packages
@@ -35,18 +20,13 @@ impl Render for EditorPanel {
             })
             .filter(|notes| !notes.is_empty());
         let editor = document.editor.clone();
-        let formatting = document.formatting;
-        let supports_format = hive_core::formatting::supported(&document.path);
-        let runs_tools = document.runs_language_tools(cx);
-        let has_selection = !editor.read(cx).selected_range().is_empty();
         let header = format!(
             "{} · {}",
             document.path.display(),
             document.target.path.display()
         );
-        let (loading, saving, dirty, ready) = (
+        let (loading, dirty, ready) = (
             document.loading,
-            document.saving,
             document.dirty,
             document.base.is_some() && !document.path_busy,
         );
@@ -56,7 +36,6 @@ impl Render for EditorPanel {
             .map(|error| error.message().to_owned())
             .or_else(|| document.format_error.clone());
         let conflict = document.conflict.is_some();
-        let raster = document.content.is_raster();
         let shows_image = document.content.shows_image();
         let svg_mode = match document.content {
             Content::Svg { mode, .. } => Some(mode),
@@ -172,159 +151,8 @@ impl Render for EditorPanel {
             .on_action(
                 cx.listener(|this, _: &CloseFile, window, cx| this.request_close(window, cx)),
             )
-            .child(
-                h_flex()
-                    .id("file-toolbar")
-                    .role(Role::Toolbar)
-                    .aria_label("File actions")
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(navigation::breadcrumbs(&self.document, window, cx))
-                    .child({
-                        let hover = Hover::new("editor-problems", window, cx);
-                        Button::new("editor-problems")
-                            .small()
-                            .cursor_pointer()
-                            .label("Problems")
-                            .tooltip(key_hint::tooltip(
-                                "Problems in this worktree",
-                                &ShowProblems,
-                                EDITOR_PANEL_CONTEXT,
-                                window,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let target = this.document.read(cx).target.clone();
-                                crate::ui::excerpts::open(
-                                    crate::state::excerpts::Query::Problems,
-                                    target,
-                                    window,
-                                    cx,
-                                );
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &hover, cx)
-                    })
-                    .children(language_tools::button(&self.document, window, cx))
-                    .when(!raster, |header| {
-                        header.child(
-                            Button::new("selection-agent")
-                                .small()
-                                .cursor_pointer()
-                                .icon(Lucide::MessageSquare)
-                                .tooltip("Prepare agent draft from selection")
-                                .disabled(!has_selection)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    agent_context::open(&this.document, window, cx)
-                                }))
-                                .smooth_hover(ButtonLook::Ghost, &agent_hover, cx),
-                        )
-                    })
-                    .when(supports_format, |header| {
-                        header.child(
-                            Button::new("file-format")
-                                .small()
-                                .cursor_pointer()
-                                .icon(Lucide::Code)
-                                .tooltip(if runs_tools {
-                                    key_hint::tooltip(
-                                        "Format document",
-                                        &FormatDocument,
-                                        EDITOR_PANEL_CONTEXT,
-                                        window,
-                                    )
-                                } else {
-                                    "Formatting is off with language tools (Settings → Editor)"
-                                        .into()
-                                })
-                                .loading(formatting)
-                                .disabled(!ready || formatting || !runs_tools)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.document.update(cx, |d, cx| d.format(window, cx))
-                                }))
-                                .smooth_hover(ButtonLook::Ghost, &format_hover, cx),
-                        )
-                    })
-                    .when(packages, |header| {
-                        header
-                            .child(packages::switch(&self.document, window, cx))
-                            .child(packages::actions(&self.document, cx))
-                    })
-                    .when_some(svg_mode, |header, current| {
-                        [SvgMode::Preview, SvgMode::Code].into_iter().fold(
-                            header,
-                            |header, mode| {
-                                let (id, label) = match mode {
-                                    SvgMode::Preview => ("svg-preview", "Preview"),
-                                    SvgMode::Code => ("svg-code", "Code"),
-                                };
-                                let hover = Hover::new(id, window, cx);
-                                header.child(
-                                    Button::new(id)
-                                        .small()
-                                        .cursor_pointer()
-                                        .label(label)
-                                        .selected(current == mode)
-                                        .disabled(mode == SvgMode::Code && !ready)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.document.update(cx, |d, cx| {
-                                                d.set_svg_mode(mode, window, cx)
-                                            });
-                                            if mode == SvgMode::Preview {
-                                                this.image_focus.focus(window, cx);
-                                            }
-                                        }))
-                                        .smooth_hover(ButtonLook::Ghost, &hover, cx),
-                                )
-                            },
-                        )
-                    })
-                    .child(
-                        Button::new("file-sources")
-                            .small()
-                            .cursor_pointer()
-                            .icon(Lucide::ChevronDown)
-                            .tooltip("Choose unstaged or staged changes")
-                            .disabled(!matches!(
-                                self.changes,
-                                FileChanges::StagedAndUnstaged | FileChanges::Unknown
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_changes(true, window, cx)
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &sources_hover, cx),
-                    )
-                    .child(
-                        Button::new("file-changes")
-                            .small()
-                            .cursor_pointer()
-                            .icon(Lucide::GitCompareArrows)
-                            .tooltip("Show changes")
-                            .disabled(self.changes == FileChanges::Clean)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.show_changes(false, window, cx)
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &changes_hover, cx),
-                    )
-                    .when(!raster, |header| {
-                        header.child(
-                            Button::new("file-save")
-                                .small()
-                                .cursor_pointer()
-                                .icon(Lucide::Save)
-                                .tooltip("Save")
-                                .loading(saving)
-                                .disabled(!ready || !dirty || saving || conflict)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.document.update(cx, |d, cx| {
-                                        d.save(None, window, cx);
-                                    });
-                                }))
-                                .smooth_hover(ButtonLook::Ghost, &save_hover, cx),
-                        )
-                    }),
-            );
+            .child(toolbar);
+        self.tools_spinner.keep_ticking(cx);
         if packages {
             body = body.on_action(|_: &TogglePackageVersions, _, cx| packages::toggle(cx));
         }

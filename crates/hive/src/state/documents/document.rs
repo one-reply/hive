@@ -405,6 +405,11 @@ impl Document {
         self.store.read(cx).state.settings.files.language_tools
     }
 
+    /// How file icons in the navigator and breadcrumbs are drawn.
+    pub(crate) fn file_icons(&self, cx: &App) -> hive_core::settings::FileIcons {
+        self.store.read(cx).state.settings.files.icons
+    }
+
     fn should_poll(&self, cx: &App) -> bool {
         self.dirty
             || (self.visible

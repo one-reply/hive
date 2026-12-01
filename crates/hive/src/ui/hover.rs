@@ -22,6 +22,11 @@ const PRIMARY_HOVER_WEIGHT: f32 = 0.85;
 /// The surface an unselected segment gets under the pointer and while pressed.
 const SEGMENT_HOVER_OPACITY: f32 = 0.06;
 const SEGMENT_ACTIVE_OPACITY: f32 = 0.1;
+/// Soft semantic pill surfaces (status/retry/diagnostic buttons).
+const SOFT_IDLE_OPACITY: f32 = 0.12;
+const SOFT_HOVER_OPACITY: f32 = 0.20;
+const SOFT_ACTIVE_OPACITY: f32 = 0.26;
+const SOFT_BORDER_OPACITY: f32 = 0.24;
 
 /// The eased hover state of one element, sampled for the frame being rendered.
 #[derive(Clone)]
@@ -156,6 +161,8 @@ pub(crate) enum ButtonLook {
     Segment {
         selected: bool,
     },
+    /// Softly tinted pill for semantic statuses (errors, warnings, info, retry).
+    Soft(Hsla),
 }
 
 impl ButtonLook {
@@ -229,6 +236,14 @@ impl ButtonLook {
                 active_bg: theme.foreground.opacity(SEGMENT_ACTIVE_OPACITY),
                 border: Some(theme.transparent),
             },
+            Self::Soft(accent) => ButtonColors {
+                idle_bg: accent.opacity(SOFT_IDLE_OPACITY),
+                hover_bg: accent.opacity(SOFT_HOVER_OPACITY),
+                idle_fg: accent,
+                hover_fg: accent,
+                active_bg: accent.opacity(SOFT_ACTIVE_OPACITY),
+                border: Some(accent.opacity(SOFT_BORDER_OPACITY)),
+            },
         }
     }
 
@@ -241,6 +256,7 @@ impl ButtonLook {
             Self::Info => button.info(),
             Self::Segment { selected: true } => button.outline(),
             Self::Segment { selected: false } => button.ghost(),
+            Self::Soft(_) => button.ghost(),
         }
     }
 }
