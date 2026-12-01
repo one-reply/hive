@@ -3,7 +3,9 @@
 //! from a list, with a warning, instead of discarding everything around it.
 
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
-use serde_json::{Map, Value};
+#[cfg(any(test, feature = "desktop"))]
+use serde_json::Map;
+use serde_json::Value;
 
 /// `#[serde(deserialize_with)]`: an unreadable value becomes `T::default()`.
 pub(crate) fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -52,6 +54,7 @@ where
 /// Works for any `T` whose fields have defaults, without a list of them: each entry is tried as
 /// the only one present, and an unreadable entry that is itself an object is searched the same
 /// way one level down.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn fields<T>(name: &str, value: Option<Value>, lost: &mut Vec<String>) -> T
 where
     T: Default + DeserializeOwned,
@@ -99,6 +102,7 @@ where
 
 /// The entries of `object` that `T` reads; `place` puts an object where `object` sits in `T`.
 /// The paths of the entries left out are added to `unreadable`.
+#[cfg(any(test, feature = "desktop"))]
 fn readable<T: DeserializeOwned>(
     path: &str,
     object: Map<String, Value>,

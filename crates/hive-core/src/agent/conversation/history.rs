@@ -7,7 +7,7 @@
 //! rollouts and acceptance rules as [`super::discover`].
 use super::{claude_config_directory, read_tail};
 use crate::agent::{AgentKind, launch::ResumeSession};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -25,7 +25,7 @@ const CLAUDE_TAILS: [u64; 3] = [64 * 1024, 1024 * 1024, 16 * 1024 * 1024];
 const TITLE_LIMIT: usize = 200;
 
 /// Which client started a conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Origin {
     /// The CLI in a terminal.
     Cli,
@@ -34,7 +34,7 @@ pub enum Origin {
 }
 
 /// One past conversation that the CLI can resume in its directory.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Conversation {
     session: ResumeSession,
     title: Option<String>,

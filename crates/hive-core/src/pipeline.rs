@@ -10,6 +10,7 @@ mod condition;
 pub use condition::path_patterns;
 mod delivery;
 pub mod draft;
+pub mod execution;
 mod feedback;
 mod handoff;
 pub mod images;
@@ -29,6 +30,7 @@ mod timing;
 mod transitions;
 pub mod workspace;
 pub use outcome::{CheckTally, readable_history};
+#[cfg(feature = "desktop")]
 pub(crate) use presets::refresh_stock_instructions;
 pub use prompts::Prompt;
 pub use recipe::unique_name;
@@ -36,7 +38,9 @@ pub use report::{Assignment, CommandResult, CriterionEvidence, Finding, Report, 
 pub use run::{Phase, Run, StageTiming, Ticket};
 pub use stage::{RunProgress, Stage, StageStatus};
 pub use stock::ReviewKind;
-pub(crate) use stock::{link_stock_prompts, stock_prompts};
+#[cfg(feature = "desktop")]
+pub(crate) use stock::link_stock_prompts;
+pub(crate) use stock::stock_prompts;
 pub use timing::now_ms;
 
 /// Invalid pipeline input or an operation inconsistent with the current checkpoint.

@@ -2,6 +2,8 @@
 
 pub mod environment;
 mod login_shell;
+#[cfg(feature = "desktop")]
+pub mod port;
 pub mod preamble;
 pub mod ssh_config;
 

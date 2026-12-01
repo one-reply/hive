@@ -112,6 +112,7 @@ fn shortcut_and_project_switch_preserve_independent_drawer_and_document_focus(
     let (view, cx) = cx.add_window_view(|w, cx| {
         let slots = ["/api", "/web"].map(|p| PanelSlot {
             view: cx.new(|cx| PipelinePanel {
+                host: Default::default(),
                 project: p.into(),
                 focus: cx.focus_handle(),
                 screen: Screen::Library,

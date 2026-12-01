@@ -22,6 +22,7 @@ pub struct Prompt {
 
 impl Prompt {
     /// Whether a stored prompt has the name and text every library entry needs.
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn is_complete(&self) -> bool {
         !self.name.trim().is_empty() && !self.text.trim().is_empty()
     }

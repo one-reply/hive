@@ -17,6 +17,7 @@ const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 const MAX_DEPTH: usize = 256;
 
+pub(crate) use paste::transfer;
 mod paste;
 pub use paste::{paste_entries, paste_name};
 

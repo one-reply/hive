@@ -44,13 +44,13 @@ impl PipelinePanel {
             .runs
             .iter()
             .rev()
-            .filter(|run| run.owner() == self.project)
+            .filter(|run| run.host() == &self.host && run.owner() == self.project)
             .map(|run| (run.id(), pipelines.status(run, cx)))
             .collect();
         let elsewhere: Vec<_> = pipelines
             .attention(cx)
             .into_iter()
-            .filter(|(_, owner, _)| owner != &self.project)
+            .filter(|(_, (host, owner), _)| host != &self.host || owner != &self.project)
             .map(|(id, ..)| id)
             .collect();
         let has_draft = self.saved_draft(cx).is_some();
@@ -138,7 +138,9 @@ impl PipelinePanel {
     /// The project's draft as it was last saved; the row reads its task from here.
     fn saved_draft<'a>(&self, cx: &'a App) -> Option<&'a LaunchDraft> {
         let drafts = &AppState::get(cx).store.read(cx).state.pipelines.drafts;
-        drafts.iter().find(|draft| draft.owner == self.project)
+        drafts
+            .iter()
+            .find(|draft| draft.host == self.host && draft.owner == self.project)
     }
 
     fn run_entry(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -155,12 +157,16 @@ impl PipelinePanel {
     /// A run of another project that waits for the user; a click goes to it.
     fn elsewhere_entry(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let waiting = AppState::get(cx).pipelines.read(cx).attention(cx);
-        let Some((_, owner, task)) = waiting.into_iter().find(|(run, ..)| *run == id) else {
+        let Some((_, (host, owner), task)) = waiting.into_iter().find(|(run, ..)| *run == id)
+        else {
             return div().into_any_element();
         };
         button(
             ("other-project-run", id),
-            format!("{} · {}", path_name(&owner), task),
+            match host {
+                Host::Local => format!("{} · {task}", path_name(&owner)),
+                Host::Ssh { target } => format!("{} · {target} · {task}", path_name(&owner)),
+            },
             ButtonLook::Ghost,
             window,
             cx,

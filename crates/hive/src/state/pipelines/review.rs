@@ -24,7 +24,17 @@ impl Pipelines {
         let read = self.next_job();
         self.runtime_mut(id).review_job = Some(read);
         let work = cx.background_executor().spawn(async move {
-            workspace::review_round(&run, since_feedback).map_err(|e| e.to_string())
+            if run.host().is_local() {
+                workspace::review_round(&run, since_feedback).map_err(|e| e.to_string())
+            } else {
+                hive_core::remote::pipelines::review_repos(
+                    run.host(),
+                    &run,
+                    since_feedback,
+                    &Default::default(),
+                )
+                .map_err(|e| e.to_string())
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -56,6 +66,8 @@ impl Pipelines {
             .and_then(|repos| repos.iter().find(|r| r.lane == lane))
             .and_then(|repo| repo.files.iter().find(|f| f.path == path))
             .cloned();
+        let host = self.run(id, cx).map(|r| r.host().clone()).ok();
+        let since = self.runtime(id).is_some_and(|r| r.since_feedback);
         let binding = self
             .run(id, cx)
             .ok()
@@ -66,10 +78,24 @@ impl Pipelines {
         runtime.patch_job = Some(read);
         runtime.patch = None;
         let work = cx.background_executor().spawn(async move {
+            let host = host.ok_or("Run unavailable.")?;
+            let lane_ix = lane;
             let (lane, file) = binding
                 .zip(file)
                 .ok_or("The file list changed. Refresh the review.")?;
-            let patch = workspace::patch(id, &lane, &file).map_err(|e| e.to_string())?;
+            let patch = if host.is_local() {
+                workspace::patch(id, &lane, &file).map_err(|e| e.to_string())?
+            } else {
+                hive_core::remote::pipelines::patch(
+                    &host,
+                    id,
+                    since,
+                    lane_ix,
+                    file.path,
+                    &Default::default(),
+                )
+                .map_err(|e| e.to_string())?
+            };
             if patch
                 .lines()
                 .any(|line| line.starts_with("Binary files ") || line == "GIT binary patch")
@@ -93,24 +119,6 @@ impl Pipelines {
         .detach();
         cx.notify();
     }
-    pub(crate) fn edit_comments(
-        &mut self,
-        id: u64,
-        cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Run) -> Result<(), hive_core::pipeline::Error>,
-    ) -> Result<(), String> {
-        self.store.update(cx, |s, cx| {
-            s.try_edit_pipelines(cx, |lib| {
-                let run = lib
-                    .runs
-                    .iter_mut()
-                    .find(|r| r.id() == id)
-                    .ok_or("Run unavailable")?;
-                edit(run).map_err(|e| e.to_string())
-            })
-        })
-    }
-
     pub(crate) fn send_comments(
         &mut self,
         id: u64,
@@ -122,6 +130,13 @@ impl Pipelines {
         let Ok(run) = self.run(id, cx) else {
             return Task::ready(Err("Run is unavailable".into()));
         };
+        if !run.host().is_local() {
+            return Task::ready(self.decide(
+                id,
+                hive_core::remote::pipelines::Decision::SendComments(lane, tree, batch),
+                cx,
+            ));
+        }
         let expected = run.review_revision().map(str::to_owned);
         let lanes = run.lanes().to_vec();
         let work = cx.background_executor().spawn(async move {
@@ -150,6 +165,9 @@ impl Pipelines {
         self.ensure_reports_saved(id)?;
         let run = self.run(id, cx)?;
         run.can_accept().map_err(|e| e.to_string())?;
+        if !run.host().is_local() {
+            return self.decide(id, hive_core::remote::pipelines::Decision::Accept, cx);
+        }
         if self.accepting(id) {
             return Ok(());
         }

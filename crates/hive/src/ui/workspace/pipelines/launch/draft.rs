@@ -60,7 +60,7 @@ impl LaunchForm {
         self.bindings = saved
             .lanes
             .into_iter()
-            .map(|lane| Binding::from_draft(lane, w, cx))
+            .map(|lane| Binding::from_draft(self.host.clone(), lane, w, cx))
             .collect();
         cx.notify();
     }
@@ -68,6 +68,7 @@ impl LaunchForm {
     /// The form as it would be saved now.
     pub(super) fn snapshot(&self, cx: &App) -> LaunchDraft {
         LaunchDraft {
+            host: self.host.clone(),
             owner: self.project.clone(),
             template: self.template.clone(),
             original: self
@@ -131,14 +132,15 @@ impl LaunchForm {
                 .pipelines
                 .drafts
                 .iter()
-                .find(|d| d.owner == self.project),
+                .find(|d| d.host == self.host && d.owner == self.project),
         );
         if change == DraftChange::Keep {
             return;
         }
         store.update(cx, |s, cx| {
             s.edit_pipelines(cx, |lib| {
-                lib.drafts.retain(|d| d.owner != self.project);
+                lib.drafts
+                    .retain(|d| d.host != self.host || d.owner != self.project);
                 if change == DraftChange::Save {
                     lib.drafts.push(draft);
                 }
@@ -153,6 +155,7 @@ mod tests {
 
     fn draft(task: &str) -> LaunchDraft {
         LaunchDraft {
+            host: Default::default(),
             owner: "/web".into(),
             template: Template::default(),
             original: None,

@@ -71,6 +71,7 @@ pub(crate) struct Files {
     content: content_search::ContentSearch,
     generation: u64,
     _operation: Option<Task<()>>,
+    transfer: Option<mutations::Transfer>,
     _read: Option<Task<()>>,
     /// Re-lists the open directories; runs only while the navigator is on screen.
     _poll: Option<Task<()>>,
@@ -227,6 +228,7 @@ impl Files {
             content: content_search::ContentSearch::default(),
             generation: 0,
             _operation: None,
+            transfer: None,
             _read: None,
             _poll: None,
             _subscriptions: subscriptions,
@@ -278,6 +280,7 @@ impl Files {
             content: content_search::ContentSearch::default(),
             generation: 0,
             _operation: None,
+            transfer: None,
             _read: None,
             _poll: None,
             _subscriptions: Vec::new(),
@@ -317,13 +320,25 @@ impl Files {
         self.target.as_ref()
     }
 
+    pub(crate) fn external_change(&mut self, cx: &mut Context<Self>) {
+        self.refresh_search(cx);
+        if self.visible {
+            self.refresh(cx);
+        }
+    }
+
     fn poll(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
                 if this
                     .update(cx, |this, cx| {
-                        if this.window_active {
+                        if this.window_active
+                            && !this
+                                .target
+                                .as_ref()
+                                .is_some_and(|t| super::remote_changes::watching(t, cx))
+                        {
                             this.refresh(cx);
                         }
                     })

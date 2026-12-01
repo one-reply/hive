@@ -202,13 +202,13 @@ impl RunView {
                         },
                         w,
                         cx,
-                        move |run, note| {
+                        move |note| {
                             let decision = if manual {
                                 CriterionDecision::Manual(note)
                             } else {
                                 CriterionDecision::Exception(note)
                             };
-                            Ok(run.decide_criterion(lane, &criterion, &revision, decision)?)
+                            Decision::Criterion(lane, criterion.clone(), revision.clone(), decision)
                         },
                     );
                 },
@@ -223,7 +223,10 @@ impl RunView {
             w,
             cx,
             move |v, _, cx| {
-                v.edit(cx, |r| Ok(r.verify_criterion(lane, &line, &revision)?));
+                v.decide(
+                    Decision::VerifyCriterion(lane, line.clone(), revision.clone()),
+                    cx,
+                );
             },
         ))
     }

@@ -12,6 +12,18 @@ impl LiveSession {
         let app = AppState::get(cx);
         let pipelines = app.pipelines.read(cx);
         let agents = app.agents.read(cx);
+        if !run.host().is_local() {
+            return pipelines
+                .remote_attempts(run.id())
+                .filter_map(|ticket| {
+                    Some(Self {
+                        ticket,
+                        stage: Stage::from_phase(run.ticket_phase(&ticket), ticket.lane)?,
+                        status: None,
+                    })
+                })
+                .collect();
+        }
         pipelines
             .live_attempts(run.id())
             .into_iter()

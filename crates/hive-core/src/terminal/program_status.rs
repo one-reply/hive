@@ -16,6 +16,7 @@ const INTRODUCER: &[u8] = b"\x1b]7501;";
 const MAX_PAYLOAD: usize = 4096;
 /// Reports the app has not collected yet. The app drains every tick, so this only bounds a
 /// program that floods reports while nobody looks.
+#[cfg(any(feature = "desktop", test))]
 const BACKLOG: usize = 64;
 
 /// The answer to the support query: Hive understands every state and blocker kind.
@@ -166,6 +167,7 @@ impl Scanner {
 pub struct ProgramStatus(Arc<Mutex<VecDeque<ProgramState>>>);
 
 impl ProgramStatus {
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn push(&self, state: ProgramState) {
         let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if queue.len() == BACKLOG {

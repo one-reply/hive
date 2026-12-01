@@ -231,15 +231,15 @@ the hover card explains the error or how to sign in.
 ### Files and editing
 
 The right sidebar switches between **Git** and **Files**. **⌘P** focuses the file
-search for filenames and paths. Use **⌘⇧F** or the **Content** tab to search saved
-file contents in a local project, with case, whole-word, and regular-expression
-options. Results are grouped by file and open at the matching line. Content search
-respects Git ignore rules and is not yet available over SSH.
+search for filenames and paths. Use **⌘⇧F** to search file contents locally or on
+the selected SSH host. Both support case, whole-word and regular-expression
+matching, Git ignore rules, **Find in Folder** and **Excerpts**. Results open at
+the matched text. Open files use the editor contents, including unsaved edits.
 
 Click a file to preview it, or double-click to keep it open. Raster images and SVGs
 open in an image preview. File actions are available from the tree’s context menu,
-including **Delete Permanently** with confirmation; local files can also be pasted
-or dropped from Finder.
+including **Delete Permanently** with confirmation. Paste or drop files and folders
+from Finder into either workspace. Use **Download to…** on an SSH entry to copy it to the Mac.
 
 The editor supports local and remote UTF-8 files up to **1 MiB**, syntax highlighting,
 find/replace, explicit saves, and recovery of unsaved drafts after a restart.
@@ -294,18 +294,25 @@ SSH config, keys, and agent. Connect once in a normal terminal first to accept t
 host key and unlock your key if needed. Password entry inside Hive is not supported.
 
 The host needs Linux on x86_64 or arm64, Git, and `sha256sum`. Hive installs its
-versioned file helper in `~/.hive/bin` without sudo, Rust, a daemon, or an open port.
-Files, filename search, editing, image previews, Git, worktrees, and terminal
-splits operate on that host. Install and sign in to agent CLIs on the Linux machine separately;
-Hive does not copy your Mac's credentials or agent hooks there.
+versioned helper under `~/.hive/bin` and verifies its SHA-256. Install and sign in
+to the agent CLIs on that Linux account. All communication uses your SSH connection.
 
-Remote drafts stay on your Mac. Failed scans retain the last workspace, and an
-interrupted save requires checking the remote file before another write. SSH
-terminals have no tmux persistence or automatic agent restart: use **New SSH
-Session** after disconnecting. Reported agent status is supported through OSC 7501; remote process-based
-activity detection and conversation Resume are not available. Uploading local files or clipboard images and port
-forwarding are deferred. Creating or removing worktrees currently requires UTF-8
-paths; remote file operations also preserve non-UTF-8 Unix names.
+- **Files and Git** follow changes made on the host. Reconnecting refreshes the tree,
+  open documents and Git diff. Unsaved drafts stay on your Mac. If a save loses its
+  reply, check the host file before saving again.
+- **File transfers** copy files, folders and symlinks in chunks. The Files panel shows
+  progress and offers Cancel. A name already in use gets a Finder-style copy suffix.
+- **Forwarded ports…** in the SSH project's menu maps a remote loopback port to this
+  Mac. Open or copy the displayed address, or choose **Stop** to remove the forward.
+  Hive restores saved forwards on launch and chooses a free local port if needed.
+- **Terminal tiles** reconnect to the same host process and restore its screen and
+  recent output after sleep or restarting Hive. Quitting Hive detaches the client.
+  **Stop** terminates that session. **Resume** uses an agent's saved conversation
+  after it has exited. The remote terminal works without installing tmux.
+- **Pipelines** execute on the Linux host that owns all the selected repositories.
+  Worktrees, agents, checks and review continue when your Mac disconnects.
+  Opening the run again shows the host checkpoint and any decision awaiting you.
+  A command whose outcome cannot be established pauses for inspection before retry.
 
 ### AI commit messages
 
@@ -375,10 +382,10 @@ Shortcuts can be changed in **Settings → Application → Shortcuts**.
 ## Data and credentials
 
 - Project references, workspace layouts, shell directories, and settings are stored in `~/.hive/state.json`.
-- Pipeline templates, launch drafts, task prompts, assignments, line comments, review findings, decisions and bounded QA command output are saved locally in the same state file. Each selected agent receives the task context for its role.
+- Pipeline templates, launch drafts and cached run checkpoints are saved in the same state file. SSH runs also store their authoritative checkpoints and submitted task images on the selected Linux account under `~/.hive/pipelines/`. Each selected agent receives the task context for its role.
 - Unsaved editor drafts are stored under `~/.hive/editor-recovery/`; they can contain
   source code that has not been saved to the project yet.
-- Pipeline review snapshots are local Git trees retained under `refs/hive/pipelines/` until the run is deleted.
+- Pipeline review snapshots are Git trees retained under `refs/hive/pipelines/` in the repository that owns the run.
 - Worktrees created by Hive live beside the repository in `<repo>-worktrees/`.
 - API keys entered in Hive are stored in **macOS Keychain**, separately from settings.
 - Pipeline dictation sends your recording to the transcription provider configured in **Settings → Pipelines**.
@@ -396,9 +403,7 @@ Shortcuts can be changed in **Settings → Application → Shortcuts**.
 
 The immediate focus is a dependable daily workflow with several terminal agents:
 real-agent and notification testing, reliable restoration, and release verification.
-Next steps include persistent remote sessions and remote agent activity tracking,
-then Linux and Windows desktop support. These are not available in the current
-build. A separate structured agent chat UI is deferred.
+Linux and Windows desktop clients and a separate structured agent chat UI are deferred.
 
 ## Contributing
 

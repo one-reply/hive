@@ -83,13 +83,54 @@ pub(crate) fn list_directory(
     }
 }
 
+pub(crate) fn tree(
+    host: &Host,
+    root: &Path,
+    expanded: &std::collections::HashSet<std::path::PathBuf>,
+    cancellation: &Cancellation,
+) -> Result<Option<crate::files::open_directories::Listed<String>>, FileError> {
+    match request_with(
+        host,
+        Request::Tree {
+            root: root.into(),
+            expanded: expanded.iter().cloned().collect(),
+        },
+        cancellation,
+    )
+    .map_err(|e| file_error(host, root, e))?
+    {
+        Response::Tree { folders, errors } => Ok(Some(crate::files::open_directories::Listed {
+            directories: folders.into_iter().map(|f| (f.path, f.entries)).collect(),
+            failures: errors,
+        })),
+        Response::TreeTooLarge => Ok(None),
+        _ => Err(unexpected(host, root)),
+    }
+}
+
 pub(crate) fn list_files(
     host: &Host,
     root: &Path,
     cancellation: &Cancellation,
 ) -> Result<FileIndex, FileError> {
-    match request_with(host, Request::Index { root: root.into() }, cancellation)
-        .map_err(|e| file_error(host, root, e))?
+    search_index(host, root, Default::default(), cancellation)
+}
+
+pub(crate) fn search_index(
+    host: &Host,
+    root: &Path,
+    scope: crate::files::exclusions::Scope,
+    cancellation: &Cancellation,
+) -> Result<FileIndex, FileError> {
+    match request_with(
+        host,
+        Request::Index {
+            root: root.into(),
+            scope,
+        },
+        cancellation,
+    )
+    .map_err(|e| file_error(host, root, e))?
     {
         Response::Index(index) => Ok(index),
         _ => Err(unexpected(host, root)),

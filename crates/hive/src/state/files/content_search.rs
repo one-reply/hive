@@ -93,15 +93,9 @@ pub(crate) enum ContentStatus {
         index_truncated: bool,
     },
     Failed(String),
-    /// The worktree is on an SSH host, which content search does not reach yet.
-    Remote,
 }
 
-/// A finished run, before it is accepted into the model.
-pub(crate) struct Finished {
-    pub(crate) truncated: bool,
-    pub(crate) index_truncated: bool,
-}
+pub(crate) use engine::WorktreeSummary as Finished;
 
 #[derive(Default)]
 pub(super) struct ContentSearch {
@@ -316,10 +310,7 @@ impl Files {
         self.content.revision
     }
     pub(crate) fn content_status(&self) -> ContentStatus {
-        match &self.target {
-            Some(target) if !target.host.is_local() => ContentStatus::Remote,
-            _ => self.content.status.clone(),
-        }
+        self.content.status.clone()
     }
 
     /// Show the selected search with its existing query and results.
@@ -378,7 +369,7 @@ impl Files {
     }
 
     fn start_content_search(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let target = self.target.clone().filter(|target| target.host.is_local());
+        let target = self.target.clone();
         let Some(target) = target.filter(|_| !self.content.query.text.is_empty()) else {
             self.content.clear();
             cx.notify();
@@ -446,38 +437,26 @@ pub(crate) fn run(
     cancellation: &Cancellation,
     emit: impl FnMut(FileMatches),
 ) -> Result<Finished, String> {
-    let mut index = scope
-        .list(
-            &files::Access::new(&target.host, cancellation),
-            &target.path,
-        )
-        .map_err(|error| error.to_string())?;
-    // Clean ignored files stay out unless the scope reads them; unsaved drafts still participate.
-    index.paths.extend(
-        buffers
+    engine::WorktreeQuery {
+        root: target.path.clone(),
+        folder: folder.unwrap_or(Path::new("")).into(),
+        query: query.clone(),
+        scope: scope.clone(),
+        buffers: buffers
             .iter()
-            .filter(|(_, b)| b.dirty)
-            .map(|(path, _)| path.clone()),
-    );
-    // Exclusions win over open drafts too: a person excludes a folder to stop seeing it.
-    index.paths.retain(|path| {
-        !scope.excludes(path) && folder.is_none_or(|folder| path.starts_with(folder))
-    });
-    index.paths.sort();
-    index.paths.dedup();
-    let summary = engine::search_with_buffers(
-        &target.path,
-        &index.paths,
-        query,
+            .map(|(path, b)| engine::BufferPath {
+                path: path.clone(),
+                dirty: b.dirty,
+            })
+            .collect(),
+    }
+    .run(
+        &target.host,
         cancellation,
-        |path| buffers.get(path).map(|buffer| buffer.text.to_string()),
+        |path| buffers.get(path).map(|b| b.text.to_string()),
         emit,
     )
-    .map_err(|error| error.to_string())?;
-    Ok(Finished {
-        truncated: summary.truncated,
-        index_truncated: index.truncated,
-    })
+    .map_err(|error| error.to_string())
 }
 
 /// A hit on an open file must still describe the version the user will see.

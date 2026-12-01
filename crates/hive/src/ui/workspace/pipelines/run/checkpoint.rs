@@ -81,7 +81,7 @@ impl RunView {
                         ButtonLook::Outline,
                         w,
                         cx,
-                        |v, _, cx| v.edit(cx, |r| Ok(r.recheck()?)),
+                        |v, _, cx| v.decide(Decision::Recheck, cx),
                     ));
                 } else if let Some(error) = unreadable {
                     row = row
@@ -144,7 +144,7 @@ impl RunView {
                             ButtonLook::Outline,
                             w,
                             cx,
-                            move |v, _, cx| v.edit(cx, |r| Ok(r.choose_regression(&line)?)),
+                            move |v, _, cx| v.decide(Decision::ChooseRegression(line.clone()), cx),
                         ));
                     }
                 } else {
@@ -156,7 +156,9 @@ impl RunView {
                             ButtonLook::Outline,
                             w,
                             cx,
-                            move |v, _, cx| v.edit(cx, |r| Ok(r.retry_regression(Some(&blob))?)),
+                            move |v, _, cx| {
+                                v.decide(Decision::RetryRegression(Some(blob.clone())), cx)
+                            },
                         ));
                     }
                     row = row
@@ -166,7 +168,7 @@ impl RunView {
                             ButtonLook::Outline,
                             w,
                             cx,
-                            |v, _, cx| v.edit(cx, |r| Ok(r.retry_regression(None)?)),
+                            |v, _, cx| v.decide(Decision::RetryRegression(None), cx),
                         ))
                         .child(button(
                             "repair-test",
@@ -178,7 +180,7 @@ impl RunView {
                             ButtonLook::Outline,
                             w,
                             cx,
-                            |v, _, cx| v.edit(cx, |r| Ok(r.repair_regression()?)),
+                            |v, _, cx| v.decide(Decision::RepairRegression, cx),
                         ));
                 }
                 row = row.child(button(
@@ -194,7 +196,7 @@ impl RunView {
                             "Why can this run continue without it?",
                             w,
                             cx,
-                            |run, reason| Ok(run.skip_regression(&reason)?),
+                            Decision::SkipRegression,
                         );
                     },
                 ));
@@ -210,7 +212,7 @@ impl RunView {
                         if let Some(run) = v.run.clone()
                             && matches!(run.phase(), Phase::Decision(_))
                         {
-                            v.decide(&run, w, cx);
+                            v.review_findings(&run, w, cx);
                         }
                     },
                 ));
@@ -282,13 +284,13 @@ impl RunView {
                     cx,
                     move |v, _, cx| {
                         let note = v.note.read(cx).value().to_string();
-                        v.edit(cx, |r| {
+                        v.decide(
                             match gate {
-                                Phase::ApprovePlan => r.replan(&note),
-                                _ => r.request_changes(&note),
-                            }
-                            .map_err(Into::into)
-                        });
+                                Phase::ApprovePlan => Decision::Replan(note),
+                                _ => Decision::RequestChanges(note),
+                            },
+                            cx,
+                        );
                     },
                 )));
         }

@@ -1,5 +1,6 @@
 //! Convert pane entities to paths and back; the session owns all process work.
 use super::*;
+use crate::state::terminal_session::TerminalSession;
 use hive_core::state::workspace::{Layout, SplitAxis, Tab, TerminalPane};
 
 impl TerminalPanel {
@@ -27,6 +28,10 @@ impl TerminalPanel {
                     value: TerminalPane {
                         directory: view.read(cx).restore_directory(cx),
                         worktree: view.read(cx).cwd().map(Path::to_owned),
+                        remote_pty: view.read(cx).session().read(cx).remote_pty.clone(),
+                        remote_agent: (!self.host.is_local())
+                            .then(|| view.read(cx).session().read(cx).launched_agent)
+                            .flatten(),
                         resume: view.read(cx).session().read(cx).resume.clone(),
                         name: view.read(cx).session().read(cx).name.clone(),
                     },
@@ -111,7 +116,23 @@ fn restore_panes(
             let worktree = value.worktree.as_deref();
             let directory = Some(value.directory.as_path());
             let view = cx.new(|cx| {
-                if !host.is_local() {
+                if !host.is_local()
+                    && let Some(id) = &value.remote_pty
+                {
+                    let session = cx.new(|cx| {
+                        let mut session = TerminalSession::attach_remote(
+                            host.clone(),
+                            Some(value.directory.clone()),
+                            value.worktree.clone(),
+                            id.clone(),
+                            cx,
+                        );
+                        session.launched_agent = value.remote_agent;
+                        session.resume = value.resume.clone();
+                        session
+                    });
+                    TerminalView::with_session(session, worktree, window, cx)
+                } else if !host.is_local() {
                     TerminalView::on_host(host, (worktree, directory), None, true, window, cx)
                 } else {
                     match value.resume.clone() {

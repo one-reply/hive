@@ -8,6 +8,7 @@ mod card;
 use hive_core::pipeline::draft::{DraftCheck as Check, DraftLane, WorkBranch};
 
 pub(super) struct Binding {
+    host: Host,
     pub preset: LanePreset,
     pub project: Option<PathBuf>,
     checkout: Option<PathBuf>,
@@ -39,27 +40,24 @@ fn branch_of(reference: &str) -> Option<&str> {
 }
 
 /// The setup command the project's last run used, to offer it again.
-fn remembered_setup(project: Option<&Path>, cx: &App) -> String {
+fn remembered_setup(host: &Host, project: Option<&Path>, cx: &App) -> String {
     let projects = &AppState::get(cx).store.read(cx).state.projects;
     project
-        .and_then(|path| {
-            projects
-                .iter()
-                .find(|p| p.host.is_local() && p.path == path)
-        })
+        .and_then(|path| projects.iter().find(|p| &p.host == host && p.path == path))
         .map(|p| p.setup.clone())
         .unwrap_or_default()
 }
 
 impl Binding {
     pub(super) fn new(
+        host: Host,
         preset: LanePreset,
         project: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<LaunchForm>,
     ) -> Self {
         let custom_command = input("", "Shell command", window, cx);
-        let remembered = remembered_setup(project.as_deref(), cx);
+        let remembered = remembered_setup(&host, project.as_deref(), cx);
         let setup = input(&remembered, "npm ci, bundle install…", window, cx);
         let branch_query = input("", "Search or name a new branch", window, cx);
         let subscriptions = vec![
@@ -79,8 +77,9 @@ impl Binding {
                 _ => {}
             }),
         ];
-        let (checkout, reference) = initial_ref(project.as_deref(), cx);
+        let (checkout, reference) = initial_ref(&host, project.as_deref(), cx);
         Self {
+            host,
             preset,
             project,
             checkout,
@@ -109,11 +108,12 @@ impl Binding {
         }
     }
     pub(super) fn from_draft(
+        host: Host,
         draft: DraftLane,
         window: &mut Window,
         cx: &mut Context<LaunchForm>,
     ) -> Self {
-        let mut binding = Self::new(draft.preset, draft.project, window, cx);
+        let mut binding = Self::new(host, draft.preset, draft.project, window, cx);
         binding.reference = draft.reference;
         binding.branch = draft.branch;
         binding.check = draft.check;
@@ -130,9 +130,9 @@ impl Binding {
         window: &mut Window,
         cx: &mut Context<LaunchForm>,
     ) {
-        (self.checkout, self.reference) = initial_ref(project.as_deref(), cx);
+        (self.checkout, self.reference) = initial_ref(&self.host, project.as_deref(), cx);
         self.default_reference.clone_from(&self.reference);
-        let setup = remembered_setup(project.as_deref(), cx);
+        let setup = remembered_setup(&self.host, project.as_deref(), cx);
         self.set_setup(setup, window, cx);
         self.project = project;
         self.ref_input = None;
@@ -151,6 +151,7 @@ impl Binding {
     fn preview_key(&self) -> Option<PreviewKey> {
         let project = self.project.as_ref()?;
         Some(PreviewKey {
+            host: self.host.clone(),
             project: project.clone(),
             checkout: self.checkout.as_ref().unwrap_or(project).clone(),
             reference: self.reference.clone(),
@@ -246,9 +247,9 @@ impl Binding {
     }
 }
 
-fn initial_ref(project: Option<&Path>, cx: &App) -> (Option<PathBuf>, String) {
+fn initial_ref(host: &Host, project: Option<&Path>, cx: &App) -> (Option<PathBuf>, String) {
     let projects = AppState::get(cx).projects.read(cx);
-    let Some(repo) = project.and_then(|p| projects.project(&Host::Local, p)) else {
+    let Some(repo) = project.and_then(|p| projects.project(host, p)) else {
         return (None, "HEAD".into());
     };
     let (path, reference) = checkout_ref(repo, projects.target().as_ref());
@@ -257,7 +258,7 @@ fn initial_ref(project: Option<&Path>, cx: &App) -> (Option<PathBuf>, String) {
 
 fn checkout_ref(repo: &Project, selected: Option<&Target>) -> (PathBuf, String) {
     let path = selected
-        .filter(|t| t.project == repo.path && t.host.is_local())
+        .filter(|t| t.project == repo.path && t.host == repo.host)
         .map_or(&repo.path, |t| &t.path);
     let branch = repo
         .worktrees
@@ -270,13 +271,13 @@ fn checkout_ref(repo: &Project, selected: Option<&Target>) -> (PathBuf, String) 
     )
 }
 
-pub(super) fn repositories(cx: &App) -> Vec<(PathBuf, String)> {
+pub(super) fn repositories(host: &Host, cx: &App) -> Vec<(PathBuf, String)> {
     let projects: Vec<_> = AppState::get(cx)
         .projects
         .read(cx)
         .items
         .iter()
-        .filter(|p| p.host.is_local() && !p.worktrees.is_empty())
+        .filter(|p| &p.host == host && !p.worktrees.is_empty())
         .collect();
     projects
         .iter()

@@ -57,6 +57,7 @@ impl ResumeSession {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn deserialize_saved<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ResumeSession>, D::Error> {
@@ -119,28 +120,19 @@ impl Launch {
                 "Pipeline sessions require a local worktree".into(),
             ));
         }
-        if matches!(self, Self::Resume(_)) {
-            return Err(LaunchError::Remote(
-                "Remote Resume is not supported; start a new session".into(),
-            ));
-        }
         host.check_executable(self.agent().executable())
             .map_err(LaunchError::Remote)
     }
 
-    /// Build a remote interactive launch without local hooks, tokens or session identities.
-    pub fn remote_command(&self, host: &Host, directory: &Path) -> Result<Command, LaunchError> {
+    /// The CLI and argv that a durable remote PTY runs in the account's login environment.
+    pub fn remote_arguments(
+        &self,
+        host: &Host,
+    ) -> Result<(&'static str, Vec<String>), LaunchError> {
         self.check_executable(host)?;
-        let args = self.arguments(None)?;
-        host.terminal_command(
-            directory,
-            Some((
-                self.agent().executable(),
-                &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            )),
-        )
-        .map_err(|e| LaunchError::Remote(e.to_string()))
+        Ok((self.agent().executable(), self.arguments(None)?))
     }
+
     /// Selected CLI provider.
     pub fn agent(&self) -> AgentKind {
         match self {

@@ -2,7 +2,7 @@
 //! `serde`-serializable, and runtime-agnostic (blocking fns the caller runs on a
 //! background executor). This is what a future backend will share as its proto.
 
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod agent;
 pub mod code_navigation;
 pub mod command;
@@ -17,7 +17,7 @@ pub mod files;
 pub mod formatting;
 pub mod git;
 pub mod host;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod identity;
 #[cfg(feature = "desktop")]
 pub mod keychain;
@@ -26,24 +26,28 @@ pub mod language_service;
 pub mod line_edit;
 #[cfg(feature = "desktop")]
 pub mod llm;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod pipeline;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod projects;
 #[cfg(feature = "desktop")]
 pub mod release_notes;
 #[cfg(feature = "desktop")]
 pub mod settings;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod state;
 #[cfg(feature = "desktop")]
 pub mod terminal;
 #[cfg(feature = "desktop")]
 pub mod usage;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod worktree;
 
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+mod package_manager;
 mod path_encoding;
+#[path = "terminal/program_status.rs"]
+pub mod program_status;
 pub mod remote;
 
 #[cfg(feature = "desktop")]

@@ -3,9 +3,21 @@ use super::{LanePreset, Template};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Options retained in a pristine desktop run until the SSH host acknowledges its creation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingLaunch {
+    /// Start with the user's criteria instead of a planner when present.
+    pub direct_criteria: Option<String>,
+    /// Require an independently authored regression test.
+    pub regression: bool,
+}
+
 /// Editable launch saved across navigation and app restarts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchDraft {
+    /// Host of the owning project and all its repository bindings.
+    #[serde(default)]
+    pub host: crate::host::Host,
     /// Project owning the composer.
     #[serde(with = "crate::path_encoding::persisted")]
     pub owner: PathBuf,

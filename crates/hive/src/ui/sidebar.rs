@@ -27,6 +27,7 @@ use hive_core::worktree::{Removal, WorktreeError};
 
 mod agents;
 mod create;
+mod ports;
 mod pull_requests;
 use agents::{AgentsSection, CardTarget};
 mod reorder;
@@ -512,6 +513,21 @@ impl Sidebar {
                                 store.update(cx, |s, cx| s.toggle_worktree_filter(&host, &path, cx))
                             }
                         }),
+                )
+                .when_some(
+                    match &host {
+                        Host::Ssh { target } => Some(target.clone()),
+                        _ => None,
+                    },
+                    |menu, target| {
+                        menu.item(
+                            PopupMenuItem::new("Forwarded ports…")
+                                .icon(Lucide::Network)
+                                .on_click(move |_, window, cx| {
+                                    ports::open(target.clone(), window, cx)
+                                }),
+                        )
+                    },
                 )
                 .item(copy_item(
                     "Copy Path",

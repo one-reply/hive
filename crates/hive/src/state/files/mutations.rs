@@ -1,5 +1,15 @@
 use super::*;
-use std::sync::Arc;
+use hive_core::command::Cancellation;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
+
+pub(super) struct Transfer {
+    cancel: Arc<Cancellation>,
+    bytes: Arc<AtomicU64>,
+    _progress: Task<()>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FileOperation {
@@ -10,6 +20,10 @@ pub(crate) enum FileOperation {
         to: PathBuf,
     },
     Delete(PathBuf),
+    Download {
+        path: PathBuf,
+        directory: PathBuf,
+    },
     /// Copy `sources`, absolute paths on this Mac, into the worktree folder `directory`.
     Paste {
         directory: PathBuf,
@@ -20,7 +34,10 @@ pub(crate) enum FileOperation {
 impl FileOperation {
     pub fn path(&self) -> &Path {
         match self {
-            Self::CreateFile(path) | Self::CreateDirectory(path) | Self::Delete(path) => path,
+            Self::CreateFile(path)
+            | Self::CreateDirectory(path)
+            | Self::Delete(path)
+            | Self::Download { path, .. } => path,
             Self::Move { from, .. } => from,
             Self::Paste { directory, .. } => directory,
         }
@@ -30,7 +47,7 @@ impl FileOperation {
     /// entries under names nothing uses yet, so the files of its folder stay editable.
     fn changed_path(&self) -> Option<&Path> {
         match self {
-            Self::Paste { .. } => None,
+            Self::Paste { .. } | Self::Download { .. } => None,
             _ => Some(self.path()),
         }
     }
@@ -48,7 +65,8 @@ impl FileOperation {
     fn run(
         &self,
         target: &Target,
-        cancellation: &hive_core::command::Cancellation,
+        cancellation: &Cancellation,
+        progress: impl FnMut(usize) + Send,
     ) -> Result<Vec<PathBuf>, files::FileError> {
         let access = files::Access::new(&target.host, cancellation);
         match self {
@@ -62,12 +80,43 @@ impl FileOperation {
                 .move_entry(&target.path, from, to)
                 .map(|()| vec![to.clone()]),
             Self::Delete(path) => access.delete_entry(&target.path, path).map(|()| Vec::new()),
+            Self::Download { path, directory } => hive_core::remote::transfer::download(
+                &target.host,
+                &target.path,
+                path,
+                directory,
+                cancellation,
+                progress,
+            )
+            .map(|_| Vec::new()),
+            Self::Paste { directory, sources } if !target.host.is_local() => {
+                hive_core::remote::transfer::upload(
+                    &target.host,
+                    &target.path,
+                    directory,
+                    sources,
+                    cancellation,
+                    progress,
+                )
+            }
             Self::Paste { directory, sources } => access.paste(&target.path, directory, sources),
         }
     }
 }
 
 impl Files {
+    pub(crate) fn transfer_bytes(&self) -> Option<u64> {
+        self.transfer
+            .as_ref()
+            .map(|t| t.bytes.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn cancel_transfer(&self) {
+        if let Some(t) = &self.transfer {
+            t.cancel.cancel();
+        }
+    }
+
     pub(crate) fn perform(
         &mut self,
         operation: FileOperation,
@@ -132,10 +181,45 @@ impl Files {
         registry.update(cx, |registry, _| {
             lock_paths(&mut registry.mutating_paths, &target, &operation)
         });
+        let cancellation = Arc::new(Cancellation::default());
+        let bytes = Arc::new(AtomicU64::default());
+        if !target.host.is_local()
+            && matches!(
+                operation,
+                FileOperation::Paste { .. } | FileOperation::Download { .. }
+            )
+        {
+            let progress = cx.spawn(async |this, cx| {
+                let mut last = 0;
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    if this
+                        .update(cx, |this, cx| {
+                            if let Some(bytes) = this.transfer_bytes()
+                                && last != bytes
+                            {
+                                last = bytes;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            self.transfer = Some(Transfer {
+                cancel: cancellation.clone(),
+                bytes: bytes.clone(),
+                _progress: progress,
+            });
+        }
         self._operation = Some(cx.spawn_in(window, async move |this, cx| {
             let (background_operation, background_target) = (operation.clone(), target.clone());
-            let result = crate::state::file_io::run(cx.background_executor().clone(), move |cancellation| {
-                background_operation.run(&background_target, cancellation).map_err(|e| e.to_string())
+            let result = crate::state::file_io::run_with(cx.background_executor().clone(), cancellation, move |cancellation| {
+                background_operation.run(&background_target, cancellation, |count| { bytes.fetch_add(count as u64, Ordering::Relaxed); }).map_err(|e| e.to_string())
             }).await;
             let mut warning = None;
             if result.is_ok() && let FileOperation::Move { from, to } = &operation {
@@ -159,6 +243,7 @@ impl Files {
                         } else { document.unlock_path(cx); }
                     });
                 }
+                this.transfer = None;
                 this.busy = false;
                 registry.update(cx, |registry, _| {
                     unlock_paths(&mut registry.mutating_paths, &target, &operation)
@@ -178,6 +263,7 @@ impl Files {
                             this.reveal(to.clone(), cx);
                         }
                         FileOperation::Delete(path) => this.expanded.retain(|p| !p.starts_with(path)),
+                        FileOperation::Download { .. } => {}
                         FileOperation::Paste { directory, .. } => {
                             if !directory.as_os_str().is_empty() {
                                 this.expand(directory.clone(), cx);
@@ -303,7 +389,9 @@ mod tests {
         let mut locked = Vec::new();
         lock_paths(&mut locked, &target, &paste);
         assert!(locked.is_empty(), "files of the folder stay open to edits");
-        let created = paste.run(&target, &Cancellation::default()).unwrap();
+        let created = paste
+            .run(&target, &Cancellation::default(), |_| {})
+            .unwrap();
 
         assert_eq!(created, [PathBuf::from("src/notes copy.md")]);
         assert_eq!(

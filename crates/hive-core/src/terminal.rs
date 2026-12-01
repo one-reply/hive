@@ -14,7 +14,7 @@ mod events;
 mod link;
 pub mod paste;
 mod process;
-pub mod program_status;
+pub use crate::program_status;
 mod pty;
 mod scroll;
 mod selection;

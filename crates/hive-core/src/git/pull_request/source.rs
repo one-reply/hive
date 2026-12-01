@@ -6,7 +6,7 @@ use crate::host::Host;
 use std::path::Path;
 
 /// Hosted repository and source branch checked against the remote.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedBranch {
     /// Hosting CLI repository selector (host/owner/repository).
     pub repository: String,

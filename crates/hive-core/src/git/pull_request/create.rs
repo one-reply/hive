@@ -9,7 +9,7 @@ use std::time::Duration;
 const CREATE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What to open for the current branch.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Draft {
     /// One-line title.
     pub title: String,

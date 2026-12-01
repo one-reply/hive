@@ -67,7 +67,7 @@ pub(crate) mod persisted {
             .map_err(serde::de::Error::custom)
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     pub(crate) mod optional {
         use super::*;
         pub(crate) fn serialize<S: Serializer>(

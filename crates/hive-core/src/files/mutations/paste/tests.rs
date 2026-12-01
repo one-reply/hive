@@ -404,19 +404,66 @@ fn destination_must_be_a_folder_inside_a_local_worktree() {
             .is_none(),
         "a linked folder is not a way out of the worktree"
     );
-    let remote = Host::Ssh {
-        target: "home".into(),
-    };
-    let error = paste_entries(
-        &remote,
-        Path::new("/srv/repo"),
-        Path::new(""),
-        &[paste.source("a.txt")],
-        &Cancellation::default(),
+}
+
+#[test]
+fn streamed_folder_preserves_binary_empty_directories_and_symlinks_without_overwrite() {
+    let paste = Paste::new();
+    let src = paste.source("folder");
+    let bytes = (0..160_001).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    fs::create_dir_all(src.join("empty")).unwrap();
+    fs::write(src.join("binary"), &bytes).unwrap();
+    symlink("../outside", src.join("link")).unwrap();
+    fs::create_dir(paste.root().join("folder")).unwrap();
+    let mut wire = Vec::new();
+    let mut sent = 0;
+    transfer::send(
+        src.parent().unwrap(),
+        Path::new("folder"),
+        &mut wire,
+        &mut |n| sent += n,
     )
-    .unwrap_err();
-    assert!(
-        error.to_string().contains("only in local worktrees"),
-        "{error}"
+    .unwrap();
+    let mut received = 0;
+    let path = transfer::receive(
+        &paste.root(),
+        Path::new(""),
+        OsStr::new("folder"),
+        &mut wire.as_slice(),
+        &mut |n| received += n,
+    )
+    .unwrap();
+    assert_eq!(path, Path::new("folder copy"));
+    let dst = paste.root().join(path);
+    assert_eq!(fs::read(dst.join("binary")).unwrap(), bytes);
+    assert_eq!((sent, received), (bytes.len(), bytes.len()));
+    assert!(dst.join("empty").is_dir());
+    assert_eq!(
+        fs::read_link(dst.join("link")).unwrap(),
+        Path::new("../outside")
     );
+}
+
+#[test]
+fn broken_transfer_and_unsafe_child_are_discarded_before_publication() {
+    let paste = Paste::new();
+    for stream in [
+        &b"F\x00\x00\x01\xa4\x00\x00\x00\x05abc"[..],
+        b"D\x00\x00\x01\xed+\x00\x00\x00\x02..",
+        b"D\x00\x00\x01\xed+\x00\x00\x00\x04.GiT",
+        b"F\x00\x00\x01\xa4\xff\xff\xff\xff",
+        b"D\x00\x00\x00\x00+\x00\x00\x00\x01aD\x00\x00\x00\x00+\x00\x00\x00\x01bF\x00\x00\x00\x00\x00\x00\x00\x00--",
+    ] {
+        assert!(
+            transfer::receive(
+                &paste.root(),
+                Path::new(""),
+                OsStr::new("new"),
+                &mut &*stream,
+                &mut |_| {}
+            )
+            .is_err()
+        );
+        assert!(paste.names("").is_empty());
+    }
 }

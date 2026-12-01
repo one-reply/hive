@@ -541,12 +541,18 @@ impl Store {
     }
 
     /// Remembers the worktree setup command a local project last ran, to offer it again.
-    pub(crate) fn set_project_setup(&mut self, path: &Path, setup: &str, cx: &mut Context<Self>) {
+    pub(crate) fn set_project_setup(
+        &mut self,
+        host: &Host,
+        path: &Path,
+        setup: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self
             .state
             .projects
             .iter_mut()
-            .find(|p| p.host.is_local() && p.path == path)
+            .find(|p| &p.host == host && p.path == path)
         else {
             return;
         };
@@ -599,6 +605,34 @@ impl Store {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn set_forward(
+        &mut self,
+        target: &str,
+        remote: std::num::NonZeroU16,
+        local: Option<std::num::NonZeroU16>,
+        cx: &mut Context<Self>,
+    ) {
+        use hive_core::state::workspace::ForwardedPort;
+        let ports = &mut self.state.workspace.forwarded_ports;
+        if ports
+            .iter()
+            .find(|p| p.target == target && p.remote == remote)
+            .map(|p| p.local)
+            == local
+        {
+            return;
+        }
+        ports.retain(|p| p.target != target || p.remote != remote);
+        if let Some(local) = local {
+            ports.push(ForwardedPort {
+                target: target.into(),
+                remote,
+                local,
+            });
+        }
+        self.commit(cx);
     }
 
     fn commit(&mut self, cx: &mut Context<Self>) {

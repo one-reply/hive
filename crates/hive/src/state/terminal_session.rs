@@ -38,6 +38,8 @@ pub(crate) enum SessionEvent {
 }
 
 pub(crate) struct TerminalSession {
+    pub(crate) remote_pty: Option<hive_core::remote::pty::Id>,
+    remote_stopping: std::sync::Arc<std::sync::Mutex<bool>>,
     pub(crate) host: Host,
     pub(crate) status: SessionStatus,
     pub(crate) title: Option<String>,
@@ -87,6 +89,8 @@ impl TerminalSession {
     #[cfg(test)]
     fn with_status_for_test(status: SessionStatus) -> Self {
         Self {
+            remote_stopping: Default::default(),
+            remote_pty: None,
             host: Host::Local,
             status,
             title: None,
@@ -122,19 +126,48 @@ impl TerminalSession {
         connect: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::open(host, cwd, worktree, launch, connect, None, cx)
+    }
+
+    /// Restore a known PTY by identity. A failed attach must never replay a command.
+    pub(crate) fn attach_remote(
+        host: Host,
+        cwd: Option<PathBuf>,
+        worktree: Option<PathBuf>,
+        id: hive_core::remote::pty::Id,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::open(host, cwd, worktree, None, true, Some(id), cx)
+    }
+
+    fn open(
+        host: Host,
+        cwd: Option<PathBuf>,
+        worktree: Option<PathBuf>,
+        launch: Option<Launch>,
+        connect: bool,
+        existing: Option<hive_core::remote::pty::Id>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let restoring = existing.is_some();
+        let remote_pty = if host.is_local() {
+            None
+        } else {
+            existing.or_else(|| Some(hive_core::remote::pty::Id::fresh()))
+        };
+        let remote_identity = remote_pty.clone();
+        let remote_stopping = std::sync::Arc::new(std::sync::Mutex::new(false));
+        let launch_gate = remote_stopping.clone();
         let starting = AppState::get(cx).terminals.begin();
         let directory = cwd.clone();
         let endpoint = AppState::get(cx).agents.read(cx).endpoint();
         let terminal_id = cx.entity_id().as_u64();
-        let launch = if host.is_local() {
-            launch.map(Launch::with_known_session)
-        } else {
-            launch
-        };
+        let launch = launch.map(Launch::with_known_session);
         let pipeline = matches!(launch, Some(Launch::Pipeline(_)));
         let launched_agent = launch.as_ref().map(Launch::agent);
         let resume = launch.as_ref().and_then(Launch::session).cloned();
         let remote_host = host.clone();
+        let owning_worktree = worktree.clone();
         let start = cx.background_executor().spawn(async move {
             if !connect {
                 return Err(
@@ -162,16 +195,42 @@ impl TerminalSession {
             } else {
                 None
             };
-            let result = if !remote_host.is_local() {
-                let directory = cwd.as_deref().ok_or("Choose a remote directory")?;
-                let command = match launch {
-                    Some(launch) => launch
-                        .remote_command(&remote_host, directory)
-                        .map_err(|e| e.to_string())?,
-                    None => remote_host
-                        .terminal_command(directory, None)
-                        .map_err(|e| e.to_string())?,
-                };
+            let result = if let Some(id) = remote_identity {
+                use hive_core::remote::pty;
+                let cancel = hive_core::command::Cancellation::default();
+                let stopping = launch_gate.lock().unwrap_or_else(|e| e.into_inner());
+                if *stopping {
+                    return Err("Remote terminal was stopped before launch.".into());
+                }
+                if restoring {
+                    if !pty::running(&remote_host, &id, &cancel)? {
+                        return Ok(None);
+                    }
+                } else {
+                    let directory = cwd.as_deref().ok_or("Choose a remote directory")?;
+                    let program = launch
+                        .as_ref()
+                        .map(|launch| launch.remote_arguments(&remote_host))
+                        .transpose()
+                        .map_err(|e| e.to_string())?;
+                    let args: Vec<_> = program
+                        .as_ref()
+                        .into_iter()
+                        .flat_map(|(_, args)| args.iter().map(String::as_str))
+                        .collect();
+                    pty::start(
+                        &remote_host,
+                        &id,
+                        directory,
+                        owning_worktree.as_deref().unwrap_or(directory),
+                        program.as_ref().map(|(name, _)| (*name, args.as_slice())),
+                        &cancel,
+                    )
+                    .map_err(|error| {
+                        format!("{error}. Reconnect to check whether the remote terminal started.")
+                    })?;
+                }
+                let command = pty::attach(&remote_host, &id).map_err(|e| e.to_string())?;
                 Terminal::spawn_command(command, cwd.as_deref(), TerminalSize::new(80, 24))
             } else {
                 let executable = std::env::current_exe()
@@ -228,7 +287,7 @@ impl TerminalSession {
                 starting.register(terminal);
             }
             result
-                .map(|terminal| (terminal, report_grant))
+                .map(|terminal| Some((terminal, report_grant)))
                 .map_err(|error| error.to_string())
         });
         let registered_worktree = worktree.clone();
@@ -237,7 +296,12 @@ impl TerminalSession {
             // If the view closed while spawning, dropping the result closes the late PTY.
             let _ = this.update(cx, |this, cx| {
                 this.status = match result {
-                    Ok((mut terminal, grant)) => {
+                    Ok(None) => {
+                        this.remote_pty = None;
+                        this.exited = true;
+                        SessionStatus::Failed("The remote terminal has ended. Open a new SSH session to continue.".into())
+                    }
+                    Ok(Some((mut terminal, grant))) => {
                         this.report_grant = grant;
                         if this.host.is_local() { this.watch_directory(terminal.shell_pid(), cx); }
                         terminal.set_focused(this.focused);
@@ -287,6 +351,8 @@ impl TerminalSession {
             });
         });
         Self {
+            remote_pty,
+            remote_stopping,
             host,
             status: SessionStatus::Starting,
             title: None,
@@ -370,6 +436,31 @@ impl TerminalSession {
                 }
             }
         }));
+    }
+
+    pub(crate) fn detach_remote(&mut self, cx: &mut Context<Self>) {
+        if self.remote_pty.is_some()
+            && let Some(terminal) = self.terminal()
+        {
+            terminal.control().shutdown();
+            self.pending_input.clear();
+            self.paste_task = None;
+            self.fail_inbox(cx);
+            self.exited = true;
+            cx.emit(SessionEvent::Exited);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn stop_remote(&self, cx: &App) -> Option<Task<Result<(), String>>> {
+        let id = self.remote_pty.clone()?;
+        let host = self.host.clone();
+        let gate = self.remote_stopping.clone();
+        Some(cx.background_executor().spawn(async move {
+            let mut stopping = gate.lock().unwrap_or_else(|e| e.into_inner());
+            *stopping = true;
+            hive_core::remote::pty::stop(&host, &id, &Default::default())
+        }))
     }
 
     /// Release a pipeline's process even if an open card still displays its scrollback.

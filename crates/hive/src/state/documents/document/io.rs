@@ -81,10 +81,17 @@ impl Document {
         })
     }
 
+    /// Keep a host notification that arrived during a read, save, or rename until I/O is idle.
+    pub(crate) fn external_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_external_refresh = true;
+        self.refresh(window, cx);
+    }
+
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.loading || self.saving || self.path_busy {
             return;
         }
+        self.pending_external_refresh = false;
         if self.content.preview().is_some() {
             self.refresh_image(window, cx);
             return;

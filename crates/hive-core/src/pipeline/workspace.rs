@@ -38,28 +38,37 @@ pub struct BasePreview {
 
 /// Resolve the ref once so moving branch tips cannot change an approved start revision.
 pub fn preview(project: &Path, reference: &str) -> Result<BasePreview, GitError> {
-    let commit = git::branches::resolve(&Host::Local, project, reference)?;
-    let branches = git::branches::list(&Host::Local, project)?;
+    preview_on(&Host::Local, project, reference)
+}
+
+/// Read checkout, refs and test suggestions on the host that owns all pipeline lanes.
+pub fn preview_on(host: &Host, project: &Path, reference: &str) -> Result<BasePreview, GitError> {
+    let commit = git::branches::resolve(host, project, reference)?;
+    let branches = git::branches::list(host, project)?;
     let checkout = branches
         .iter()
         .find(|b| b.reference == reference)
         .and_then(|b| b.worktree.as_deref())
         .unwrap_or(project);
-    let checks = check_choices::discover(project, &commit).unwrap_or_else(|error| {
+    let checks = check_choices::discover(host, project, &commit).unwrap_or_else(|error| {
         tracing::warn!(%error, "Pipeline test-command suggestions unavailable");
         Vec::new()
     });
     Ok(BasePreview {
-        worktrees_dir: repository(project)?.worktrees_dir(),
+        worktrees_dir: repository_on(host, project)?.worktrees_dir(),
         commit,
-        dirty: !git::status::read(&Host::Local, checkout)?.is_clean(),
+        dirty: !git::status::read(host, checkout)?.is_clean(),
         branches,
         checks,
     })
 }
 
 fn repository(path: &Path) -> Result<Project, GitError> {
-    let project = projects::scan(&ProjectRef::new(path.into(), Host::Local))?;
+    repository_on(&Host::Local, path)
+}
+
+fn repository_on(host: &Host, path: &Path) -> Result<Project, GitError> {
+    let project = projects::scan(&ProjectRef::new(path.into(), host.clone()))?;
     if project.worktrees.is_empty() {
         return Err(GitError::Invalid(format!(
             "No Git repository at {}",

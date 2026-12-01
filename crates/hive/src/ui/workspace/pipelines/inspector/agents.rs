@@ -23,8 +23,9 @@ impl TemplateEditor {
                         }
                         s.inspector.custom_model = false;
                         s.inspector.model.update(cx, |m, cx| m.set_value("", w, cx));
-                        ensure_models(agent, cx);
-                        s.inspector.picker = ModelPicker::new(agent, "", &s.template, w, cx);
+                        ensure_models(&s.host, agent, cx);
+                        s.inspector.picker =
+                            ModelPicker::new(&s.host, agent, "", &s.template, w, cx);
                         cx.notify();
                     }
                 };
@@ -69,7 +70,7 @@ impl TemplateEditor {
             .read(cx)
             .models
             .options
-            .get(&agent);
+            .get(&(self.host.clone(), agent));
         let load_error = loaded.and_then(|r| r.as_ref().err()).cloned();
         // The name's underline above already divides this block, a gap away.
         let mut config = section(cx)
@@ -93,11 +94,11 @@ impl TemplateEditor {
                             .small()
                             .label("Retry")
                             .tooltip(error)
-                            .on_click(cx.listener(move |_, _, _, cx| {
+                            .on_click(cx.listener(move |s, _, _, cx| {
                                 AppState::get(cx)
                                     .pipelines
                                     .clone()
-                                    .update(cx, |p, cx| p.load_models(agent, cx))
+                                    .update(cx, |p, cx| p.load_models(s.host.clone(), agent, cx))
                             }))
                             .smooth_hover(ButtonLook::Outline, &retry_hover, cx),
                     ),

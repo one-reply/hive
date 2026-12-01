@@ -33,6 +33,7 @@ enum Screen {
 }
 
 pub(super) struct PipelinePanel {
+    host: Host,
     project: PathBuf,
     pub(super) focus: FocusHandle,
     screen: Screen,
@@ -48,7 +49,7 @@ pub(super) struct PipelinePanel {
 }
 
 impl PipelinePanel {
-    fn new(project: PathBuf, cx: &mut Context<Self>) -> Self {
+    fn new(host: Host, project: PathBuf, cx: &mut Context<Self>) -> Self {
         let app = AppState::get(cx);
         let store = app.store.clone();
         let pipelines = app.pipelines.clone();
@@ -63,6 +64,7 @@ impl PipelinePanel {
             cx.observe(&agents, |_, _, cx| cx.notify()),
         ];
         Self {
+            host,
             project,
             focus: cx.focus_handle(),
             screen: Screen::Library,
@@ -102,14 +104,18 @@ impl PipelinePanel {
     }
     fn edit(&mut self, original: Option<Template>, window: &mut Window, cx: &mut Context<Self>) {
         let parent = cx.weak_entity();
-        self.screen =
-            Screen::Editor(cx.new(|cx| editor::TemplateEditor::new(original, parent, window, cx)));
+        self.screen = Screen::Editor(cx.new(|cx| {
+            editor::TemplateEditor::new(self.host.clone(), original, parent, window, cx)
+        }));
         cx.notify();
     }
     fn discard_draft(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
         AppState::get(cx).store.clone().update(cx, |s, cx| {
-            s.edit_pipelines(cx, |l| l.drafts.retain(|d| d.owner != self.project))
+            s.edit_pipelines(cx, |l| {
+                l.drafts
+                    .retain(|d| d.host != self.host || d.owner != self.project)
+            })
         });
     }
     /// The recipe of the draft this project would resume: an open form the user has changed,
@@ -123,7 +129,7 @@ impl PipelinePanel {
         let drafts = &AppState::get(cx).store.read(cx).state.pipelines.drafts;
         drafts
             .iter()
-            .find(|d| d.owner == self.project)
+            .find(|d| d.host == self.host && d.owner == self.project)
             .map(|d| d.template.clone())
     }
     /// Start from the task, recipe and repositories saved in this run.
@@ -156,7 +162,8 @@ impl PipelinePanel {
         let project = self.project.clone();
         // An untouched form may still be open; the repeated run takes its place.
         let draft = cx.new(|cx| {
-            let mut form = launch::LaunchForm::new(project, template, parent, window, cx);
+            let mut form =
+                launch::LaunchForm::new(self.host.clone(), project, template, parent, window, cx);
             form.repeat(&run, window, cx);
             form
         });
@@ -179,10 +186,17 @@ impl PipelinePanel {
                 .pipelines
                 .drafts
                 .iter()
-                .find(|d| d.owner == project)
+                .find(|d| d.host == self.host && d.owner == project)
                 .cloned();
             cx.new(|cx| {
-                let mut form = launch::LaunchForm::new(project, template, parent, window, cx);
+                let mut form = launch::LaunchForm::new(
+                    self.host.clone(),
+                    project,
+                    template,
+                    parent,
+                    window,
+                    cx,
+                );
                 if let Some(saved) = saved {
                     form.restore_draft(saved, window, cx);
                 }

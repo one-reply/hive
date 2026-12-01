@@ -1,5 +1,4 @@
-//! One-shot filesystem requests over the user's OpenSSH connection.
-//! No listener, daemon, credentials or persistent agent processes live here.
+//! Files, transfers, change notifications and durable Linux jobs over the user's OpenSSH connection.
 use crate::{command, files::FileError, host::Host};
 use std::{
     io,
@@ -9,15 +8,22 @@ use std::{
 
 mod client;
 mod install;
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+pub mod pipelines;
+pub mod pty;
+pub mod transfer;
+pub mod watch;
 use crate::path_encoding as path;
 mod protocol;
+pub(crate) mod search;
 mod service;
 pub use client::definition;
-pub(crate) use client::{image, list_directory, list_files, mutate, read, save};
+pub(crate) use client::tree;
+pub(crate) use client::{image, list_directory, list_files, mutate, read, save, search_index};
 pub use install::prepare;
 pub(crate) use protocol::Mutation;
 use protocol::{Request, Response};
-pub use service::serve;
+pub use service::{serve, serve_connected};
 
 /// Wire compatibility, independent of the application release version.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -98,6 +104,14 @@ enum Sent {
     HelperMissing,
 }
 
+fn helper_command(host: &Host) -> std::process::Command {
+    let script = format!(
+        "exec \"$HOME/.hive/bin/hive-remote-{}\"",
+        env!("CARGO_PKG_VERSION")
+    );
+    host.command("sh", &["-c", &script], None)
+}
+
 fn request_once(
     host: &Host,
     request: &Request,
@@ -105,12 +119,8 @@ fn request_once(
 ) -> Result<Sent, Error> {
     install::ensure(host, cancellation)?;
     let input = protocol::encode(request)?;
-    let script = format!(
-        "exec \"$HOME/.hive/bin/hive-remote-{}\"",
-        env!("CARGO_PKG_VERSION")
-    );
     let output = command::run(
-        host.command("sh", &["-c", &script], None),
+        helper_command(host),
         &input,
         cancellation,
         TIMEOUT,
@@ -153,10 +163,17 @@ fn unfinished(host: &Host, request: &Request, error: &command::Error) -> Error {
 }
 
 fn transport_error(host: &Host, request: &Request, message: String) -> Error {
-    let guidance = if request.is_mutation() {
-        "Outcome unknown. Refresh and inspect the remote files before retrying; nothing was retried."
-    } else {
-        "Check the connection. If authentication is needed, connect using ssh in a terminal first."
+    let guidance = match request {
+        #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+        Request::Pipeline(op) if op.mutation() => {
+            "Outcome unknown. Reconnect and refresh the original pipeline run to inspect its checkpoint."
+        }
+        _ if request.is_mutation() => {
+            "Outcome unknown. Refresh and inspect the remote files before retrying; nothing was retried."
+        }
+        _ => {
+            "Check the connection. If authentication is needed, connect using ssh in a terminal first."
+        }
     };
     Error::Connection(format!("{host:?}: {message}. {guidance}"))
 }

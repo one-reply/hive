@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{WindowExt as _, v_flex};
 
 use super::*;
@@ -60,6 +61,43 @@ impl TerminalPanel {
     }
 
     fn finish_close(&mut self, closing: &Closing, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host.is_local() {
+            let mut views = Vec::new();
+            match closing {
+                Closing::Pane(view) => views.push(view.clone()),
+                Closing::Tab => self.panes.for_each(&mut |view| views.push(view.clone())),
+            }
+            let mut stops = Vec::new();
+            for view in &views {
+                if let Some(task) = view.read(cx).session().read(cx).stop_remote(cx) {
+                    stops.push(task);
+                }
+            }
+            if !stops.is_empty() {
+                cx.spawn_in(window, async move |panel, cx| {
+                    for stop in stops {
+                        if let Err(error) = stop.await {
+                            tracing::warn!(%error, "could not confirm remote terminal stop");
+                            let _ = cx.update(|window, cx| {
+                                window.push_notification(
+                                    Notification::error(error)
+                                        .title("Could not stop remote terminal"),
+                                    cx,
+                                );
+                            });
+                            return;
+                        }
+                    }
+                    let _ = panel.update_in(cx, |panel, window, cx| {
+                        for view in &views {
+                            panel.close_pane(view, Reveal::Requested, window, cx);
+                        }
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
         match closing {
             Closing::Pane(view) => self.close_pane(view, Reveal::Requested, window, cx),
             Closing::Tab => self.close(Reveal::Requested, window, cx),
@@ -69,25 +107,46 @@ impl TerminalPanel {
     /// The agents running in this tab, one line each, as the question about stopping them
     /// lists them. The window asks every tab before it closes.
     pub(crate) fn running_agents(&self, cx: &App) -> Vec<SharedString> {
-        self.agent_lines(&Closing::Tab, cx)
+        if self.host.is_local() {
+            self.agent_lines(&Closing::Tab, cx)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Agents the last poll saw in the terminals this close would end, in pane order.
     fn agent_lines(&self, closing: &Closing, cx: &App) -> Vec<SharedString> {
-        let mut sessions = Vec::new();
+        let mut views = Vec::new();
         match closing {
-            Closing::Pane(view) => sessions.push(view.read(cx).session().entity_id()),
-            Closing::Tab => self
-                .panes
-                .for_each(&mut |view| sessions.push(view.read(cx).session().entity_id())),
+            Closing::Pane(view) => views.push(view.clone()),
+            Closing::Tab => self.panes.for_each(&mut |view| views.push(view.clone())),
         }
-        let agents = AppState::get(cx).agents.read(cx);
-        let agents: Vec<_> = agents.all().map(|(_, agent)| agent).collect();
-        let local = self.host.is_local();
-        agents_in(&sessions, &agents)
+        let sessions: Vec<_> = views
             .iter()
-            .map(|agent| agent_line(agent, local))
-            .collect()
+            .map(|view| view.read(cx).session().entity_id())
+            .collect();
+        let agents = AppState::get(cx).agents.read(cx);
+        let all: Vec<_> = agents.all().map(|(_, agent)| agent).collect();
+        let seen = agents_in(&sessions, &all);
+        let mut lines: Vec<_> = seen
+            .iter()
+            .map(|agent| agent_line(agent, self.host.is_local()))
+            .collect();
+        // A dropped SSH connection removes the job from local observations while it runs on.
+        for view in views {
+            let entity = view.read(cx).session();
+            let session = entity.read(cx);
+            if session.remote_pty.is_some()
+                && !seen.iter().any(|agent| agent.session == entity.entity_id())
+            {
+                if let Some(agent) = session.launched_agent {
+                    lines.push(agent.name().into());
+                } else if session.exited {
+                    lines.push("Disconnected remote terminal".into());
+                }
+            }
+        }
+        lines
     }
 }
 
@@ -98,7 +157,8 @@ pub(crate) fn all_running_agents(cx: &App) -> Vec<SharedString> {
         .agents
         .read(cx)
         .all()
-        .map(|((host, _), agent)| agent_line(agent, host.is_local()))
+        .filter(|((host, _), _)| host.is_local())
+        .map(|(_, agent)| agent_line(agent, true))
         .collect()
 }
 

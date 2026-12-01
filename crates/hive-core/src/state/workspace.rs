@@ -22,10 +22,28 @@ pub struct Selection {
     pub worktree: Option<PathBuf>,
 }
 
+/// A localhost forward to restore when Hive starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardedPort {
+    /// SSH alias or user@host from the selected project.
+    pub target: String,
+    /// Port on the remote host's loopback interface.
+    pub remote: std::num::NonZeroU16,
+    /// Last bound port on this Mac.
+    pub local: std::num::NonZeroU16,
+}
+
 /// Work retained across application launches.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workspace {
+    /// User-enabled SSH port forwards.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "super::lenient::elements"
+    )]
+    pub forwarded_ports: Vec<ForwardedPort>,
     /// Last sidebar selection.
     pub selection: Option<Selection>,
     /// Layouts of projects that have been opened, including deliberately empty ones.
@@ -161,6 +179,20 @@ pub struct TerminalPane {
     /// The conversation the pane's agent ran at quit; restoration resumes it in this pane.
     #[serde(default, deserialize_with = "crate::agent::launch::deserialize_saved")]
     pub resume: Option<crate::agent::launch::ResumeSession>,
+    /// The PTY that continues running across SSH disconnects.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_remote_pty"
+    )]
+    pub remote_pty: Option<crate::remote::pty::Id>,
+    /// The agent launched in a durable remote pane, for status after reattaching.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_remote_agent"
+    )]
+    pub remote_agent: Option<crate::agent::AgentKind>,
     /// The name `hive agent start` gave the pane; other agents keep addressing it by name.
     #[serde(
         default,
@@ -168,6 +200,20 @@ pub struct TerminalPane {
         deserialize_with = "crate::agent::api::deserialize_name"
     )]
     pub name: Option<String>,
+}
+
+fn saved_remote_pty<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::remote::pty::Id>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?
+        .as_str()
+        .and_then(|id| id.parse().ok()))
+}
+
+fn saved_remote_agent<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::agent::AgentKind>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 /// The two kinds of workspace tab Hive can restore.
@@ -223,6 +269,29 @@ mod tests {
     use super::restore::Restored;
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn durable_terminal_identity_roundtrips_and_legacy_panes_remain_readable() {
+        let id = crate::remote::pty::Id::fresh();
+        let pane: TerminalPane = serde_json::from_value(serde_json::json!({
+            "directory": "/srv/app", "remote_pty": id, "remote_agent": "Codex", "future": true
+        }))
+        .unwrap();
+        assert_eq!(pane.remote_pty.as_ref(), Some(&id));
+        assert_eq!(pane.remote_agent, Some(crate::agent::AgentKind::Codex));
+        assert_eq!(
+            serde_json::from_value::<TerminalPane>(serde_json::to_value(&pane).unwrap()).unwrap(),
+            pane
+        );
+        for value in [
+            serde_json::json!({"directory": "/srv/app"}),
+            serde_json::json!({"directory": "/srv/app", "remote_pty":"../other", "remote_agent": "Unknown"}),
+        ] {
+            let legacy: TerminalPane = serde_json::from_value(value).unwrap();
+            assert!(legacy.remote_pty.is_none() && legacy.remote_agent.is_none());
+            assert_eq!(legacy.directory, std::path::Path::new("/srv/app"));
+        }
+    }
 
     #[test]
     fn file_tabs_default_position_and_roundtrip() {
@@ -392,6 +461,8 @@ mod tests {
     fn removed_directories_are_pruned_without_losing_active_survivors() {
         let pane = |path: &str| Layout::Leaf {
             value: TerminalPane {
+                remote_agent: None,
+                remote_pty: None,
                 directory: PathBuf::from(path),
                 worktree: Some("/project".into()),
                 resume: None,
@@ -420,6 +491,7 @@ mod tests {
             unavailable: Vec::new(),
         };
         let mut workspace = Workspace {
+            forwarded_ports: vec![],
             selection: None,
             projects: vec![saved],
         };
@@ -460,6 +532,8 @@ mod tests {
         Tab::Terminal {
             panes: Layout::Leaf {
                 value: TerminalPane {
+                    remote_agent: None,
+                    remote_pty: None,
                     directory: directory.into(),
                     worktree: Some(worktree.into()),
                     resume: None,
@@ -475,6 +549,7 @@ mod tests {
         focused: usize,
     ) -> (Workspace, Vec<super::super::ProjectRef>) {
         let workspace = Workspace {
+            forwarded_ports: vec![],
             selection: None,
             projects: vec![ProjectWorkspace {
                 project: "/home/repo".into(),

@@ -75,6 +75,7 @@ pub(crate) struct Agents {
     installed: Vec<AgentKind>,
     _installed_scan: Task<()>,
     _poll: Task<()>,
+    _remote_poll: Task<()>,
     _serve: Option<Task<()>>,
 }
 
@@ -113,6 +114,7 @@ struct Helper {
 #[derive(Clone)]
 struct Probe {
     host: Host,
+    remote: Option<hive_core::remote::pty::Foreground>,
     launched_agent: Option<AgentKind>,
     worktree: PathBuf,
     shell_pid: u32,
@@ -170,6 +172,47 @@ impl Agents {
                 }
             }
         });
+        let remote_poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                let Ok(hosts) = this.update(cx, |this, cx| this.remote_terminals(cx)) else {
+                    return;
+                };
+                let mut tasks = Vec::new();
+                for (host, sessions) in hosts {
+                    let executor = cx.background_executor().clone();
+                    let task = cx.background_executor().spawn(crate::state::file_io::run(
+                        executor,
+                        move |cancel| {
+                            let ids: Vec<_> = sessions.iter().map(|(_, id)| id.clone()).collect();
+                            let result = hive_core::remote::pty::observe(&host, &ids, cancel);
+                            (sessions, result)
+                        },
+                    ));
+                    tasks.push(task);
+                }
+                for task in tasks {
+                    let (sessions, result) = task.await;
+                    let Ok(observed) = result else {
+                        continue;
+                    };
+                    if this
+                        .update(cx, |this, _| {
+                            for (entity, id) in sessions {
+                                if let Some(watched) =
+                                    this.watched.iter_mut().find(|watched| watched.id == entity)
+                                {
+                                    watched.probe.remote = observed.get(&id).cloned();
+                                }
+                            }
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        });
         let (pane, hooks, calls) = match endpoint {
             Some(endpoint) => (Some(endpoint.pane), Some(endpoint.hooks), endpoint.calls),
             None => (None, None, None),
@@ -197,6 +240,7 @@ impl Agents {
             installed: Vec::new(),
             _installed_scan: Task::ready(()),
             _poll: poll,
+            _remote_poll: remote_poll,
             _serve: serve,
         };
         agents.refresh_installed(cx);
@@ -250,6 +294,7 @@ impl Agents {
             id: session.entity_id(),
             probe: Probe {
                 host: host.clone(),
+                remote: None,
                 launched_agent,
                 worktree: worktree.to_path_buf(),
                 shell_pid: terminal.shell_pid(),
@@ -466,6 +511,24 @@ impl Agents {
     }
 
     /// Forgets closed terminals and returns what the poll needs for the rest.
+    fn remote_terminals(
+        &self,
+        cx: &App,
+    ) -> HashMap<Host, Vec<(EntityId, hive_core::remote::pty::Id)>> {
+        let mut hosts: HashMap<Host, Vec<_>> = HashMap::new();
+        for watched in &self.watched {
+            if let Some(session) = watched.session.upgrade()
+                && let Some(id) = &session.read(cx).remote_pty
+            {
+                hosts
+                    .entry(watched.probe.host.clone())
+                    .or_default()
+                    .push((watched.id, id.clone()));
+            }
+        }
+        hosts
+    }
+
     fn probes(&mut self, cx: &mut Context<Self>) -> Vec<(EntityId, Probe)> {
         let (closed, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.watched)
             .into_iter()
@@ -600,7 +663,10 @@ fn look(probes: &[(EntityId, Probe)]) -> Result<Vec<Sighting>, String> {
             let kind = if probe.host.is_local() {
                 table.as_ref()?.foreground_agent(probe.shell_pid)?
             } else {
-                probe.launched_agent?
+                probe
+                    .remote
+                    .as_ref()
+                    .map_or(probe.launched_agent, |remote| remote.agent)?
             };
             let discovery = if probe.host.is_local() {
                 let table = table.as_ref()?;
@@ -617,7 +683,8 @@ fn look(probes: &[(EntityId, Probe)]) -> Result<Vec<Sighting>, String> {
             };
             let conversation = discovery
                 .as_ref()
-                .and_then(|discovery| discovery.found().cloned());
+                .and_then(|discovery| discovery.found().cloned())
+                .or_else(|| probe.remote.as_ref().and_then(|r| r.conversation.clone()));
             Some(Sighting {
                 host: probe.host.clone(),
                 id: *id,
@@ -633,12 +700,16 @@ fn look(probes: &[(EntityId, Probe)]) -> Result<Vec<Sighting>, String> {
             })
         })
         .collect();
-    conversations::forget_shared(
-        &mut sightings
-            .iter_mut()
-            .map(|sighting| &mut sighting.conversation)
-            .collect::<Vec<_>>(),
-    );
+    let mut by_host: HashMap<_, Vec<_>> = HashMap::new();
+    for sighting in &mut sightings {
+        by_host
+            .entry(&sighting.host)
+            .or_default()
+            .push(&mut sighting.conversation);
+    }
+    for mut conversations in by_host.into_values() {
+        conversations::forget_shared(&mut conversations);
+    }
     Ok(sightings)
 }
 

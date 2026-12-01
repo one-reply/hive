@@ -34,13 +34,14 @@ pub(super) struct ModelPicker {
 }
 impl ModelPicker {
     pub(super) fn new(
+        host: &Host,
         agent: AgentKind,
         id: &str,
         t: &Template,
         w: &mut Window,
         cx: &mut Context<TemplateEditor>,
     ) -> Self {
-        let (options, ready) = choices(agent, id, t, cx);
+        let (options, ready) = choices(host, agent, id, t, cx);
         let index = options
             .iter()
             .position(|option| matches!(option,Model::Named(value) if value==id))
@@ -89,6 +90,7 @@ impl ModelPicker {
     }
     pub(super) fn sync(
         &mut self,
+        host: &Host,
         agent: AgentKind,
         id: &str,
         t: &Template,
@@ -100,9 +102,9 @@ impl ModelPicker {
             .read(cx)
             .models
             .options
-            .contains_key(&agent);
+            .contains_key(&(host.clone(), agent));
         if self.catalog_ready != ready {
-            let (options, ready) = choices(agent, id, t, cx);
+            let (options, ready) = choices(host, agent, id, t, cx);
             self.select
                 .update(cx, |s, cx| s.set_items(SearchableVec::new(options), w, cx));
             self.catalog_ready = ready;
@@ -118,9 +120,14 @@ impl ModelPicker {
             .into_any_element()
     }
 }
-fn choices(agent: AgentKind, id: &str, t: &Template, cx: &App) -> (Vec<Model>, bool) {
+fn choices(host: &Host, agent: AgentKind, id: &str, t: &Template, cx: &App) -> (Vec<Model>, bool) {
     let app = AppState::get(cx);
-    let catalog = app.pipelines.read(cx).models.options.get(&agent);
+    let catalog = app
+        .pipelines
+        .read(cx)
+        .models
+        .options
+        .get(&(host.clone(), agent));
     let templates = app
         .store
         .read(cx)

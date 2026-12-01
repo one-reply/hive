@@ -20,6 +20,7 @@ mod models;
 mod overview;
 mod previews;
 mod prompts;
+mod remote;
 mod reports;
 mod review;
 mod runs;
@@ -38,6 +39,7 @@ pub(crate) use workspace::ReviewRepo;
 
 #[derive(Default)]
 pub(crate) struct LaunchOptions {
+    pub(crate) host: Host,
     pub(crate) frozen: bool,
     pub(crate) regression: bool,
     pub(crate) direct_criteria: Option<String>,
@@ -53,7 +55,7 @@ pub(crate) struct RevealRun(pub u64);
 impl EventEmitter<RevealRun> for Pipelines {}
 
 /// Asks the windows to show the unsubmitted launch form of the project at this path.
-pub(crate) struct RevealDraft(pub PathBuf);
+pub(crate) struct RevealDraft(pub Host, pub PathBuf);
 impl EventEmitter<RevealDraft> for Pipelines {}
 
 /// A run stopped for the user while they may be elsewhere: an agent's report or a check
@@ -87,6 +89,8 @@ pub(crate) struct Pipelines {
     agents: Entity<super::agents::Agents>,
     _agent_status: Vec<Subscription>,
     previews: previews::Previews,
+    remote: HashMap<u64, remote::RemoteRun>,
+    _remote_poll: Task<()>,
     stopped: bool,
 }
 
@@ -129,11 +133,11 @@ impl Pipelines {
             .pipelines
             .runs
             .iter()
-            .any(Run::is_interruptible)
+            .any(|run| run.host().is_local() && run.is_interruptible())
         {
             store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |l| {
-                    for run in &mut l.runs {
+                    for run in l.runs.iter_mut().filter(|run| run.host().is_local()) {
                         run.interrupt_timings(None);
                     }
                 })
@@ -145,6 +149,7 @@ impl Pipelines {
             .pipelines
             .runs
             .iter()
+            .filter(|r| r.host().is_local())
             .flat_map(Run::pending)
             .collect();
         let runtime = store
@@ -153,7 +158,7 @@ impl Pipelines {
             .pipelines
             .runs
             .iter()
-            .filter(|run| run.has_command_work())
+            .filter(|run| run.host().is_local() && run.has_command_work())
             .map(|run| {
                 let error = "Hive restarted during a check. Retry to run the command again.";
                 let runtime = runtime::RunRuntime {
@@ -177,11 +182,13 @@ impl Pipelines {
             agents: agents.clone(),
             _agent_status: agent_status,
             previews: Default::default(),
+            remote: Default::default(),
+            _remote_poll: Self::poll_remote(cx),
             stopped: false,
         }
     }
 
-    fn run<'a>(&self, id: u64, cx: &'a App) -> Result<&'a Run, String> {
+    pub(crate) fn run<'a>(&self, id: u64, cx: &'a App) -> Result<&'a Run, String> {
         self.store
             .read(cx)
             .state
@@ -196,11 +203,18 @@ impl Pipelines {
         cx.emit(RevealRun(id));
     }
 
-    pub(crate) fn reveal_draft(&mut self, owner: PathBuf, cx: &mut Context<Self>) {
-        cx.emit(RevealDraft(owner));
+    pub(crate) fn reveal_draft(&mut self, host: Host, owner: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(RevealDraft(host, owner));
     }
 
     pub(crate) fn error(&self, id: u64) -> Option<&str> {
+        if let Some(message) = self
+            .remote
+            .get(&id)
+            .and_then(|state| state.error.as_deref())
+        {
+            return Some(message);
+        }
         if let Some(failure) = self.runtime(id).and_then(|r| r.error.as_ref()) {
             return Some(failure.message());
         }
@@ -215,7 +229,7 @@ impl Pipelines {
             .then_some("Hive restarted during this step. Resume a saved session or retry interrupted work.")
     }
 
-    pub(crate) fn attention(&self, cx: &App) -> Vec<(u64, PathBuf, String)> {
+    pub(crate) fn attention(&self, cx: &App) -> Vec<(u64, (Host, PathBuf), String)> {
         self.store
             .read(cx)
             .state
@@ -229,7 +243,7 @@ impl Pipelines {
                     .or(status::Gate::at(run.phase()).map(status::Gate::action))?;
                 Some((
                     run.id(),
-                    run.owner().to_path_buf(),
+                    (run.host().clone(), run.owner().to_path_buf()),
                     format!("{} · {status}", run.task()),
                 ))
             })
@@ -237,12 +251,16 @@ impl Pipelines {
     }
 
     fn registered(&self, project: &Path, cx: &App) -> bool {
+        self.registered_on(&Host::Local, project, cx)
+    }
+
+    fn registered_on(&self, host: &Host, project: &Path, cx: &App) -> bool {
         self.store
             .read(cx)
             .state
             .projects
             .iter()
-            .any(|p| p.host.is_local() && p.path == project)
+            .any(|p| &p.host == host && p.path == project)
     }
 
     pub(crate) fn start(
@@ -260,15 +278,16 @@ impl Pipelines {
                 "Workspace state cannot be saved. Restart Hive before starting pipelines.".into(),
             );
         }
-        if !self.registered(&owner, cx) {
-            return Err("Choose a registered local project.".into());
+        if !self.registered_on(&options.host, &owner, cx) {
+            return Err("Choose a registered project.".into());
         }
-        if AppState::get(cx)
-            .agents
-            .read(cx)
-            .endpoint()
-            .and_then(|end| end.api)
-            .is_none()
+        if options.host.is_local()
+            && AppState::get(cx)
+                .agents
+                .read(cx)
+                .endpoint()
+                .and_then(|end| end.api)
+                .is_none()
         {
             return Err(
                 "The Hive agent endpoint is unavailable. Restart Hive before starting pipelines."
@@ -278,15 +297,15 @@ impl Pipelines {
         let mut repository_bases = HashMap::new();
         let mut repositories = Vec::with_capacity(lanes.len());
         for lane in &mut lanes {
-            if !self.registered(&lane.project, cx) {
+            if !self.registered_on(&options.host, &lane.project, cx) {
                 return Err(format!(
-                    "{} is not a registered local project.",
+                    "{} is not a registered project.",
                     lane.project.display()
                 ));
             }
             let preview = self
                 .previews
-                .resolved(&lane.project, &lane.base)
+                .resolved(&options.host, &lane.project, &lane.base)
                 .ok_or_else(|| {
                     format!(
                         "Preview the base revision for {} before starting.",
@@ -321,26 +340,42 @@ impl Pipelines {
             .iter()
             .map(|lane| (lane.project.clone(), lane.setup.clone()))
             .collect();
-        let mut run = Run::new(id, owner, task, template, lanes)?;
+        let mut run = Run::new(id, owner, task, template, lanes)?.on_host(options.host.clone());
+        let pending = (!options.host.is_local()).then(|| {
+            run.clone()
+                .awaiting_submission(hive_core::pipeline::draft::PendingLaunch {
+                    direct_criteria: options.direct_criteria.clone(),
+                    regression: options.regression,
+                })
+        });
         if options.regression {
             run.enable_regression()?;
         }
         if let Some(criteria) = options.direct_criteria {
             run.start_direct(&criteria)?;
         }
-        run.record_stage(None, now_ms());
+        if let Some(pristine) = pending {
+            run = pristine;
+        } else {
+            run.record_stage(None, now_ms());
+        }
         self.store.update(cx, |store, cx| {
             for (project, setup) in &setups {
-                store.set_project_setup(project, setup, cx);
+                store.set_project_setup(&options.host, project, setup, cx);
             }
         });
         let saved = self.store.update(cx, |s, cx| {
             s.checkpoint_pipelines(cx, |l| {
-                l.drafts.retain(|d| d.owner != run.owner());
+                l.drafts
+                    .retain(|d| d.host != *run.host() || d.owner != run.owner());
                 l.runs.push(run);
             })
         });
-        self.schedule(id, saved, cx);
+        if !options.host.is_local() {
+            self.submit_remote(id, saved, cx)?;
+        } else {
+            self.schedule(id, saved, cx);
+        }
         Ok(id)
     }
 
@@ -352,6 +387,9 @@ impl Pipelines {
         change: impl FnOnce(&mut Run) -> Result<(), String>,
     ) -> Result<(), String> {
         self.ensure_reports_saved(id)?;
+        if !self.run(id, cx)?.host().is_local() {
+            return Err("Remote changes require a decision acknowledged by the SSH host.".into());
+        }
         let before = self.run(id, cx)?.phase();
         let saved = self.apply_change(id, cx, change)?;
         let run = self.run(id, cx)?;
@@ -390,6 +428,9 @@ impl Pipelines {
     }
 
     pub(crate) fn cancel(&mut self, id: u64, cx: &mut Context<Self>) -> Result<(), String> {
+        if !self.run(id, cx)?.host().is_local() {
+            return self.decide(id, hive_core::remote::pipelines::Decision::Cancel, cx);
+        }
         self.apply_change(id, cx, |r| Ok(r.cancel()?))?;
         self.settle_reports(id, Err("The pipeline was cancelled.".into()), cx);
         self.suspended.retain(|t| t.run != id);
@@ -413,12 +454,12 @@ impl Pipelines {
             .pipelines
             .runs
             .iter()
-            .any(Run::is_interruptible)
+            .any(|run| run.host().is_local() && run.is_interruptible())
         {
             let at = now_ms();
             self.store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |l| {
-                    for run in &mut l.runs {
+                    for run in l.runs.iter_mut().filter(|run| run.host().is_local()) {
                         run.interrupt_timings(Some(at));
                     }
                 })

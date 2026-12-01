@@ -20,6 +20,7 @@ fn paths_roundtrip_without_loss_and_shell_banners_are_bounded() {
 #[test]
 fn truncated_oversized_unknown_version_and_trailing_messages_fail() {
     let encoded = encode(&Request::Index {
+        scope: Default::default(),
         root: "/repo".into(),
     })
     .unwrap();
@@ -61,6 +62,7 @@ fn remote_not_found_and_conflict_remain_typed() {
 #[test]
 fn wrong_operation_and_unsafe_paths_are_not_accepted() {
     let request = Request::Index {
+        scope: Default::default(),
         root: "/project".into(),
     };
     for path in ["../secret", "/etc/passwd", ".git/config", ""] {

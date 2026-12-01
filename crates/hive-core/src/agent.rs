@@ -8,18 +8,25 @@
 pub mod api;
 mod claude_config;
 pub mod conversation;
+#[cfg(feature = "desktop")]
 pub mod draft;
 pub mod hooks;
 pub mod launch;
+#[cfg(feature = "desktop")]
 mod process_table;
+#[cfg(feature = "desktop")]
 pub mod reference;
 
+#[cfg(feature = "desktop")]
 pub use process_table::{AgentError, ProcessTable};
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "desktop")]
 use std::time::Instant;
 
+#[cfg(feature = "desktop")]
 use crate::terminal::Activity;
+#[cfg(feature = "desktop")]
 use crate::terminal::program_status::{Blocker, ProgramState};
 
 /// An agent CLI Hive recognizes in a terminal.
@@ -96,7 +103,7 @@ impl AgentKind {
 
     /// The agent a command line runs, if any. The process table joins argv with spaces, so a
     /// path with a space spills into the next word; that word still ends in the executable name.
-    fn from_command(args: &str) -> Option<Self> {
+    pub(crate) fn from_command(args: &str) -> Option<Self> {
         let mut words = args.split_whitespace();
         let first = words.next()?;
         if let Some(kind) = Self::from_executable(basename(first)) {
@@ -149,6 +156,7 @@ impl AgentStatus {
     }
 
     /// The status `activity` shows at `now`.
+    #[cfg(feature = "desktop")]
     pub fn of(activity: &Activity, now: Instant) -> Self {
         if activity.is_streaming(now) {
             Self::Working
@@ -160,6 +168,7 @@ impl AgentStatus {
     /// The status a program reported through OSC 7501; `None` when it withdrew its report.
     /// A blocker of unknown kind counts as a permission prompt: Hive never types into a dialog
     /// it cannot name, and Codex reports its approvals without a kind.
+    #[cfg(feature = "desktop")]
     pub fn from_report(state: ProgramState) -> Option<Self> {
         Some(match state {
             ProgramState::Idle => Self::Idle,
@@ -180,7 +189,7 @@ fn basename(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
 

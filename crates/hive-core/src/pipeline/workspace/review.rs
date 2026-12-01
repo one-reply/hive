@@ -3,7 +3,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 /// File changes for one participating repository.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ReviewRepo {
     /// Repository folder name for display.
     pub name: String,
@@ -14,7 +14,7 @@ pub struct ReviewRepo {
 }
 
 /// One selectable file in the acceptance review.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ReviewFile {
     /// Exact repository-relative path.
     pub path: String,
@@ -26,6 +26,8 @@ pub struct ReviewFile {
     pub removed: Option<usize>,
     old_path: Option<String>,
     untracked: bool,
+    // The host re-reads its immutable comparison for each requested patch.
+    #[serde(skip)]
     comparison: Option<std::sync::Arc<(String, String)>>,
 }
 

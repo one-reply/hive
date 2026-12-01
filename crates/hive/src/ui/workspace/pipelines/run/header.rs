@@ -38,7 +38,11 @@ impl RunView {
             .iter()
             .find(|s| s.request_action().is_some())
             .and_then(|s| s.status);
-        let mut phase = phase_label(run);
+        let mut phase = if run.pending_launch().is_some() {
+            "Awaiting SSH confirmation".to_owned()
+        } else {
+            phase_label(run)
+        };
         if let Some(status) = request {
             phase = format!("{phase} · {}", status.label());
         }
@@ -144,7 +148,11 @@ impl RunView {
                     )
                     .child(button(
                         "retry-run",
-                        "Retry interrupted work",
+                        if run.pending_launch().is_some() {
+                            "Retry submission"
+                        } else {
+                            "Retry interrupted work"
+                        },
                         ButtonLook::Outline,
                         w,
                         cx,

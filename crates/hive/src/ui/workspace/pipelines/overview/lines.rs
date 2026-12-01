@@ -10,7 +10,7 @@ use hive_core::pipeline::draft::LaunchDraft;
 #[derive(Clone)]
 pub(super) enum Target {
     Run(u64),
-    Draft(PathBuf),
+    Draft(Host, PathBuf),
 }
 
 /// The project a line belongs to, named and marked as the sidebar shows it.
@@ -22,14 +22,17 @@ pub(super) struct ProjectMark {
 
 /// How the local project at `owner` is shown. A project that is no longer in `projects`
 /// keeps its folder's name and has no badge.
-fn project_mark(projects: &[Project], owner: &Path) -> ProjectMark {
+fn project_mark(projects: &[Project], host: &Host, owner: &Path) -> ProjectMark {
     let listed = projects
         .iter()
         .enumerate()
-        .find(|(_, project)| project.host.is_local() && project.path == owner);
+        .find(|(_, project)| &project.host == host && project.path == owner);
     match listed {
         Some((ix, project)) => ProjectMark {
-            name: project.name.clone(),
+            name: match host {
+                Host::Local => project.name.clone(),
+                Host::Ssh { target } => format!("{} · {target}", project.name),
+            },
             badge: Some((
                 project.identity.clone(),
                 project_badge::color(&project.identity, ix),
@@ -76,7 +79,7 @@ fn run_line(listed: ListedRun, run: &Run, project: ProjectMark, now: u64) -> Lin
 
 fn draft_line(draft: &LaunchDraft, project: ProjectMark) -> Line {
     Line {
-        target: Target::Draft(draft.owner.clone()),
+        target: Target::Draft(draft.host.clone(), draft.owner.clone()),
         status: None,
         title: draft_title(&draft.task),
         project,
@@ -96,12 +99,15 @@ pub(super) fn read(overview: &Overview, cx: &App) -> Vec<(&'static str, Vec<Line
     let line = |entry: &Entry| match entry {
         Entry::Run(listed) => {
             let run = library.runs.iter().find(|run| run.id() == listed.id)?;
-            let project = project_mark(projects, run.owner());
+            let project = project_mark(projects, run.host(), run.owner());
             Some(run_line(*listed, run, project, now))
         }
-        Entry::Draft(owner) => {
-            let draft = library.drafts.iter().find(|draft| &draft.owner == owner)?;
-            Some(draft_line(draft, project_mark(projects, owner)))
+        Entry::Draft(host, owner) => {
+            let draft = library
+                .drafts
+                .iter()
+                .find(|draft| &draft.host == host && &draft.owner == owner)?;
+            Some(draft_line(draft, project_mark(projects, host, owner)))
         }
     };
     overview
@@ -135,14 +141,14 @@ mod tests {
     #[test]
     fn a_line_is_marked_with_its_project_as_the_sidebar_shows_it() {
         let projects = [project("Backend", "/work/api"), project("web", "/work/web")];
-        let web = project_mark(&projects, Path::new("/work/web"));
+        let web = project_mark(&projects, &Host::Local, Path::new("/work/web"));
         assert_eq!(web.name, "web");
         // The second project in the sidebar has the second palette color there too.
         let (_, color) = web.badge.expect("a listed project has a badge");
         assert_eq!(color, project_badge::color(&ProjectIdentity::default(), 1));
         // A custom display name wins over the folder's.
         assert_eq!(
-            project_mark(&projects, Path::new("/work/api")).name,
+            project_mark(&projects, &Host::Local, Path::new("/work/api")).name,
             "Backend"
         );
     }
@@ -150,7 +156,7 @@ mod tests {
     #[test]
     fn a_removed_project_keeps_its_folder_name_and_has_no_badge() {
         let projects = [project("api", "/work/api")];
-        let gone = project_mark(&projects, Path::new("/work/gone"));
+        let gone = project_mark(&projects, &Host::Local, Path::new("/work/gone"));
         assert_eq!(gone.name, "gone");
         assert!(gone.badge.is_none());
     }

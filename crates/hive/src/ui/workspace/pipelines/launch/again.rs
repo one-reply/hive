@@ -30,7 +30,7 @@ impl LaunchForm {
         }
         self.task
             .update(cx, |task, cx| task.set_value(run.task(), window, cx));
-        let registered = repositories(cx);
+        let registered = repositories(&self.host, cx);
         let recipe_lanes = self.template.lanes.len();
         // A recipe lane the earlier run left out stays out; the user can bind it again.
         for binding in &mut self.bindings {
@@ -56,7 +56,8 @@ impl LaunchForm {
                         profile: lane.profile.clone(),
                         ..Default::default()
                     };
-                    self.bindings.push(Binding::new(preset, None, window, cx));
+                    self.bindings
+                        .push(Binding::new(self.host.clone(), preset, None, window, cx));
                     self.bindings.len() - 1
                 }
             };

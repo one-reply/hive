@@ -25,7 +25,7 @@ impl Pipelines {
     fn remember_request(&mut self, id: u64, lane: usize, url: &str, cx: &mut Context<Self>) {
         if self
             .run(id, cx)
-            .is_ok_and(|r| r.request_url(lane) != Some(url))
+            .is_ok_and(|r| r.host().is_local() && r.request_url(lane) != Some(url))
         {
             self.store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |lib| {
@@ -58,7 +58,7 @@ impl Pipelines {
             let run = run.clone();
             let work = cx.background_executor().spawn(async move {
                 if let Some(url) = run.request_url(ix) {
-                    match pull_request::read_link(&Host::Local, &run.lanes()[ix].project, url) {
+                    match pull_request::read_link(run.host(), &run.lanes()[ix].project, url) {
                         // A request closed without merging no longer delivers this branch.
                         Ok(pr) if pr.is_abandoned() => {}
                         Ok(pr) => return Delivery::Existing(pr),
@@ -68,12 +68,17 @@ impl Pipelines {
                         }
                     }
                 }
-                let source = match workspace::publication(&run, ix) {
+                let source = if run.host().is_local() {
+                    workspace::publication(&run,ix).map_err(|e| e.to_string())
+                } else {
+                    hive_core::remote::pipelines::publication(run.host(), id, ix, &Default::default()).map_err(|e| e.to_string())
+                };
+                let source = match source {
                     Ok(source) => source,
                     Err(error) => return Delivery::Unpublished(error.to_string()),
                 };
                 match pull_request::read_published(
-                    &Host::Local,
+                    run.host(),
                     &run.lanes()[ix].worktree,
                     &source.repository,
                     &source.branch,
@@ -124,6 +129,13 @@ impl Pipelines {
         let run = self.run(id, cx)?;
         if run.phase() != Phase::Accepted {
             return Err("Accept the changes before opening a pull request.".into());
+        }
+        if !run.host().is_local() {
+            return self.decide(
+                id,
+                hive_core::remote::pipelines::Decision::Publish(lane, draft),
+                cx,
+            );
         }
         let worktree = run
             .lanes()
