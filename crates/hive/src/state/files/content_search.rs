@@ -327,9 +327,13 @@ impl Files {
         cx.notify();
     }
 
-    /// Route the field's text to the search of the current mode.
-    pub(crate) fn set_search_text(&mut self, text: String, cx: &mut Context<Self>) {
-        match self.search_mode {
+    pub(crate) fn set_search_text(
+        &mut self,
+        mode: SearchMode,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
+        match mode {
             SearchMode::Names => self.set_search_query(text, cx),
             SearchMode::Content if self.content.query.text != text => {
                 self.content.query.text = text;

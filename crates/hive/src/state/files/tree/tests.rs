@@ -24,7 +24,7 @@ fn navigator(cx: &mut TestAppContext) -> Entity<Files> {
 fn explicit_reveal_clears_a_filename_filter_and_exposes_the_requested_row(cx: &mut TestAppContext) {
     let files = navigator(cx);
     files.update(cx, |files, cx| {
-        files.set_search_text("preview".into(), cx);
+        files.set_search_text(SearchMode::Names, "preview".into(), cx);
         assert!(files.nodes().is_empty());
         files.reveal_in_tree("lib.rs".into(), cx);
         assert_eq!(files.search_text(), "");
@@ -39,9 +39,9 @@ fn explicit_reveal_clears_a_filename_filter_and_exposes_the_requested_row(cx: &m
 fn explicit_reveal_leaves_content_search_without_transferring_its_query(cx: &mut TestAppContext) {
     let files = navigator(cx);
     files.update(cx, |files, cx| {
-        files.set_search_text("preview".into(), cx);
+        files.set_search_text(SearchMode::Names, "preview".into(), cx);
         files.set_search_mode(SearchMode::Content, cx);
-        files.set_search_text("needle".into(), cx);
+        files.set_search_text(SearchMode::Content, "needle".into(), cx);
         files.reveal_in_tree("lib.rs".into(), cx);
         assert_eq!(files.search_mode(), SearchMode::Names);
         assert!(files.search_text().is_empty());
@@ -54,7 +54,7 @@ fn explicit_reveal_leaves_content_search_without_transferring_its_query(cx: &mut
 fn automatic_reveal_preserves_the_filename_filter(cx: &mut TestAppContext) {
     let files = navigator(cx);
     files.update(cx, |files, cx| {
-        files.set_search_text("preview".into(), cx);
+        files.set_search_text(SearchMode::Names, "preview".into(), cx);
         files.reveal("lib.rs".into(), cx);
         assert_eq!(files.search_text(), "preview");
         assert!(files.nodes().is_empty());
@@ -122,7 +122,7 @@ fn returning_to_a_navigator_drops_the_snapshot_of_its_filename_search(cx: &mut T
     let files = navigator(cx);
     files.update(cx, |files, cx| {
         files.set_visible(true, cx);
-        files.set_search_text("lib".into(), cx);
+        files.set_search_text(SearchMode::Names, "lib".into(), cx);
         files.search.entries = std::sync::Arc::new(files.entries.clone());
         // Still on screen: choosing the tab again keeps the snapshot.
         files.set_visible(true, cx);

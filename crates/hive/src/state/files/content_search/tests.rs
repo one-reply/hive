@@ -196,10 +196,10 @@ fn switching_search_modes_restores_each_query_and_its_results(cx: &mut gpui::Tes
     let files =
         cx.new(|cx| super::Files::listed_for_test(Default::default(), Default::default(), cx));
     files.update(cx, |files, cx| {
-        files.set_search_text("lib.rs".into(), cx);
+        files.set_search_text(SearchMode::Names, "lib.rs".into(), cx);
         files.search_folder(Some("src".into()), cx);
         assert_eq!(files.search_text(), "");
-        files.set_search_text("needle".into(), cx);
+        files.set_search_text(SearchMode::Content, "needle".into(), cx);
         files.toggle_search_option(SearchOption::WholeWord, cx);
         let run = files.content.begin();
         files.content.receive(run, vec![file("src/lib.rs", 2)]);
@@ -209,7 +209,7 @@ fn switching_search_modes_restores_each_query_and_its_results(cx: &mut gpui::Tes
         files.set_search_mode(SearchMode::Names, cx);
         assert_eq!(files.search_text(), "lib.rs");
         assert!(files.content.pending_open.is_none());
-        files.set_search_text(String::new(), cx);
+        files.set_search_text(SearchMode::Names, String::new(), cx);
         files.set_search_mode(SearchMode::Content, cx);
         assert_eq!(files.search_text(), "needle");
         assert_eq!(files.content_matched_lines(), 2);

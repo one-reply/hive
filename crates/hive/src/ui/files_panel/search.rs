@@ -10,27 +10,35 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
 };
 
+#[cfg(test)]
+mod tests;
+
 /// Room between a mode's icon and its name.
 const MODE_ICON_GAP: Pixels = px(6.);
 
 pub(super) fn input(
+    mode: SearchMode,
     window: &mut Window,
     cx: &mut Context<FilesPanel>,
 ) -> (Entity<InputState>, Subscription) {
     let input = cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder(placeholder(SearchMode::Names))
+            .placeholder(placeholder(mode))
             .clean_on_escape()
     });
-    let subscription = cx.subscribe_in(&input, window, |this, input, event, _, cx| match event {
-        InputEvent::Change => {
-            let text = input.read(cx).value().to_string();
-            this.files
-                .update(cx, |files, cx| files.set_search_text(text, cx));
-        }
-        InputEvent::PressEnter { .. } => this.confirm_search(cx),
-        _ => {}
-    });
+    let subscription = cx.subscribe_in(
+        &input,
+        window,
+        move |this, input, event, _, cx| match event {
+            InputEvent::Change => {
+                let text = input.read(cx).value().to_string();
+                this.files
+                    .update(cx, |files, cx| files.set_search_text(mode, text, cx));
+            }
+            InputEvent::PressEnter { .. } => this.confirm_search(cx),
+            _ => {}
+        },
+    );
     (input, subscription)
 }
 
@@ -42,12 +50,21 @@ fn placeholder(mode: SearchMode) -> &'static str {
 }
 
 impl FilesPanel {
+    /// The displayed input and the one hidden by the mode switch.
+    fn search_inputs(&self, cx: &App) -> (&Entity<InputState>, &Entity<InputState>) {
+        match self.files.read(cx).search_mode() {
+            SearchMode::Names => (&self.name_input, &self.content_input),
+            SearchMode::Content => (&self.content_input, &self.name_input),
+        }
+    }
+
     pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut App) {
         if self.files.read(cx).target().is_none() {
             return;
         }
         self.sync_search_input(window, cx);
-        self.search_input.update(cx, |input, cx| {
+        let (active, _) = self.search_inputs(cx);
+        active.update(cx, |input, cx| {
             input.focus(window, cx);
             input.set_selected_range(0..input.value().len(), cx);
         });
@@ -84,14 +101,15 @@ impl FilesPanel {
     }
 
     pub(super) fn sync_search_input(&self, window: &mut Window, cx: &mut App) {
-        let files = self.files.read(cx);
-        let (text, mode) = (files.search_text().to_owned(), files.search_mode());
-        self.search_input.update(cx, |input, cx| {
-            input.set_placeholder(placeholder(mode), window, cx);
-            if input.value().as_str() != text {
-                input.set_value(text, window, cx);
-            }
-        });
+        let (active, hidden) = self.search_inputs(cx);
+        let text = self.files.read(cx).search_text();
+        if active.read(cx).value().as_str() != text {
+            let text = text.to_owned();
+            active.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if hidden.focus_handle(cx).is_focused(window) {
+            active.update(cx, |input, cx| input.focus(window, cx));
+        }
     }
 
     pub(super) fn focus_search_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -179,6 +197,7 @@ impl FilesPanel {
             .gap_1()
             .when(loading, |suffix| suffix.child(Spinner::new().small()))
             .children(options);
+        let (input, _) = self.search_inputs(cx);
         div()
             .key_context("FileSearch")
             .px_2()
@@ -187,7 +206,7 @@ impl FilesPanel {
                 this.focus_search_results(window, cx)
             }))
             .child(TextField::input(
-                Input::new(&self.search_input)
+                Input::new(input)
                     .aria_label(placeholder(mode))
                     .prefix(
                         Icon::new(Lucide::Search)
@@ -197,7 +216,7 @@ impl FilesPanel {
                     .cleanable(true)
                     .disabled(!available)
                     .suffix(suffix),
-                &self.search_input,
+                input,
                 cx,
             ))
     }
