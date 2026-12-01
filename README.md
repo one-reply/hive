@@ -244,7 +244,8 @@ including **Delete Permanently** with confirmation. Paste or drop files and fold
 from Finder into either workspace. Use **Download to…** on an SSH entry to copy it to the Mac.
 
 The editor supports local and remote UTF-8 files up to **1 MiB**, syntax highlighting,
-find/replace, explicit saves, and recovery of unsaved drafts after a restart.
+find/replace, and recovery of unsaved drafts after a restart. Edits save when the editor
+loses focus by default. You can also save immediately with **⌘S**.
 External edits are reloaded for clean files; unsaved files show a conflict instead
 of silently overwriting either version. **⌘-click** follows JavaScript/TypeScript
 imports to their definitions; **⌘⇧-click** opens them in an adjacent tab.

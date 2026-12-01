@@ -63,10 +63,7 @@ pub(super) fn render(
                 .flex_none()
                 .gap_1()
                 .child(divider(cx))
-                .child(changes_button(panel.changes, window, cx))
-                .when(!raster, |row| {
-                    row.child(save_button(&panel.document, ready, window, cx))
-                }),
+                .child(changes_button(panel.changes, window, cx)),
         );
 
     h_flex()
@@ -177,6 +174,7 @@ fn changes_button(changes: FileChanges, window: &mut Window, cx: &mut Context<Ed
     let sources_hover = Hover::new("file-sources", window, cx).enabled(choose);
     let border = cx.theme().border.opacity(SPLIT_BORDER_OPACITY);
     h_flex()
+        .debug_selector(|| "editor-toolbar-changes".into())
         .flex_none()
         .rounded(cx.theme().radius)
         .border_1()
@@ -212,53 +210,6 @@ fn changes_button(changes: FileChanges, window: &mut Window, cx: &mut Context<Ed
                 .on_click(cx.listener(|this, _, window, cx| this.show_changes(true, window, cx)))
                 .smooth_hover(ButtonLook::Ghost, &sources_hover, cx),
         )
-}
-
-fn save_button(
-    document: &Entity<Document>,
-    ready: bool,
-    window: &mut Window,
-    cx: &mut Context<EditorPanel>,
-) -> Stateful<Div> {
-    let d = document.read(cx);
-    let saving = d.saving;
-    let enabled = ready && d.dirty && !saving && d.conflict.is_none();
-    let prominent = enabled || saving;
-    let tooltip = if d.dirty {
-        "Save"
-    } else {
-        "Save (no unsaved changes)"
-    };
-    let hover = Hover::new("file-save", window, cx).enabled(enabled);
-    Button::new("file-save")
-        .small()
-        .cursor_pointer()
-        .icon(Lucide::Save)
-        .accessibility_label("Save")
-        .tooltip(key_hint::tooltip(
-            tooltip,
-            &SaveFile,
-            EDITOR_PANEL_CONTEXT,
-            window,
-        ))
-        .loading(saving)
-        .disabled(!enabled)
-        .when(prominent, |button| button.label("Save"))
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.document.update(cx, |d, cx| {
-                d.save(None, window, cx);
-            });
-        }))
-        .smooth_hover(
-            if prominent {
-                ButtonLook::Primary
-            } else {
-                ButtonLook::Ghost
-            },
-            &hover,
-            cx,
-        )
-        .debug_selector(|| "editor-toolbar-save".into())
 }
 
 fn problems_button(
@@ -451,7 +402,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn problems_and_save_stay_visible_when_a_long_path_wraps_above_the_actions(
+    fn problems_and_changes_stay_visible_when_a_long_path_wraps_above_the_actions(
         cx: &mut TestAppContext,
     ) {
         cx.update(gpui::init);
@@ -497,10 +448,10 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let wide_problems = cx.debug_bounds("editor-toolbar-problems").unwrap();
-        let wide_save = cx.debug_bounds("editor-toolbar-save").unwrap();
-        assert_eq!(wide_problems.center().y, wide_save.center().y);
+        let wide_changes = cx.debug_bounds("editor-toolbar-changes").unwrap();
+        assert_eq!(wide_problems.center().y, wide_changes.center().y);
         assert!(wide_problems.left() > px(192.));
-        assert!(wide_save.right() <= px(1000.));
+        assert!(wide_changes.right() <= px(1000.));
 
         host.update(cx, |host, cx| {
             host.width = px(240.);
@@ -508,10 +459,10 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let narrow_problems = cx.debug_bounds("editor-toolbar-problems").unwrap();
-        let narrow_save = cx.debug_bounds("editor-toolbar-save").unwrap();
+        let narrow_changes = cx.debug_bounds("editor-toolbar-changes").unwrap();
         assert!(narrow_problems.top() > wide_problems.top());
-        assert!(narrow_save.top() > narrow_problems.top());
-        for control in [narrow_problems, narrow_save] {
+        assert!(narrow_changes.top() > narrow_problems.top());
+        for control in [narrow_problems, narrow_changes] {
             assert!(
                 control.size.width > px(0.)
                     && control.left() >= px(0.)

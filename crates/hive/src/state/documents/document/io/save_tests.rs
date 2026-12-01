@@ -79,6 +79,8 @@ fn open<'a>(
     (document.unwrap(), cx)
 }
 
+mod focus;
+
 fn save(document: &Entity<Document>, cx: &mut VisualTestContext) -> bool {
     let saved = cx.update(|window, cx| document.update(cx, |d, cx| d.save(None, window, cx)));
     cx.run_until_parked();
@@ -154,6 +156,23 @@ fn a_reopened_tab_shares_its_pending_save_and_discard_with_the_retained_buffer(
         assert_eq!(reopened.read(cx).text(cx), "mine\n");
         assert!(!reopened.read(cx).pinned && !reopened.read(cx).dirty);
     });
+}
+
+#[gpui::test]
+fn a_closed_window_releases_all_save_waiters_for_a_retained_document(cx: &mut TestAppContext) {
+    let worktree = Worktree::new();
+    let (document, cx) = open(cx, &worktree, "close.txt", ["base", "base", "draft"]);
+    let (first, joined) = cx.update(|window, cx| {
+        let receivers = document.update(cx, |d, cx| {
+            (d.save(None, window, cx), d.save(None, window, cx))
+        });
+        window.remove_window();
+        receivers
+    });
+    cx.run_until_parked();
+    assert_eq!(first.try_recv(), Ok(false));
+    assert_eq!(joined.try_recv(), Ok(false));
+    assert!(!cx.read(|cx| document.read(cx).saving));
 }
 
 #[gpui::test]
