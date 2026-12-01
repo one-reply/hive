@@ -13,6 +13,8 @@ const CRUMB_ICON_SIZE: Rems = rems(13. / 16.);
 const FILE_ICON_SIZE: Rems = rems(14. / 16.);
 const SEPARATOR_SIZE: Rems = rems(14. / 16.);
 const SEPARATOR_OPACITY: f32 = 0.85;
+// Center the glyph on the lowercase letters, slightly below the middle of the line box.
+const SEPARATOR_TEXT_OFFSET: Rems = rems(1. / 16.);
 const SYMBOL_MAX_WIDTH: Pixels = px(220.);
 const BREADCRUMB_BASIS: Rems = rems(12.);
 
@@ -20,6 +22,8 @@ fn separator(cx: &App) -> impl IntoElement {
     Icon::new(Lucide::ChevronRight)
         .size(SEPARATOR_SIZE)
         .flex_none()
+        .relative()
+        .top(SEPARATOR_TEXT_OFFSET)
         .text_color(cx.theme().muted_foreground.opacity(SEPARATOR_OPACITY))
 }
 
