@@ -11,8 +11,8 @@ const WIDTH: Pixels = px(580.);
 const HEIGHT: Pixels = px(360.);
 const CRUMB_ICON_SIZE: Rems = rems(13. / 16.);
 const FILE_ICON_SIZE: Rems = rems(14. / 16.);
-const SEPARATOR_SIZE: Rems = rems(10. / 16.);
-const SEPARATOR_OPACITY: f32 = 0.45;
+const SEPARATOR_SIZE: Rems = rems(14. / 16.);
+const SEPARATOR_OPACITY: f32 = 0.85;
 const SYMBOL_MAX_WIDTH: Pixels = px(220.);
 const BREADCRUMB_BASIS: Rems = rems(12.);
 
@@ -49,10 +49,15 @@ fn breadcrumb_trail(
 ) -> Stateful<Div> {
     let theme = cx.theme();
     let root_name = root.file_name().unwrap_or(root.as_os_str());
+    let displayed_path = Path::new(root_name).join(path);
+    let location = match symbol {
+        Some(symbol) => format!("File location, {}, symbol {symbol}", displayed_path.display()),
+        None => format!("File location, {}", displayed_path.display()),
+    };
     let mut row = h_flex()
         .id("file-breadcrumbs")
         .role(Role::Group)
-        .aria_label("File location")
+        .aria_label(location)
         .flex_1()
         .flex_basis(BREADCRUMB_BASIS)
         .min_w_0()
