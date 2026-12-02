@@ -165,7 +165,10 @@ impl LaunchForm {
     }
 
     pub(super) fn task_field(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let hint = if self.is_direct() {
+        // A test run has no target field: the task names what the testers open.
+        let hint = if self.is_test() {
+            "Name what to open (a URL, a bundle id or an app path) and what to check."
+        } else if self.is_direct() {
             "Describe the change for the developer."
         } else {
             "Plain language is fine. The planner asks if something is unclear."

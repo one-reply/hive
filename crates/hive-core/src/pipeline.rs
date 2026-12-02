@@ -27,7 +27,7 @@ mod stage;
 mod stock;
 mod test_output;
 mod testing;
-pub use testing::{RunKind, Surface, TestTarget, run_folder};
+pub use testing::{RunKind, run_folder};
 mod timing;
 mod transitions;
 pub mod workspace;

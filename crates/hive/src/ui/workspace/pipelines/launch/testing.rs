@@ -1,46 +1,14 @@
-//! What a test recipe asks for instead of repositories: the running target the testers
-//! exercise and the repositories they may read. Nothing here is read from Git, so a test run
-//! starts as soon as the form is complete.
+//! What a test recipe asks for instead of repositories: the repositories the testers may
+//! read. The task names what they open. Nothing here is read from Git, so a test run starts
+//! as soon as the form is complete.
 use super::*;
 use crate::state::pipelines::TestLaunch;
 use crate::ui::segmented::icon_segmented;
-use hive_core::pipeline::{RecipeKind, Surface, TestTarget};
-
-/// Width of the surface menu beside the entry field.
-const SURFACE_WIDTH: Pixels = px(132.);
+use hive_core::pipeline::RecipeKind;
 
 impl LaunchForm {
     pub(super) fn is_test(&self) -> bool {
         self.template.kind == RecipeKind::Test
-    }
-
-    /// The target as the form holds it now.
-    pub(super) fn target(&self, cx: &App) -> TestTarget {
-        TestTarget {
-            surface: self.surface,
-            entry: self.entry.read(cx).value().trim().to_owned(),
-        }
-    }
-
-    /// The target to save in the draft: none until the user typed an entry or chose a
-    /// surface, so an untouched form stays pristine.
-    pub(super) fn draft_target(&self, cx: &App) -> Option<TestTarget> {
-        let target = self.target(cx);
-        (target.surface != Surface::default() || !target.entry.is_empty()).then_some(target)
-    }
-
-    pub(super) fn restore_target(
-        &mut self,
-        target: Option<TestTarget>,
-        context: Vec<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = target.unwrap_or_default();
-        self.surface = target.surface;
-        self.entry
-            .update(cx, |input, cx| input.set_value(target.entry, window, cx));
-        self.context = context;
     }
 
     /// Code or test: offered only while the library has a recipe of each kind. Switching
@@ -85,44 +53,6 @@ impl LaunchForm {
             self.previous_recipe = None;
             self.apply_template(template, window, cx);
         }
-    }
-
-    /// The target's surface and entry, with what the entry names on that surface.
-    pub(super) fn target_section(&self, cx: &mut Context<Self>) -> Div {
-        let surfaces = Surface::ALL
-            .into_iter()
-            .map(|surface| (surface, surface.label().to_owned()))
-            .collect();
-        let surface = choice(
-            "test-surface",
-            &self.surface,
-            surfaces,
-            cx,
-            |form: &mut Self, surface, _, cx| {
-                form.surface = surface;
-                cx.notify();
-            },
-        );
-        v_flex()
-            .gap_2()
-            .child(section(
-                required_heading("Target", cx),
-                "What the testers open. They drive it with the tools set up in their CLI, \
-                 such as Playwright or mobile-mcp.",
-                cx,
-            ))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(div().flex_none().w(SURFACE_WIDTH).child(surface))
-                    .child(div().min_w_0().flex_1().child(TextField::input(
-                        Input::new(&self.entry),
-                        &self.entry,
-                        cx,
-                    ))),
-            )
-            .child(subtle(self.surface.hint(), cx))
     }
 
     /// Repositories the testers may read, each with its remove button, and the menu that
@@ -201,7 +131,6 @@ impl LaunchForm {
         let task = self.task.read(cx).value().trim().to_owned();
         let launch = TestLaunch {
             host: self.host.clone(),
-            target: self.target(cx),
             context: self.context.clone(),
             frozen: self.frozen,
             direct_criteria: self

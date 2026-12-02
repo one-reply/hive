@@ -1523,7 +1523,6 @@ fn launch_draft(owner: &str) -> hive_core::pipeline::draft::LaunchDraft {
         direct: false,
         criteria: String::new(),
         lanes: Vec::new(),
-        target: None,
         context: Vec::new(),
     }
 }
@@ -1612,18 +1611,12 @@ fn revealing_a_draft_names_its_project_to_the_windows(cx: &mut TestAppContext) {
 /// A test run with the id of the `recovering` fixture's run, at its results: one scenario
 /// confirmed, one finding.
 fn test_run_at_results() -> Run {
-    use hive_core::pipeline::{
-        Assignment, CriterionEvidence, Finding, Severity, Surface, TestTarget,
-    };
+    use hive_core::pipeline::{Assignment, CriterionEvidence, Finding, Severity};
     let mut run = Run::new_test(
         42,
         "/unused-pipeline-test-project".into(),
-        "Check checkout".into(),
+        "Check checkout on https://staging.example.com".into(),
         Template::exploratory_test(),
-        TestTarget {
-            surface: Surface::Web,
-            entry: "https://staging.example.com".into(),
-        },
         vec![],
     )
     .unwrap();
@@ -1687,15 +1680,10 @@ fn test_results_read_no_worktree_and_close_or_test_again_at_once(cx: &mut TestAp
 #[gpui::test]
 fn refuses_a_test_run_on_an_ssh_host_or_one_that_cannot_be_saved(cx: &mut TestAppContext) {
     use super::TestLaunch;
-    use hive_core::pipeline::{Surface, TestTarget};
     recovering(cx).update(cx, |p, cx| {
         let before = p.store.read(cx).state.pipelines.runs.clone();
         let launch = |host| TestLaunch {
             host,
-            target: TestTarget {
-                surface: Surface::Ios,
-                entry: "dev.example.app".into(),
-            },
             context: vec![],
             frozen: false,
             direct_criteria: None,

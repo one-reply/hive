@@ -153,10 +153,10 @@ impl RunView {
         top
     }
 
-    /// What the run works on: the repositories it changes, or the target it tests and the
-    /// repositories its testers may read.
+    /// What the run works on: the repositories it changes, or the repositories a test run's
+    /// testers may read. A test run's target is in its task.
     fn scope_facts(run: &Run, cx: &App) -> Vec<Div> {
-        let Some(target) = run.test_target() else {
+        if !run.is_test() {
             let repos = run
                 .lanes()
                 .iter()
@@ -168,24 +168,19 @@ impl RunView {
                 count(repos, "repository", "repositories"),
                 cx,
             )];
-        };
-        let mut facts = vec![meta_fact(
-            Lucide::Target,
-            format!("{} · {}", target.surface.label(), target.entry.trim()),
-            cx,
-        )];
-        if !run.context().is_empty() {
-            facts.push(meta_fact(
-                Lucide::FolderGit2,
-                count(
-                    run.context().len(),
-                    "context repository",
-                    "context repositories",
-                ),
-                cx,
-            ));
         }
-        facts
+        if run.context().is_empty() {
+            return vec![];
+        }
+        vec![meta_fact(
+            Lucide::FolderGit2,
+            count(
+                run.context().len(),
+                "context repository",
+                "context repositories",
+            ),
+            cx,
+        )]
     }
 
     pub(super) fn navigation(

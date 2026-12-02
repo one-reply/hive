@@ -26,7 +26,7 @@ impl LaunchForm {
     }
 
     pub(super) fn can_start_direct(&self) -> bool {
-        // A test run has one target, which receives every tester's findings.
+        // A test run has one lane, which receives every tester's findings.
         if self.is_test() {
             return true;
         }

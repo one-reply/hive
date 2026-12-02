@@ -1001,7 +1001,6 @@ mod tests {
             direct: true,
             criteria: "return 401".into(),
             lanes: vec![],
-            target: None,
             context: vec![],
         };
         let remote = LaunchDraft {
@@ -1013,10 +1012,6 @@ mod tests {
         let test = LaunchDraft {
             owner: "/shop".into(),
             template: Template::exploratory_test(),
-            target: Some(crate::pipeline::TestTarget {
-                surface: crate::pipeline::Surface::Android,
-                entry: "com.example.shop".into(),
-            }),
             context: vec!["/api".into()],
             ..draft.clone()
         };
@@ -1026,7 +1021,9 @@ mod tests {
         })
         .unwrap();
         file["drafts"][0].as_object_mut().unwrap().remove("host");
-        assert!(file["drafts"][0].get("target").is_none());
+        // Hive 1.0.60 and 1.0.61 saved a test draft's target in its own field.
+        file["drafts"][2]["target"] =
+            serde_json::json!({"surface": "android", "entry": "com.example.shop"});
         file["drafts"]
             .as_array_mut()
             .unwrap()

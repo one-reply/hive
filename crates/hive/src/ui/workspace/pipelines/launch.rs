@@ -30,10 +30,6 @@ pub(super) struct LaunchForm {
     parent: WeakEntity<PipelinePanel>,
     task: Entity<gpui_kit::component::input::EditorState>,
     bindings: Vec<Binding>,
-    /// Where a test recipe's target runs.
-    surface: hive_core::pipeline::Surface,
-    /// The URL, bundle id or path of a test recipe's target.
-    entry: Entity<InputState>,
     /// Registered repositories a test run's testers may read.
     context: Vec<PathBuf>,
     criteria: Entity<TextareaState>,
@@ -69,7 +65,6 @@ impl LaunchForm {
         let dictating_with = app.store.read(cx).state.settings.dictation.provider();
         let task = task::editor(window, cx);
         let criteria = area("", "What should QA verify?", window, cx);
-        let entry = input("", "URL, bundle id or app path", window, cx);
         let dictation = cx.new(|_| crate::state::dictation::Dictation::new());
         // The microphone explains a missing key, which only a check of the Keychain shows.
         if let Some(provider) = dictating_with {
@@ -97,11 +92,6 @@ impl LaunchForm {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&entry, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
         ];
         let pristine = hive_core::pipeline::draft::LaunchDraft {
             host: host.clone(),
@@ -114,7 +104,6 @@ impl LaunchForm {
             direct: false,
             criteria: String::new(),
             lanes: Vec::new(),
-            target: None,
             context: Vec::new(),
         };
         let mut this = Self {
@@ -124,8 +113,6 @@ impl LaunchForm {
             parent,
             task,
             bindings: Vec::new(),
-            surface: hive_core::pipeline::Surface::default(),
-            entry,
             context: Vec::new(),
             criteria,
             dictation,
@@ -397,8 +384,7 @@ impl Render for LaunchForm {
             .child(self.header(window, cx))
             .child(task);
         let body = if self.is_test() {
-            body.child(self.target_section(cx))
-                .child(self.context_section(window, cx))
+            body.child(self.context_section(window, cx))
         } else {
             body.child(self.repositories(window, cx))
         };

@@ -437,7 +437,7 @@ impl Run {
     /// The rest of a test stage's prompt after its instructions and the task: the target,
     /// the replanning note, a criterion to recheck and the report contract.
     fn test_prompt(&self, ticket: &Ticket, mut prompt: String) -> Result<String, Error> {
-        self.write_test_target(&mut prompt);
+        self.write_test_scope(&mut prompt);
         let handoff = self.handoff(ticket);
         if self.phase == Phase::Planning && !handoff.is_empty() {
             let _ = writeln!(prompt, "\nHandoff:\n{handoff}");

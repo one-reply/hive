@@ -67,8 +67,7 @@ impl LaunchForm {
         let has_task = !self.task.read(cx).value().trim().is_empty();
         let missing_criteria = self.is_direct() && self.criteria.read(cx).value().trim().is_empty();
         if self.is_test() {
-            let target = self.target(cx).validate().is_ok();
-            return readiness::test_blocker(has_task, target, missing_criteria);
+            return readiness::test_blocker(has_task, missing_criteria);
         }
         let lanes: Vec<_> = self.bindings.iter().filter_map(|b| b.state(cx)).collect();
         blocker(has_task, &lanes, missing_criteria)

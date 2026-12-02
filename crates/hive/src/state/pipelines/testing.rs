@@ -1,12 +1,10 @@
 //! Starting a test run and what its results lead to. A test run has no repository to read
-//! or prepare: it starts from the target the user named.
+//! or prepare: it starts from the task, which names what to test.
 use super::*;
-use hive_core::pipeline::TestTarget;
 
 /// The launch choices of a test run, beyond its owner, task and recipe.
 pub(crate) struct TestLaunch {
     pub(crate) host: Host,
-    pub(crate) target: TestTarget,
     /// Registered repositories the testers may read.
     pub(crate) context: Vec<PathBuf>,
     pub(crate) frozen: bool,
@@ -33,7 +31,7 @@ impl Pipelines {
         }
         let id = self.new_run_id(&owner, &task, cx)?;
         let template = self.launch_recipe(template, launch.frozen, cx);
-        let mut run = Run::new_test(id, owner, task, template, launch.target, launch.context)?;
+        let mut run = Run::new_test(id, owner, task, template, launch.context)?;
         if let Some(criteria) = launch.direct_criteria {
             run.start_direct(&criteria)?;
         }
