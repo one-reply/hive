@@ -1482,6 +1482,8 @@ fn launch_draft(owner: &str) -> hive_core::pipeline::draft::LaunchDraft {
         direct: false,
         criteria: String::new(),
         lanes: Vec::new(),
+        target: None,
+        context: Vec::new(),
     }
 }
 

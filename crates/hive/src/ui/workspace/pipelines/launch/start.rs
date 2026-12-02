@@ -64,9 +64,13 @@ pub(super) fn starts_run(secondary: bool, blocked: bool, branch_menu_open: bool)
 impl LaunchForm {
     /// The first thing that keeps the run from starting, `None` once it can.
     pub(super) fn blocked_by(&self, cx: &App) -> Option<Blocker> {
-        let lanes: Vec<_> = self.bindings.iter().filter_map(|b| b.state(cx)).collect();
         let has_task = !self.task.read(cx).value().trim().is_empty();
         let missing_criteria = self.is_direct() && self.criteria.read(cx).value().trim().is_empty();
+        if self.is_test() {
+            let target = self.target(cx).validate().is_ok();
+            return readiness::test_blocker(has_task, target, missing_criteria);
+        }
+        let lanes: Vec<_> = self.bindings.iter().filter_map(|b| b.state(cx)).collect();
         blocker(has_task, &lanes, missing_criteria)
     }
 
@@ -102,12 +106,18 @@ impl LaunchForm {
         self.starting.is_some()
     }
 
-    /// Reads every repository again; `resume_start` goes on once the answers are in.
-    pub(super) fn request_start(&mut self, cx: &mut Context<Self>) {
+    /// Reads every repository again; `resume_start` goes on once the answers are in. A test
+    /// run reads no repository and starts at once.
+    pub(super) fn request_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.starting.is_some() || self.blocked_by(cx).is_some() {
             return;
         }
         self.stop_dictation(cx);
+        if self.is_test() {
+            self.error = None;
+            self.submit_test(window, cx);
+            return;
+        }
         let shown = self
             .bindings
             .iter()
@@ -198,6 +208,16 @@ impl LaunchForm {
                 cx,
             )
         });
+        self.finish_submit(result, window, cx);
+    }
+
+    /// Opens the started run, or keeps the form with the reason it did not start.
+    pub(super) fn finish_submit(
+        &mut self,
+        result: Result<u64, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(id) => {
                 self.abandon();

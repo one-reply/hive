@@ -7,6 +7,7 @@
 //! How they were made is in `wiki/decisions/state-schema-version.md`.
 
 use super::*;
+use crate::pipeline::RecipeKind;
 
 /// The release that wrote the sample, the schema version it stamped, and the file.
 const SAMPLES: [(&str, u32, &str); 7] = [
@@ -202,8 +203,18 @@ fn what_a_release_did_not_know_yet_takes_its_default() {
         crate::pipeline::Library::default().prompts()
     );
     assert_eq!(before_prompts.pipelines.runs.len(), 1);
-    assert_eq!(before_prompts.pipelines.templates.len(), 3);
+    assert_eq!(before_prompts.pipelines.templates.len(), 4);
     assert!(before_prompts.pipelines.templates[2].shared_contract);
+    // Before test runs: every saved run changes code and the starter test recipe is added.
+    for index in 0..SAMPLES.len() {
+        let pipelines = load(index).pipelines;
+        assert!(pipelines.runs.iter().all(|run| !run.is_test()));
+        let tests = pipelines
+            .templates
+            .iter()
+            .filter(|t| t.kind == RecipeKind::Test);
+        assert_eq!(tests.count(), 1, "{}", SAMPLES[index].0);
+    }
     // The original specialized reviewer keeps its id and gains today's stock instructions.
     let legacy = load(2).pipelines;
     let current = crate::pipeline::Library::default();
@@ -264,11 +275,22 @@ fn saved_prompt_catalog_and_its_template_links_survive_the_new_defaults() {
         let loaded = as_json(&Folder::holding(release, file).load().state);
         for field in ["prompts", "templates", "runs"] {
             // A lane's `edits` is read into its profile's mode and no longer written.
+            let expected = without(&written["pipelines"][field], "edits");
+            let saved = expected.as_array().unwrap().len();
+            let items = loaded["pipelines"][field].as_array().unwrap();
             assert_eq!(
-                loaded["pipelines"][field],
-                without(&written["pipelines"][field], "edits"),
+                items[..saved],
+                expected.as_array().unwrap()[..],
                 "{release}: {field}"
             );
+            // Catalog version 6 appends the test prompts and the starter test recipe.
+            let added: Vec<_> = items[saved..].iter().map(|item| &item["name"]).collect();
+            let expected_added: &[&str] = match field {
+                "prompts" => &["Test planner", "Tester"],
+                "templates" => &["Exploratory test"],
+                _ => &[],
+            };
+            assert_eq!(added, expected_added, "{release}: {field}");
         }
     }
 }

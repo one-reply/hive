@@ -1,6 +1,7 @@
 //! The recipe drawn as the stages a run will go through.
 use super::*;
 use crate::ui::stage_role::{RoleKind, TINT_OPACITY};
+use hive_core::pipeline::RecipeKind;
 
 /// What performs a stage of the route: an agent or the user in a role, a command Hive runs,
 /// or the recipe itself where it lets the run through a gate.
@@ -31,15 +32,19 @@ fn stops(
             role(RoleKind::Human, "Your approval")
         });
     }
-    if regression {
-        stops.push(command("Reproduce on base"));
-    }
-    stops.push(role(RoleKind::Build, &template.development.name));
-    if regression {
-        stops.push(command("Verify fix"));
-    }
-    if !checks.is_empty() {
-        stops.push(command(&format!("Required checks · {checks}")));
+    // A test run goes from its plan straight to the testers.
+    let test = template.kind == RecipeKind::Test;
+    if !test {
+        if regression {
+            stops.push(command("Reproduce on base"));
+        }
+        stops.push(role(RoleKind::Build, &template.development.name));
+        if regression {
+            stops.push(command("Verify fix"));
+        }
+        if !checks.is_empty() {
+            stops.push(command(&format!("Required checks · {checks}")));
+        }
     }
     for (index, review) in template.reviews.iter().enumerate() {
         let mut name = review.name.clone();
@@ -54,7 +59,10 @@ fn stops(
         }
         stops.push(role(RoleKind::review(template, index), &name));
     }
-    stops.push(role(RoleKind::Human, "Acceptance"));
+    stops.push(role(
+        RoleKind::Human,
+        if test { "Results" } else { "Acceptance" },
+    ));
     stops
 }
 
@@ -233,5 +241,18 @@ mod tests {
             ]
         );
         assert_eq!(stops[0].0, Performer::Command);
+    }
+
+    #[test]
+    fn a_test_route_goes_from_the_plan_to_the_testers_and_ends_at_the_results() {
+        let template = Template::exploratory_test();
+        // Regression and checks are a code change's; a test route ignores them.
+        let planned = stops(&template, true, true, "npm test");
+        assert_eq!(
+            names(&planned),
+            ["Test plan", "Your approval", "Testing", "Results"]
+        );
+        let quick = stops(&template, false, false, "");
+        assert_eq!(names(&quick), ["Testing", "Results"]);
     }
 }

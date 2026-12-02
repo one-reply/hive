@@ -15,6 +15,7 @@ mod repository;
 mod route;
 mod start;
 mod task;
+mod testing;
 use readiness::{Blocker, LaneState, blocker, lane_state};
 use repository::{Binding, dropdown, repositories};
 use start::Shown;
@@ -29,6 +30,12 @@ pub(super) struct LaunchForm {
     parent: WeakEntity<PipelinePanel>,
     task: Entity<gpui_kit::component::input::EditorState>,
     bindings: Vec<Binding>,
+    /// Where a test recipe's target runs.
+    surface: hive_core::pipeline::Surface,
+    /// The URL, bundle id or path of a test recipe's target.
+    entry: Entity<InputState>,
+    /// Registered repositories a test run's testers may read.
+    context: Vec<PathBuf>,
     criteria: Entity<TextareaState>,
     dictation: Entity<crate::state::dictation::Dictation>,
     space: dictation::SpaceHold,
@@ -62,6 +69,7 @@ impl LaunchForm {
         let dictating_with = app.store.read(cx).state.settings.dictation.provider();
         let task = task::editor(window, cx);
         let criteria = area("", "What should QA verify?", window, cx);
+        let entry = input("", "URL, bundle id or app path", window, cx);
         let dictation = cx.new(|_| crate::state::dictation::Dictation::new());
         // The microphone explains a missing key, which only a check of the Keychain shows.
         if let Some(provider) = dictating_with {
@@ -89,6 +97,11 @@ impl LaunchForm {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&entry, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
         ];
         let pristine = hive_core::pipeline::draft::LaunchDraft {
             host: host.clone(),
@@ -101,6 +114,8 @@ impl LaunchForm {
             direct: false,
             criteria: String::new(),
             lanes: Vec::new(),
+            target: None,
+            context: Vec::new(),
         };
         let mut this = Self {
             host,
@@ -109,6 +124,9 @@ impl LaunchForm {
             parent,
             task,
             bindings: Vec::new(),
+            surface: hive_core::pipeline::Surface::default(),
+            entry,
+            context: Vec::new(),
             criteria,
             dictation,
             space: dictation::SpaceHold::default(),
@@ -290,6 +308,7 @@ impl LaunchForm {
             ),
             templates
                 .into_iter()
+                .filter(|t| t.kind == self.template.kind)
                 .map(|t| (t.name.clone(), t.name == self.template.name, t))
                 .collect(),
             cx,
@@ -313,7 +332,13 @@ impl LaunchForm {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("New run"),
                     )
-                    .child(h_flex().gap_2().child(subtle("Workflow", cx)).child(recipe)),
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_3()
+                            .children(self.kind_switch(window, cx))
+                            .child(h_flex().gap_2().child(subtle("Workflow", cx)).child(recipe)),
+                    ),
             )
             .child(self.route(cx))
             .children(self.recipe_version(window, cx))
@@ -356,9 +381,14 @@ impl Render for LaunchForm {
             .max_w(COMPOSER_WIDTH)
             .gap_6()
             .child(self.header(window, cx))
-            .child(task)
-            .child(self.repositories(window, cx))
-            .children(self.options(window, cx));
+            .child(task);
+        let body = if self.is_test() {
+            body.child(self.target_section(cx))
+                .child(self.context_section(window, cx))
+        } else {
+            body.child(self.repositories(window, cx))
+        };
+        let body = body.children(self.options(window, cx));
         v_flex()
             .size_full()
             .min_h_0()
@@ -399,7 +429,7 @@ mod tests {
 
     #[test]
     fn matching_lanes_keep_their_repository_when_the_owner_matches_a_later_lane() {
-        let lanes = Template::presets().pop().unwrap().lanes;
+        let lanes = Template::presets().swap_remove(2).lanes;
         let projects = [(PathBuf::from("/web"), "Web".into())];
         assert_eq!(
             default_projects(&lanes, Path::new("/web"), &projects),

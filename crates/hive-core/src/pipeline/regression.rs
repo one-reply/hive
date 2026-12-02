@@ -162,7 +162,11 @@ impl Run {
 
     /// Enable the workflow before the new run starts.
     pub fn enable_regression(&mut self) -> Result<(), Error> {
-        if self.phase != Phase::Planning || !self.history.is_empty() || self.lanes.len() != 1 {
+        if self.phase != Phase::Planning
+            || !self.history.is_empty()
+            || self.lanes.len() != 1
+            || self.is_test()
+        {
             return Err(Error::InvalidInput(
                 "Independent regression testing requires a new single-lane run.",
             ));
@@ -172,6 +176,11 @@ impl Run {
     }
 
     pub(super) fn start_development(&mut self, lanes: Vec<usize>) {
+        // A test run has nothing to develop: the approved scenarios go straight to testing.
+        if self.is_test() {
+            self.begin_qa();
+            return;
+        }
         if self.regression.is_none() {
             self.develop(lanes);
             return;

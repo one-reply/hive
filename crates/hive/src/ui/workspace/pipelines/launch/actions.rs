@@ -13,14 +13,14 @@ impl LaunchForm {
     pub(super) fn start_on_secondary_enter(
         &mut self,
         enter: &Enter,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let blocked = self.blocked_by(cx).is_some();
         let branch_menu_open = self.bindings.iter().any(Binding::branch_menu_open);
         if start::starts_run(enter.secondary, blocked, branch_menu_open) {
             cx.stop_propagation();
-            self.request_start(cx);
+            self.request_start(window, cx);
         }
     }
 
@@ -83,7 +83,7 @@ impl LaunchForm {
             .children(shortcut)
             .loading(starting)
             .disabled(blocked.is_some() || starting)
-            .on_click(cx.listener(|this, _, _, cx| this.request_start(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.request_start(window, cx)))
             .smooth_hover(ButtonLook::Primary, &hover, cx);
         let discard = bar_icon(
             "discard-launch-draft",

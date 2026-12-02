@@ -14,7 +14,7 @@ const SEGMENT_GAP: Pixels = px(2.);
 ///
 /// The track carries a border because several palettes paint `muted` exactly like the card
 /// it sits on.
-pub(super) fn segmented<T: Copy + PartialEq + 'static>(
+pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     id: &'static str,
     choices: impl IntoIterator<Item = (T, &'static str)>,
     current: T,

@@ -1,8 +1,9 @@
 //! Starter recipes, and the upgrade of the ones saved with retired stock instructions.
 use super::stock::{
     CODE_REVIEWER, DEVELOPER, FEATURE_PLANNER, QA_REVIEWER, SECURITY_AND_PERFORMANCE_REVIEWER,
+    TEST_PLANNER, TESTER,
 };
-use super::{LanePreset, Library, PlanApproval, ReviewKind, Step, Template};
+use super::{LanePreset, Library, PlanApproval, RecipeKind, ReviewKind, Step, Template};
 
 /// Stock instructions shipped before catalog version 2, by stage name. A saved starter recipe
 /// still holding one of them was never edited, so it may receive the current text.
@@ -60,6 +61,7 @@ impl Library {
 impl Template {
     fn feature(code: Step) -> Self {
         Self {
+            kind: RecipeKind::Change,
             name: "Feature delivery".into(),
             shared_contract: false,
             plan_approval: PlanApproval::Ask,
@@ -77,7 +79,8 @@ impl Template {
         }
     }
 
-    /// Starter recipes for a full feature, a targeted fix or an API/client change.
+    /// Starter recipes for a full feature, a targeted fix, an API/client change or a test of
+    /// a running app.
     pub fn presets() -> Vec<Self> {
         Self::default().starter_variants()
     }
@@ -99,7 +102,25 @@ impl Template {
                 .into(),
             ..self.clone()
         };
-        vec![self, fix, cross]
+        vec![self, fix, cross, Self::exploratory_test()]
+    }
+
+    /// The starter test recipe: a test plan, then one tester against the running target.
+    /// Development and its lane are kept for a switch back to a code recipe.
+    pub fn exploratory_test() -> Self {
+        Self {
+            kind: RecipeKind::Test,
+            name: "Exploratory test".into(),
+            shared_contract: false,
+            plan_approval: PlanApproval::Ask,
+            planner: TEST_PLANNER.stage("Test plan"),
+            development: DEVELOPER.stage("Development"),
+            reviews: vec![TESTER.stage("Testing")],
+            lanes: vec![LanePreset {
+                name: "Development".into(),
+                ..Default::default()
+            }],
+        }
     }
 }
 

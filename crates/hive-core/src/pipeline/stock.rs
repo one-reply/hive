@@ -69,13 +69,31 @@ pub(super) const CODE_REVIEWER: Stock = Stock {
     text: include_str!("prompts/code-reviewer.md").trim_ascii_end(),
 };
 
-const STOCK: [&Stock; 5] = [
+pub(super) const TEST_PLANNER: Stock = Stock {
+    id: 16,
+    name: "Test planner",
+    text: include_str!("prompts/test-planner.md").trim_ascii_end(),
+};
+
+pub(super) const TESTER: Stock = Stock {
+    id: 17,
+    name: "Tester",
+    text: include_str!("prompts/tester.md").trim_ascii_end(),
+};
+
+const STOCK: [&Stock; 7] = [
     &FEATURE_PLANNER,
     &DEVELOPER,
     &CODE_REVIEWER,
     &QA_REVIEWER,
     &SECURITY_AND_PERFORMANCE_REVIEWER,
+    &TEST_PLANNER,
+    &TESTER,
 ];
+
+/// Built-in prompts added with test recipes, in catalog version 6.
+#[cfg(any(test, feature = "desktop"))]
+const TEST_PROMPTS: [&Stock; 2] = [&TEST_PLANNER, &TESTER];
 
 /// Review stages the template editor offers to add.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +191,33 @@ impl Library {
                 prompt.text = CODE_REVIEWER.text.into();
             }
         }
+    }
+
+    /// Gives a library saved before test recipes their built-in prompts and the starter test
+    /// recipe. A library whose prompt list the user emptied stays empty; a recipe already
+    /// named like the starter is the user's and stays as it is.
+    #[cfg(any(test, feature = "desktop"))]
+    pub(crate) fn add_test_catalog(&mut self) {
+        if !self.prompts.is_empty() {
+            for stock in TEST_PROMPTS {
+                if self.prompt(stock.id).is_none() {
+                    let mut prompt = stock.prompt();
+                    prompt.name =
+                        unique_name(&prompt.name, self.prompts.iter().map(|p| p.name.as_str()));
+                    self.prompts.push(prompt);
+                }
+            }
+        }
+        let mut starter = Template::exploratory_test();
+        if self
+            .templates
+            .iter()
+            .any(|t| t.name.eq_ignore_ascii_case(&starter.name))
+        {
+            return;
+        }
+        starter.sync_prompts(self.prompts());
+        self.templates.push(starter);
     }
 
     #[cfg(any(test, feature = "desktop"))]

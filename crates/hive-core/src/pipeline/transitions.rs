@@ -121,7 +121,8 @@ impl Run {
                             .iter()
                             .any(|(gate, accepted)| *gate == review && f.repeats(accepted))
                     })
-                    .partition(|f| f.severity.blocks());
+                    // A test run's findings are its result, not work to send back.
+                    .partition(|f| f.severity.blocks() && !self.is_test());
                 // The findings of a group add up: entering it cleared the previous ones.
                 self.findings.extend(blocking);
                 // Return to QA asks a reviewer about the same files again, and it repeats the
@@ -178,8 +179,11 @@ impl Run {
         self.outstanding.clear();
         self.lanes[0].assignment = self.task.clone();
         self.lanes[0].criteria = criteria.trim().to_owned();
-        self.history
-            .push("User started development with explicit acceptance criteria".into());
+        self.history.push(if self.is_test() {
+            "User started testing with explicit scenarios".into()
+        } else {
+            "User started development with explicit acceptance criteria".into()
+        });
         self.start_development(vec![0]);
         Ok(())
     }
@@ -428,6 +432,11 @@ impl Run {
         self.skipped.clear();
         self.briefs.clear();
         self.continuations.clear();
+        if self.is_test() {
+            // No content to fingerprint: the round itself is what the user's decisions on
+            // its scenarios hold for, so a new round asks for them again.
+            self.review_revision = Some(format!("test-round-{}", self.first_review_attempt));
+        }
         if self.lanes.iter().any(Lane::requires_check) {
             self.phase = Phase::Commands(0);
         } else {
@@ -519,7 +528,7 @@ impl Run {
 
     /// Reopen QA when the worktree changed outside the pipeline after the last review.
     pub fn recheck(&mut self) -> Result<(), Error> {
-        if self.phase != Phase::Acceptance {
+        if self.phase != Phase::Acceptance || self.is_test() {
             return Err(Error::WrongStage("The run is not ready for acceptance"));
         }
         self.history
@@ -533,6 +542,11 @@ impl Run {
     pub fn can_accept(&self) -> Result<(), Error> {
         if self.phase != Phase::Acceptance {
             return Err(Error::WrongStage("The run is not ready for acceptance"));
+        }
+        // The results of a test run are a report to read, not a change to protect: the user
+        // closes it whatever the scenarios came to.
+        if self.is_test() {
+            return Ok(());
         }
         if !self.comments.is_empty() {
             return Err(Error::InvalidInput(
@@ -559,7 +573,11 @@ impl Run {
     pub fn accept(&mut self) -> Result<(), Error> {
         self.can_accept()?;
         self.phase = Phase::Accepted;
-        self.history.push("User accepted the changes".into());
+        self.history.push(if self.is_test() {
+            "User closed the test results".into()
+        } else {
+            "User accepted the changes".into()
+        });
         Ok(())
     }
 

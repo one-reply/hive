@@ -1,11 +1,11 @@
 //! The blocking step shared by the desktop and headless Pipeline schedulers.
-use super::{CommandResult, Phase, Run, workspace};
+use super::{CommandResult, Phase, Profile, Run, workspace};
 use crate::{
     agent::launch::{Launch, validate_pipeline_profile},
     command::Cancellation,
     host::Host,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Blocking: the paths the reviewed `trees` change, for a recipe with a review limited to
 /// some paths. `None` when no review asks or the paths cannot be listed; every review then
@@ -39,6 +39,9 @@ pub enum Work {
 /// Prepare and inspect the checkouts, run a check, or release the pending attempts to their owner.
 /// The caller persists the intent before entering and the result before the next step.
 pub fn advance(run: &Run, cancel: &Cancellation) -> Result<Work, String> {
+    if let Some(folder) = run.test_folder() {
+        return prepare_test_folder(run, folder).map(|()| Work::Dispatch);
+    }
     let id = run.id();
     if let Some((index, lane)) = run
         .lanes()
@@ -46,17 +49,7 @@ pub fn advance(run: &Run, cancel: &Cancellation) -> Result<Work, String> {
         .enumerate()
         .find(|(_, l)| l.worktree.as_os_str().is_empty())
     {
-        for profile in (!run.direct_start())
-            .then_some(&run.template().planner.profile)
-            .into_iter()
-            .chain(run.template().reviews.iter().map(|s| &s.profile))
-            .chain(run.lanes().iter().map(|l| &l.profile))
-        {
-            validate_pipeline_profile(profile).map_err(|e| e.to_string())?;
-            Launch::New(profile.agent)
-                .check_executable(&Host::Local)
-                .map_err(|e| e.to_string())?;
-        }
+        check_agents(run, run.lanes().iter().map(|l| &l.profile))?;
         if cancel.is_cancelled() {
             return Err("Cancelled".into());
         }
@@ -88,4 +81,36 @@ pub fn advance(run: &Run, cancel: &Cancellation) -> Result<Work, String> {
         return Ok(Work::Checked(checks, (before == after).then_some(after)));
     }
     Ok(Work::Dispatch)
+}
+
+/// Blocking: checks every stage's CLI before the first attempt, then creates the test run's
+/// working folder. A test run has no checkout to prepare; the folder is where its testers
+/// keep their evidence.
+fn prepare_test_folder(run: &Run, folder: &Path) -> Result<(), String> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    check_agents(run, std::iter::empty())?;
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("Creating the run folder {}: {e}", folder.display()))
+}
+
+/// Rejects a profile no installed CLI can run: the planner's unless the user wrote the
+/// criteria, every review's, and `developers`.
+fn check_agents<'a>(
+    run: &'a Run,
+    developers: impl Iterator<Item = &'a Profile>,
+) -> Result<(), String> {
+    for profile in (!run.direct_start())
+        .then_some(&run.template().planner.profile)
+        .into_iter()
+        .chain(run.template().reviews.iter().map(|s| &s.profile))
+        .chain(developers)
+    {
+        validate_pipeline_profile(profile).map_err(|e| e.to_string())?;
+        Launch::New(profile.agent)
+            .check_executable(&Host::Local)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }

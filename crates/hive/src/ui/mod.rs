@@ -24,6 +24,7 @@ pub(crate) mod list_scroll;
 pub(crate) mod project_badge;
 mod pull_request_dialog;
 pub(crate) mod release_notes;
+pub(crate) mod segmented;
 pub mod settings;
 pub mod sidebar;
 pub(crate) mod stage_role;

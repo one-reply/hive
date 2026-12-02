@@ -1,0 +1,320 @@
+//! Test runs: one target lane, no development, findings as the result.
+use super::*;
+
+fn target() -> TestTarget {
+    TestTarget {
+        surface: Surface::Web,
+        entry: "https://staging.example.com".into(),
+    }
+}
+
+fn test_run() -> Run {
+    Run::new_test(
+        23,
+        "/owner".into(),
+        "Check the checkout flow".into(),
+        Template::exploratory_test(),
+        target(),
+        vec!["/api".into()],
+    )
+    .unwrap()
+}
+
+/// The planner's scenarios for the target.
+fn scenarios(lines: &str) -> Report {
+    Report::Plan {
+        assignments: vec![Assignment {
+            lane: 0,
+            task: "Use the seeded account".into(),
+            criteria: lines.into(),
+        }],
+        contract: String::new(),
+    }
+}
+
+fn tested(evidence: &[&str], findings: Vec<Finding>) -> Report {
+    Report::Review {
+        summary: "Chrome 140 on staging".into(),
+        evidence: evidence
+            .iter()
+            .map(|line| CriterionEvidence {
+                lane: 0,
+                criterion: (*line).into(),
+                test: None,
+                evidence: "Clicked Pay and saw the receipt".into(),
+            })
+            .collect(),
+        findings,
+    }
+}
+
+fn blocker(text: &str) -> Finding {
+    Finding {
+        lane: 0,
+        severity: Severity::Blocker,
+        description: text.into(),
+    }
+}
+
+/// A test run at its results: two scenarios, one passed and one failed.
+fn at_results() -> Run {
+    let mut run = test_run();
+    report(&mut run, scenarios("Pay succeeds\nEmpty cart is refused"));
+    run.approve().unwrap();
+    report(
+        &mut run,
+        tested(&["Pay succeeds"], vec![blocker("Empty cart pays 0")]),
+    );
+    run
+}
+
+#[test]
+fn an_approved_test_plan_goes_straight_to_testing() {
+    let mut run = test_run();
+    assert_eq!(run.lanes().len(), 1);
+    assert_eq!(run.lanes()[0].name, "Web");
+    report(&mut run, scenarios("Pay succeeds"));
+    run.approve().unwrap();
+    assert_eq!(run.phase, Phase::Review(0));
+    assert!(run.review_revision().is_some());
+    assert!(!run.timings.iter().any(|t| t.phase == Phase::Development));
+}
+
+#[test]
+fn a_testers_findings_are_the_result_not_a_repair() {
+    let run = at_results();
+    assert_eq!(run.phase, Phase::Acceptance);
+    assert!(run.findings().is_empty());
+    assert_eq!(run.notes().len(), 1);
+    assert_eq!(run.notes()[0].1.description, "Empty cart pays 0");
+    assert!(matches!(
+        run.criterion_source(0, "Pay succeeds"),
+        EvidenceSource::Reviewer(..)
+    ));
+    assert!(matches!(
+        run.criterion_source(0, "Empty cart is refused"),
+        EvidenceSource::Missing
+    ));
+}
+
+#[test]
+fn test_results_close_whatever_the_scenarios_came_to() {
+    let mut run = at_results();
+    run.can_accept().unwrap();
+    run.accept().unwrap();
+    assert_eq!(run.phase, Phase::Accepted);
+    assert_eq!(
+        run.history().last().unwrap(),
+        "User closed the test results"
+    );
+}
+
+#[test]
+fn testing_again_starts_a_new_round_that_asks_for_decisions_again() {
+    let mut run = at_results();
+    let first = run.review_revision().unwrap().to_owned();
+    run.decide_criterion(
+        0,
+        "Empty cart is refused",
+        &first,
+        CriterionDecision::Manual("Checked by hand".into()),
+    )
+    .unwrap();
+    assert!(run.criterion_source(0, "Empty cart is refused").closes());
+    run.test_again().unwrap();
+    assert_eq!(run.phase, Phase::Review(0));
+    assert_ne!(run.review_revision(), Some(first.as_str()));
+    assert!(run.notes().is_empty());
+    assert!(!run.criterion_source(0, "Empty cart is refused").closes());
+    report(
+        &mut run,
+        tested(&["Pay succeeds", "Empty cart is refused"], vec![]),
+    );
+    assert_eq!(run.phase, Phase::Acceptance);
+}
+
+#[test]
+fn testing_again_is_only_for_a_test_runs_results() {
+    let mut run = test_run();
+    assert!(matches!(run.test_again(), Err(Error::WrongStage(_))));
+    let mut change = run_with(&["/api"], 1);
+    plan(&mut change);
+    assert!(change.test_again().is_err());
+    let mut results = at_results();
+    assert!(results.recheck().is_err());
+    assert!(results.test_again().is_ok());
+    run.cancel().unwrap();
+}
+
+#[test]
+fn quick_start_tests_the_users_scenarios_without_a_planner() {
+    let mut run = test_run();
+    run.start_direct("Pay succeeds").unwrap();
+    assert_eq!(run.phase, Phase::Review(0));
+    assert_eq!(run.lanes()[0].criteria, "Pay succeeds");
+    assert_eq!(
+        run.history().last().unwrap(),
+        "User started testing with explicit scenarios"
+    );
+}
+
+#[test]
+fn a_test_run_has_no_regression_test() {
+    let mut run = test_run();
+    assert!(run.enable_regression().is_err());
+}
+
+#[test]
+fn each_kind_of_run_needs_its_own_kind_of_recipe() {
+    let change = Run::new(
+        1,
+        "/owner".into(),
+        "Task".into(),
+        Template::exploratory_test(),
+        vec![Lane {
+            name: "Development".into(),
+            project: "/api".into(),
+            ..Default::default()
+        }],
+    );
+    assert!(change.is_err());
+    let test = Run::new_test(
+        1,
+        "/owner".into(),
+        "Task".into(),
+        Template::default(),
+        target(),
+        vec![],
+    );
+    assert!(test.is_err());
+    let unreachable = Run::new_test(
+        1,
+        "/owner".into(),
+        "Task".into(),
+        Template::exploratory_test(),
+        TestTarget {
+            surface: Surface::Ios,
+            entry: " ".into(),
+        },
+        vec![],
+    );
+    assert!(unreachable.is_err());
+    let relative = Run::new_test(
+        1,
+        "/owner".into(),
+        "Task".into(),
+        Template::exploratory_test(),
+        target(),
+        vec!["api".into()],
+    );
+    assert!(relative.is_err());
+}
+
+#[test]
+fn a_test_run_is_saved_and_read_back_and_damage_is_caught() {
+    let mut run = at_results();
+    let saved = serde_json::to_value(&run).unwrap();
+    assert_eq!(saved["kind"]["kind"], "test");
+    let loaded: Run = serde_json::from_value(saved).unwrap();
+    assert!(loaded.valid_snapshot());
+    assert_eq!(loaded, run);
+    // A second lane, or a code recipe, is not a test run any build wrote.
+    let mut two_lanes = run.clone();
+    two_lanes.lanes.push(two_lanes.lanes[0].clone());
+    assert!(!two_lanes.valid_snapshot());
+    run.template = Template::default();
+    assert!(!run.valid_snapshot());
+}
+
+#[test]
+fn a_code_change_run_is_saved_without_a_kind() {
+    let run = run_with(&["/api"], 1);
+    let saved = serde_json::to_value(&run).unwrap();
+    assert!(saved.get("kind").is_none());
+    assert!(!run.is_test());
+}
+
+#[test]
+fn testers_read_the_target_and_scenarios_instead_of_a_diff() {
+    let mut run = test_run();
+    let planning = run.prompt(&run.pending()[0]).unwrap();
+    assert!(planning.contains("Target (Web): https://staging.example.com"));
+    assert!(planning.contains("- /api"));
+    assert!(planning.contains("Plan the testing only"));
+    report(&mut run, scenarios("Pay succeeds"));
+    run.approve().unwrap();
+    let testing = run.prompt(&run.pending()[0]).unwrap();
+    assert!(testing.contains("Scenarios:\nPay succeeds"));
+    assert!(testing.contains("Working folder for screenshots"));
+    assert!(testing.contains("Exercise the scenarios against the target"));
+    assert!(!testing.contains("git diff"));
+}
+
+#[test]
+fn a_test_recipe_needs_a_tester_and_nothing_that_never_applies() {
+    let mut recipe = Template::exploratory_test();
+    recipe.lanes.clear();
+    recipe.validate_structure().unwrap();
+    let mut returning = recipe.clone();
+    returning.reviews[0].return_lane = Some("Development".into());
+    assert!(returning.validate_structure().is_err());
+    let mut conditional = recipe.clone();
+    conditional.reviews[0].only_paths = vec!["src/".into()];
+    assert!(conditional.validate_structure().is_err());
+    let mut contract = recipe.clone();
+    contract.shared_contract = true;
+    assert!(contract.validate_structure().is_err());
+    let mut empty = recipe;
+    empty.reviews.clear();
+    assert!(empty.validate_structure().is_err());
+}
+
+#[test]
+fn a_recipe_kind_from_a_newer_hive_reads_as_a_code_recipe() {
+    let kind: RecipeKind = serde_json::from_str(r#""audit""#).unwrap();
+    assert_eq!(kind, RecipeKind::Change);
+    let saved = serde_json::to_value(Template::default()).unwrap();
+    assert!(saved.get("kind").is_none());
+    let test = serde_json::to_value(Template::exploratory_test()).unwrap();
+    assert_eq!(test["kind"], "test");
+}
+
+#[test]
+fn the_test_catalog_is_added_once_and_respects_an_emptied_prompt_list() {
+    let mut library = Library {
+        templates: Template::presets()[..3].to_vec(),
+        prompts: stock_prompts()[..5].to_vec(),
+        ..Library::default()
+    };
+    library.add_test_catalog();
+    library.add_test_catalog();
+    assert_eq!(library.prompts().len(), 7);
+    let tests: Vec<_> = library
+        .templates
+        .iter()
+        .filter(|t| t.kind == RecipeKind::Test)
+        .collect();
+    assert_eq!(tests.len(), 1);
+    assert_eq!(tests[0].reviews[0].prompt, Some(17));
+    let mut emptied = Library {
+        templates: vec![],
+        prompts: vec![],
+        ..Library::default()
+    };
+    emptied.add_test_catalog();
+    assert!(emptied.prompts().is_empty());
+    assert_eq!(emptied.templates[0].reviews[0].prompt, None);
+}
+
+#[test]
+fn a_fix_task_carries_the_findings_and_open_scenarios_but_no_run_folder() {
+    let run = at_results();
+    let task = run.fix_task().unwrap();
+    assert!(task.contains("Tested task: Check the checkout flow"));
+    assert!(task.contains("Target (Web): https://staging.example.com"));
+    assert!(task.contains("- (blocker) Empty cart pays 0"));
+    assert!(task.contains("Scenarios not confirmed:\n- Empty cart is refused"));
+    assert!(!task.contains("- Pay succeeds"));
+    assert!(!task.contains(&run.lanes()[0].worktree.display().to_string()));
+    assert!(run_with(&["/api"], 1).fix_task().is_none());
+}

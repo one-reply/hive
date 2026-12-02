@@ -16,10 +16,10 @@ pub(super) use exclusions::ExclusionsField;
 use super::page::Page;
 use super::search::Findable;
 use super::section::{Item, Section, row, switch};
-use super::segmented::segmented;
 use super::stepper::stepper;
 use crate::app::AppState;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
+use crate::ui::segmented::segmented;
 
 const FILE_ICONS: Item = Item::new(
     "File icons",

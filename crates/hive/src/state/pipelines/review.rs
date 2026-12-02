@@ -18,6 +18,10 @@ impl Pipelines {
             return;
         }
         let Ok(run) = self.run(id, cx) else { return };
+        // A test run changes no repository: there is no diff to read.
+        if run.is_test() {
+            return;
+        }
         let run = run.clone();
         self.clear_review(id);
         self.runtime_mut(id).since_feedback = since_feedback;
@@ -167,6 +171,10 @@ impl Pipelines {
         run.can_accept().map_err(|e| e.to_string())?;
         if !run.host().is_local() {
             return self.decide(id, hive_core::remote::pipelines::Decision::Accept, cx);
+        }
+        // Test results hold no worktree content that could have changed since they came in.
+        if run.is_test() {
+            return self.edit(id, cx, |run| Ok(run.accept()?));
         }
         if self.accepting(id) {
             return Ok(());

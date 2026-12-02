@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::ui::hover::SmoothHoverBg as _;
+use crate::ui::segmented::segmented;
 use crate::ui::settings::section::stacked;
-use crate::ui::settings::segmented::segmented;
 use gpui_kit::component::{Icon, Selectable as _};
 use hive_core::identity::{Portrait, ProjectIcon};
 

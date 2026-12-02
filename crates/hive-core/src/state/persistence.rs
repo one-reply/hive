@@ -52,7 +52,9 @@ pub enum StateError {
 /// a pass leaves out, all of which version 7 would drop when it next saved. And reviews can
 /// run together, one reviewer each: version 7 takes a run saved with two reviewers at work
 /// for a damaged one and drops it.
-pub const SCHEMA_VERSION: u32 = 8;
+/// Version 9 adds test runs and test recipes. Version 8 would ignore their kind and drive a
+/// test run's working folder as a repository checkout.
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Loaded state and, when the file could not be used as written, what happened to it.
 pub struct LoadedState {
@@ -367,6 +369,10 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
             }
         }
     }
+    // After the starters, so a library of version zero keeps them in catalog order.
+    if catalog_version < 6 {
+        library.add_test_catalog();
+    }
     library.sync_prompts();
     library
 }
@@ -590,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn first_launch_seeds_the_five_pipeline_role_prompts() {
+    fn first_launch_seeds_the_pipeline_role_prompts() {
         let fixture = Fixture::new();
         let state = State::load_from(&fixture.0).unwrap().state;
         let roles: Vec<_> = state
@@ -607,6 +613,8 @@ mod tests {
                 (15, "Code reviewer"),
                 (3, "QA reviewer"),
                 (4, "Security & performance reviewer"),
+                (16, "Test planner"),
+                (17, "Tester"),
             ]
         );
         state.save_to(&fixture.0.join("state.json")).unwrap();
@@ -684,7 +692,7 @@ mod tests {
         }
         assert_eq!(upgraded.prompt_uses(15), 2);
         assert_eq!(upgraded.templates[1], old.templates[1]);
-        assert_eq!(upgraded.templates[3], custom);
+        assert_eq!(upgraded.templates[4], custom);
         assert_eq!(upgraded.runs, [run]);
         let mut omitted = serde_json::to_value(&old).unwrap();
         omitted["runs"][0]["template"]
@@ -821,7 +829,16 @@ mod tests {
         );
         assert!(lost.is_empty());
         assert_eq!(library.templates[0], original);
-        assert_eq!(library.templates.len(), 3);
+        let names: Vec<_> = library.templates.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Feature delivery",
+                "Quick fix",
+                "Cross-repository",
+                "Exploratory test"
+            ]
+        );
         library.templates[1].name = "Hotfix".into();
         let reloaded = pipelines(Some(serde_json::to_value(&library).unwrap()), &mut lost);
         assert_eq!(reloaded, library);
@@ -846,7 +863,10 @@ mod tests {
             &mut lost,
         );
         assert!(lost.is_empty(), "{lost:?}");
-        assert_eq!(library.templates, [retired, lowercase]);
+        assert_eq!(library.templates[..2], [retired, lowercase]);
+        // Catalog version 6 brings the starter test recipe to a library that predates it.
+        assert_eq!(library.templates.len(), 3);
+        assert_eq!(library.templates[2].kind, crate::pipeline::RecipeKind::Test);
     }
 
     /// A template the way a file saved before prompt links holds it: no `prompt` fields.
@@ -926,8 +946,9 @@ mod tests {
             lost,
             [1, 2, 3, 4].map(|index| format!("pipelines.prompts[{index}]"))
         );
-        assert_eq!(library.prompts().len(), 2);
+        assert_eq!(library.prompts().len(), 4);
         assert!(library.prompt(15).unwrap().is_code_reviewer());
+        assert!(library.prompt(16).is_some() && library.prompt(17).is_some());
         assert_eq!(library.prompt(1000).unwrap().name, "Mine");
         let loaded = &library.templates[0];
         assert_eq!(loaded.planner.prompt, None);
@@ -970,6 +991,8 @@ mod tests {
             direct: true,
             criteria: "return 401".into(),
             lanes: vec![],
+            target: None,
+            context: vec![],
         };
         let remote = LaunchDraft {
             host: crate::host::Host::Ssh {
@@ -977,19 +1000,33 @@ mod tests {
             },
             ..draft.clone()
         };
+        let test = LaunchDraft {
+            owner: "/shop".into(),
+            template: Template::exploratory_test(),
+            target: Some(crate::pipeline::TestTarget {
+                surface: crate::pipeline::Surface::Android,
+                entry: "com.example.shop".into(),
+            }),
+            context: vec!["/api".into()],
+            ..draft.clone()
+        };
         let mut file = serde_json::to_value(Library {
-            drafts: vec![draft.clone(), remote.clone()],
+            drafts: vec![draft.clone(), remote.clone(), test.clone()],
             ..Library::default()
         })
         .unwrap();
         file["drafts"][0].as_object_mut().unwrap().remove("host");
+        assert!(file["drafts"][0].get("target").is_none());
         file["drafts"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({"owner":9}));
         let mut lost = vec![];
-        assert_eq!(pipelines(Some(file), &mut lost).drafts, [draft, remote]);
-        assert_eq!(lost, ["pipelines.drafts[2]"]);
+        assert_eq!(
+            pipelines(Some(file), &mut lost).drafts,
+            [draft, remote, test]
+        );
+        assert_eq!(lost, ["pipelines.drafts[3]"]);
     }
 
     #[test]
