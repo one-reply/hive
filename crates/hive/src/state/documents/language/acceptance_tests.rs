@@ -477,7 +477,10 @@ fn php_formats_through_its_language_server_as_one_undo(cx: &mut TestAppContext) 
     ]);
     let (method, params) = outbox.respond(edits).unwrap();
     assert_eq!(method, "textDocument/formatting");
-    assert_eq!(params["options"]["tabSize"], 4, "PHP indents with four spaces");
+    assert_eq!(
+        params["options"]["tabSize"], 4,
+        "PHP indents with four spaces"
+    );
     assert_eq!(params["options"]["insertSpaces"], true);
     cx.run_until_parked();
     let formatted = "<?php\nif ($a) {\n    echo 1;\n}\n";
@@ -510,7 +513,6 @@ fn edits_that_do_not_fit_the_document_leave_it_unchanged(cx: &mut TestAppContext
 #[gpui::test]
 fn a_server_without_formatting_offers_no_format(cx: &mut TestAppContext) {
     let capabilities = json!({"textDocumentSync": 1});
-    let (doc, _outbox, cx) =
-        mount_file("src/Kernel.php", Family::Php, capabilities, "<?php\n", cx);
+    let (doc, _outbox, cx) = mount_file("src/Kernel.php", Family::Php, capabilities, "<?php\n", cx);
     assert!(!cx.read(|cx| doc.read(cx).can_format(cx)));
 }

@@ -1,8 +1,8 @@
-use super::*;
 use super::editing::Indentation;
+use super::*;
 use crate::state::documents::InstallOutcome;
-use hive_core::formatting::{Failure, Formatter};
 use gpui_kit::component::input::Rope;
+use hive_core::formatting::{Failure, Formatter};
 use hive_core::language_service::{self, Family, edits};
 use lsp_types::{
     DocumentFormattingParams, FormattingOptions, OneOf, ServerCapabilities, TextDocumentIdentifier,
