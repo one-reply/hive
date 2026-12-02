@@ -62,6 +62,8 @@ pub(crate) struct Document {
     blame: LineBlame,
     /// The breadcrumbs switch the header was last drawn under, so only its changes redraw it.
     breadcrumbs: bool,
+    /// The soft wrap switch the editor was last given, so only its changes relayout it.
+    soft_wrap: bool,
     pub(crate) packages: packages::PackageLens,
     pub content: Content,
     pub base: Option<Snapshot>,
@@ -156,10 +158,12 @@ impl Document {
         let language = files::editor_language(&request.path);
         let completions = Completions::new(cx.weak_entity(), navigator);
         let indentation = Indentation::for_path(&request.path);
+        let soft_wrap = store.read(cx).state.settings.files.soft_wrap;
         let editor = cx.new(|cx| {
             let mut editor = EditorState::new(window, cx)
                 .language(language)
-                .tab_size(indentation.tab_size());
+                .tab_size(indentation.tab_size())
+                .soft_wrap(soft_wrap);
             editor.lsp_mut().completion_provider = Some(completions.clone());
             editor
         });
@@ -173,6 +177,10 @@ impl Document {
                 this.apply_blame_setting(cx);
                 this.apply_breadcrumbs_setting(cx);
                 this.apply_package_setting(cx);
+            }),
+            // Relayout needs the window, which the plain observer above does not get.
+            cx.observe_in(&store, window, |this, _, window, cx| {
+                this.apply_soft_wrap_setting(window, cx);
             }),
             cx.subscribe(&editor, |this, _, event: &InputEditsEvent, _| {
                 this.selection_commands.edited(event);
@@ -259,6 +267,7 @@ impl Document {
             _language_sync: None,
             blame,
             breadcrumbs,
+            soft_wrap,
             packages: Default::default(),
             content,
             base: None,
@@ -590,6 +599,15 @@ impl Document {
         self.emit(DocumentEvent::Changed(self.target.clone()), cx);
         self.render_image(cx);
         cx.notify();
+    }
+
+    /// Settings changed: follow the soft wrap switch.
+    fn apply_soft_wrap_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wrap = self.store.read(cx).state.settings.files.soft_wrap;
+        if std::mem::replace(&mut self.soft_wrap, wrap) != wrap {
+            self.editor
+                .update(cx, |editor, cx| editor.set_soft_wrap(wrap, window, cx));
+        }
     }
 
     fn apply_position(&mut self, window: &mut Window, cx: &mut Context<Self>) {

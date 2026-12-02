@@ -68,6 +68,8 @@ pub struct FilesSettings {
     pub sticky_scroll: bool,
     /// Show the open file's path and the symbol under the caret above the editor.
     pub breadcrumbs: bool,
+    /// Wrap lines longer than the editor is wide instead of scrolling sideways.
+    pub soft_wrap: bool,
     /// Start language servers and formatters for open files. They run programs the
     /// worktree controls (`node_modules/.bin`, build scripts, proc macros), so turning
     /// this off is the only way to open untrusted code without executing any of it.
@@ -94,6 +96,7 @@ impl Default for FilesSettings {
             inline_blame: true,
             sticky_scroll: true,
             breadcrumbs: false,
+            soft_wrap: true,
             language_tools: true,
             package_versions: true,
             font_size: FILES_FONT_SIZE_DEFAULT,
@@ -145,6 +148,7 @@ impl FilesSettings {
         self.inline_blame = defaults.inline_blame;
         self.sticky_scroll = defaults.sticky_scroll;
         self.breadcrumbs = defaults.breadcrumbs;
+        self.soft_wrap = defaults.soft_wrap;
         self.language_tools = defaults.language_tools;
         self.package_versions = defaults.package_versions;
     }
@@ -195,6 +199,7 @@ mod tests {
             inline_blame: false,
             sticky_scroll: false,
             breadcrumbs: true,
+            soft_wrap: false,
             language_tools: false,
             package_versions: false,
             font_size: 18.,
@@ -308,6 +313,16 @@ mod tests {
             serde_json::from_str::<FilesSettings>(&serde_json::to_string(&crumbs).unwrap())
                 .unwrap()
                 .breadcrumbs
+        );
+        assert!(
+            future.soft_wrap,
+            "settings saved before the switch keep wrapping long lines, as the editor did"
+        );
+        let unwrapped: FilesSettings = serde_json::from_str(r#"{"soft_wrap":false}"#).unwrap();
+        assert!(
+            !serde_json::from_str::<FilesSettings>(&serde_json::to_string(&unwrapped).unwrap())
+                .unwrap()
+                .soft_wrap
         );
         let no_tools: FilesSettings = serde_json::from_str(r#"{"language_tools":false}"#).unwrap();
         assert!(!no_tools.language_tools);
