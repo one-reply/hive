@@ -223,7 +223,7 @@ fn only_the_last_panel_closes_the_buffer_and_reopening_a_preview_reuses_its_iden
         assert_eq!(doc, opened.document);
         assert_eq!(cx.read(visible), vec![doc.clone()]);
         assert_eq!(cx.read(|cx| doc.read(cx).pinned), !preview);
-        assert_eq!(has_server(&opened, cx), !preview);
+        assert!(has_server(&opened, cx), "preview: {preview}");
         doc.update(cx, |d, cx| {
             d.panel_added(cx);
             d.panel_removed(cx);
@@ -232,18 +232,10 @@ fn only_the_last_panel_closes_the_buffer_and_reopening_a_preview_reuses_its_iden
 }
 
 #[gpui::test]
-fn a_preview_tab_starts_no_server_until_the_user_keeps_it(cx: &mut TestAppContext) {
+fn a_preview_tab_starts_its_server_without_being_kept(cx: &mut TestAppContext) {
     let worktree = Worktree::new("preview");
     let (opened, cx) = open(cx, &worktree, "a.ts", true, true);
-    assert!(!has_server(&opened, cx));
-    assert_eq!(
-        cx.read(|cx| opened.document.read(cx).language_status(cx)),
-        LanguageStatus::Preview
-    );
-    assert!(!worktree.ran(SERVER) && !worktree.ran(FORMATTER));
-
-    opened.document.update(cx, |document, cx| document.pin(cx));
-    cx.run_until_parked();
+    assert!(!cx.read(|cx| opened.document.read(cx).pinned));
     assert!(has_server(&opened, cx));
     worktree.assert_ran(SERVER);
 }

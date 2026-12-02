@@ -18,6 +18,8 @@ const SPLIT_BORDER_OPACITY: f32 = 0.65;
 struct DiagnosticCounts {
     errors: usize,
     warnings: usize,
+    /// Information and hints, as the worktree Problems list counts them.
+    notices: usize,
 }
 
 impl DiagnosticCounts {
@@ -27,7 +29,8 @@ impl DiagnosticCounts {
             match diagnostic.severity {
                 Some(DiagnosticSeverity::ERROR) => counts.errors += 1,
                 Some(DiagnosticSeverity::WARNING) => counts.warnings += 1,
-                _ => {}
+                Some(_) => counts.notices += 1,
+                None => {}
             }
         }
         counts
@@ -248,9 +251,10 @@ fn problems_button(
         )
     } else {
         let summary = format!(
-            "Problems in this file ({}, {})",
+            "Problems in this file ({}, {}, {})",
             count::counted(counts.errors, "error", "errors"),
-            count::counted(counts.warnings, "warning", "warnings")
+            count::counted(counts.warnings, "warning", "warnings"),
+            count::counted(counts.notices, "notice", "notices")
         );
         let button = button
             .accessibility_label(summary.clone())
@@ -263,11 +267,14 @@ fn problems_button(
                     counts.warnings,
                     theme.warning,
                 ))
+            })
+            .when(counts.notices > 0, |button| {
+                button.child(severity_count(Lucide::Info, counts.notices, theme.info))
             });
-        let accent = if counts.errors > 0 {
-            theme.danger
-        } else {
-            theme.warning
+        let accent = match counts {
+            DiagnosticCounts { errors: 1.., .. } => theme.danger,
+            DiagnosticCounts { warnings: 1.., .. } => theme.warning,
+            _ => theme.info,
         };
         (
             button,
@@ -378,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn diagnostic_counts_separates_errors_and_warnings() {
+    fn diagnostic_counts_separates_errors_warnings_and_notices() {
         let counts = DiagnosticCounts::from_diagnostics(&[
             diagnostic(Some(DiagnosticSeverity::ERROR)),
             diagnostic(Some(DiagnosticSeverity::ERROR)),
@@ -391,7 +398,8 @@ mod tests {
             counts,
             DiagnosticCounts {
                 errors: 2,
-                warnings: 1
+                warnings: 1,
+                notices: 2,
             }
         );
     }
@@ -413,7 +421,6 @@ mod tests {
         for status in [
             Unsupported,
             Disabled,
-            Preview,
             missing,
             installing,
             Failed("gone".into()),
@@ -456,7 +463,12 @@ mod tests {
         cx: &'a mut TestAppContext,
     ) -> (Entity<StatusHost>, &'a mut gpui::VisualTestContext) {
         cx.update(gpui::init);
-        let store = cx.new(Store::with_held_recovery);
+        // Every tab, preview included, starts its server; these files are on no disk to run one.
+        let store = cx.new(|cx| {
+            let mut store = Store::with_held_recovery(cx);
+            store.state.settings.files.language_tools = false;
+            store
+        });
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let git = cx.new(|cx| Git::new(projects, cx));
         let documents = cx.new(|cx| Documents::new(store, Default::default(), cx));
@@ -545,12 +557,12 @@ mod tests {
                 .document
                 .read(cx)
                 .language_status(cx)),
-            LanguageStatus::Preview
+            LanguageStatus::Disabled
         );
         assert_eq!(
             shown(&host, cx),
             (true, [false, true, false, false]),
-            "Start tools and Format"
+            "Enable tools and Format"
         );
     }
 

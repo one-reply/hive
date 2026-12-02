@@ -6,6 +6,8 @@ The diff changes are confined to `src/diff/{document,mod,state}.rs`. The review 
 
 `src/input/{input,editor}.rs` add `capable_context_menu`: like `context_menu`, it replaces the built-in right-click menu, but its builder also gets the `InputContextMenuCapabilities` (selection, read-only, definition, code actions), so Hive's editor menu keeps the built-in availability rules while adding its own item and Lucide icons the crate's reduced `IconName` lacks. The built-in menu itself is unchanged.
 
+`src/native_menu/macos.rs` asks AppKit to keep each menu item's image (`preferredImageVisibility = .visible`). From macOS 27 `NSMenu` hides item images unless the item opts in, so the icons passed to `NativeMenu::menu_with_icon*` never appeared. The property is set only where the system has it.
+
 The window's focused-input registry holds a weak reference so that closing the last editor releases its buffer and undo history. A context menu acquires its own reference for the duration of its actions. The Tree-sitter folding adapter seeks to the edited byte range when updating fold candidates. Recheck these changes on a gpui-kit upgrade.
 
 # core-text

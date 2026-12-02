@@ -48,8 +48,6 @@ pub(crate) enum LanguageStatus {
     Unsupported,
     /// Language tools are turned off in Settings → Editor.
     Disabled,
-    /// A preview tab: its server starts once the user keeps the tab.
-    Preview,
     Starting,
     Ready,
     /// The shell found no server to start; starting it again fails until it is installed.
@@ -76,13 +74,12 @@ struct SessionState<'a> {
 }
 
 impl LanguageStatus {
-    fn new(supported: bool, enabled: bool, pinned: bool, session: Option<SessionState>) -> Self {
+    fn new(supported: bool, enabled: bool, session: Option<SessionState>) -> Self {
         let Some(session) = session else {
             return match () {
                 () if !supported => Self::Unsupported,
                 () if !enabled => Self::Disabled,
-                () if !pinned => Self::Preview,
-                // Attaching waits for the update that kept the tab or enabled the tools to end.
+                // Attaching waits for the update that opened the tab or enabled the tools to end.
                 () => Self::Starting,
             };
         };
@@ -390,12 +387,11 @@ impl Documents {
 
     /// Connects a document to its worktree's language server, starting one when needed.
     /// A server runs programs the worktree controls, so nothing starts while language tools
-    /// are off in settings, or for a preview tab the user has not kept.
+    /// are off in settings.
     pub(super) fn attach_language(&mut self, document: &Entity<Document>, cx: &mut Context<Self>) {
         let (target, path) = {
             let d = document.read(cx);
-            if !d.is_open() || !d.pinned || d.language.is_some() || !self.language_tools_enabled(cx)
-            {
+            if !d.is_open() || d.language.is_some() || !self.language_tools_enabled(cx) {
                 return;
             }
             (d.target.clone(), d.path.clone())
@@ -443,7 +439,7 @@ impl Documents {
                 document.update(cx, |document, cx| document.detach_language(cx));
             }
             // The editor's tools button and Format follow the setting even for a tab whose
-            // server did not change (a preview, a file type no server handles).
+            // server did not change (a file type no server handles).
             document.update(cx, |doc, cx| {
                 doc.refresh_packages(cx);
                 cx.notify()
@@ -465,7 +461,6 @@ impl Document {
         LanguageStatus::new(
             Family::for_path(&self.path).is_some(),
             self.runs_language_tools(cx),
-            self.pinned,
             session,
         )
     }
@@ -649,16 +644,13 @@ mod tests {
     #[test]
     fn language_status_explains_why_no_server_runs_before_reporting_one() {
         use LanguageStatus::*;
-        assert_eq!(LanguageStatus::new(false, true, true, None), Unsupported);
-        assert_eq!(LanguageStatus::new(false, false, false, None), Unsupported);
-        assert_eq!(LanguageStatus::new(true, false, true, None), Disabled);
-        assert_eq!(LanguageStatus::new(true, false, false, None), Disabled);
-        assert_eq!(LanguageStatus::new(true, true, false, None), Preview);
-        assert_eq!(LanguageStatus::new(true, true, true, None), Starting);
+        assert_eq!(LanguageStatus::new(false, true, None), Unsupported);
+        assert_eq!(LanguageStatus::new(false, false, None), Unsupported);
+        assert_eq!(LanguageStatus::new(true, false, None), Disabled);
+        assert_eq!(LanguageStatus::new(true, true, None), Starting);
         let idle = ServerInstall::Idle;
         let session = |error, ready, install| {
             LanguageStatus::new(
-                true,
                 true,
                 true,
                 Some(SessionState {
@@ -688,7 +680,6 @@ mod tests {
         };
         let status = |install: &ServerInstall| {
             LanguageStatus::new(
-                true,
                 true,
                 true,
                 Some(SessionState {

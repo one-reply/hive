@@ -4,7 +4,7 @@ use std::{cell::Cell, sync::Arc};
 
 use gpui::{Action, App, AssetSource, Pixels, Point, Window};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
 use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSView};
 use objc2_foundation::{NSData, NSPoint, NSSize, NSString};
@@ -15,6 +15,9 @@ use super::{NativeMenuItem, resolve_icon_image};
 /// Side length (in points) menu item images are scaled to. AppKit does not resize the image to fit
 /// the row, so a large file would otherwise overflow it.
 const MENU_IMAGE_SIZE: f64 = 16.0;
+
+/// `NSMenuItemImageVisibilityVisible`.
+const IMAGE_VISIBILITY_VISIBLE: isize = 1;
 
 /// Ivars for [`MenuTarget`]: the tag of the selected item, or `-1` if none.
 struct MenuTargetIvars {
@@ -149,6 +152,7 @@ fn build_menu<'a>(
                             ns_image.setSize(NSSize::new(MENU_IMAGE_SIZE, MENU_IMAGE_SIZE));
                             ns_image.setTemplate(true);
                             ns_item.setImage(Some(&ns_image));
+                            keep_image_visible(&ns_item);
                         }
                     }
 
@@ -183,6 +187,17 @@ fn build_menu<'a>(
     }
 
     menu
+}
+
+/// From macOS 27 AppKit hides a menu item's image unless the item asks to keep it. Earlier
+/// systems lack the property and always show the image.
+fn keep_image_visible(item: &NSMenuItem) {
+    if !item.respondsToSelector(sel!(setPreferredImageVisibility:)) {
+        return;
+    }
+    // SAFETY: the item answers the selector, which takes one `NSMenuItemImageVisibility`
+    // (an `NSInteger`) and returns nothing.
+    let _: () = unsafe { msg_send![item, setPreferredImageVisibility: IMAGE_VISIBILITY_VISIBLE] };
 }
 
 fn ns_image_for_icon(
