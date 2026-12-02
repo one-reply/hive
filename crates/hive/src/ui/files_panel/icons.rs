@@ -12,9 +12,8 @@ mod folders;
 /// slightly smaller inside a box of the full icon size to keep labels aligned.
 const FOLDER_ICON_SCALE: f32 = 0.85;
 
-/// Seti glyphs fill about 60% of their viewBox while Lucide's `File` fills about 85%, so the
-/// fallback for unsupported files is shrunk to match the height of the file-type icons.
-const FALLBACK_FILE_ICON_SCALE: f32 = 0.7;
+/// Give the thin document outline a 14px glyph in the standard 16px file slot.
+const FALLBACK_FILE_ICON_SCALE: f32 = 14. / 16.;
 
 pub(crate) fn render(
     path: &Path,

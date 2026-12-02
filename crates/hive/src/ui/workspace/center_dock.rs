@@ -19,6 +19,8 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable a
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+mod tab_icon;
+
 /// The size the drag preview occupies (`w_24` by the tab bar height), reported to the dock so
 /// the drop placeholder knows where to fly in from.
 const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
@@ -295,6 +297,10 @@ impl CenterTabs {
 
         Tab::new()
             .aria_label(accessible_name)
+            .when_some(tab_icon::render(panel.view(), cx), |tab, icon| {
+                // The default tab pads its label by 12px but leaves the prefix flush left.
+                tab.prefix(h_flex().relative().left_2().child(icon))
+            })
             .child(label)
             // Mirrors `TabGroup::close_panel`, which refuses the last tab: that one closes
             // itself from inside `Panel::title` through `DockArea::remove_panel`.
@@ -494,9 +500,10 @@ struct TabDragPreview {
 
 impl Render for TabDragPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        h_flex()
             .id("drag-panel")
             .cursor_grab()
+            .gap_1()
             .py_1()
             .px_3()
             .w_24()
@@ -508,6 +515,7 @@ impl Render for TabDragPreview {
             .text_color(cx.theme().tab_foreground)
             .bg(cx.theme().tokens.tab_active)
             .opacity(0.75)
+            .children(tab_icon::render(self.panel.view(), cx))
             .child(panel_title(&self.panel, window, cx))
     }
 }
