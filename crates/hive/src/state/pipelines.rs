@@ -34,7 +34,7 @@ mod watch;
 pub(crate) use delivery::Delivery;
 pub(crate) use images::save_task_image;
 pub(crate) use overview::{Entry, Group, ListedRun, Overview};
-pub(crate) use previews::{Failure, Preview, PreviewKey};
+pub(crate) use previews::{Failure, Preview, PreviewKey, RepositoryPreview};
 pub(crate) use status::{RunStatus, Waiting};
 pub(crate) use testing::TestLaunch;
 pub(crate) use workspace::ReviewRepo;
@@ -286,7 +286,7 @@ impl Pipelines {
             }
             let preview = self
                 .previews
-                .resolved(&options.host, &lane.project, &lane.base)
+                .resolved(&options.host, &lane.project, &lane.base, cx)
                 .ok_or_else(|| {
                     format!(
                         "Preview the base revision for {} before starting.",

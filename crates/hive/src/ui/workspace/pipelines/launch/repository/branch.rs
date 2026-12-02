@@ -114,7 +114,7 @@ impl LaunchForm {
 
     /// Asks Git about repository `i` again, after a failed read or to pick up outside changes.
     pub(super) fn read_again(&mut self, i: usize, cx: &mut Context<Self>) {
-        if let Some(binding) = self.bindings.get(i) {
+        if let Some(binding) = self.bindings.get_mut(i) {
             binding.read(cx);
         }
         cx.notify();

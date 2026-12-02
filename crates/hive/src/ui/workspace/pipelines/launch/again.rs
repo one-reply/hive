@@ -78,7 +78,7 @@ impl LaunchForm {
                 self.bindings.remove(index);
             }
         }
-        for binding in &self.bindings {
+        for binding in &mut self.bindings {
             binding.read(cx);
         }
         cx.notify();

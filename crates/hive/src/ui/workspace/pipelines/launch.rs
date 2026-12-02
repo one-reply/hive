@@ -172,7 +172,7 @@ impl LaunchForm {
         // Repositories the user added survive a recipe change; only the old recipe's lanes go.
         old.retain(|b| !previous.lanes.iter().any(|lane| lane.name == b.preset.name));
         self.bindings.append(&mut old);
-        for binding in &self.bindings {
+        for binding in &mut self.bindings {
             binding.read(cx);
         }
         self.error = None;
@@ -189,7 +189,7 @@ impl LaunchForm {
             profile: self.template.development.profile.clone(),
             ..Default::default()
         };
-        let binding = Binding::new(self.host.clone(), preset, Some(project), window, cx);
+        let mut binding = Binding::new(self.host.clone(), preset, Some(project), window, cx);
         binding.read(cx);
         self.bindings.push(binding);
         cx.notify();
