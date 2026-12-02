@@ -82,8 +82,9 @@ impl From<Error> for String {
 
 /// Version of the starter catalog: 1 added the extra starter recipes, 2 rewrote their stock
 /// instructions, 3 added the shared contract, 4 introduced code review before QA, 5 updated
-/// the code reviewer's instructions, and 6 added the test prompts and recipe.
-pub(crate) const CATALOG_VERSION: u64 = 6;
+/// the code reviewer's instructions, 6 added the test planner, the tester and Exploratory
+/// test, and 7 the specialist testers and Release QA.
+pub(crate) const CATALOG_VERSION: u64 = 7;
 
 /// Shared templates and independently resumable task runs on this installation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

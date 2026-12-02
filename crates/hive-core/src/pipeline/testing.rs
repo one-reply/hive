@@ -188,6 +188,17 @@ impl Run {
         }
     }
 
+    /// The registered projects the run works in: its owner, then the repositories of its
+    /// lanes or, for a test run, the repositories its testers read. A test run's lane is its
+    /// own folder, which is no project of the user's.
+    pub fn projects(&self) -> impl Iterator<Item = &Path> {
+        let lanes =
+            (!self.is_test()).then_some(self.lanes.iter().map(|lane| lane.project.as_path()));
+        std::iter::once(self.owner.as_path())
+            .chain(lanes.into_iter().flatten())
+            .chain(self.context().iter().map(PathBuf::as_path))
+    }
+
     /// The working folder of a test run, where its testers keep their evidence.
     pub fn test_folder(&self) -> Option<&Path> {
         self.is_test()

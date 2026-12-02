@@ -1,5 +1,6 @@
 //! Test runs: one target lane, no development, findings as the result.
 use super::*;
+use std::path::Path;
 
 fn target() -> TestTarget {
     TestTarget {
@@ -284,29 +285,56 @@ fn a_recipe_kind_from_a_newer_hive_reads_as_a_code_recipe() {
 
 #[test]
 fn the_test_catalog_is_added_once_and_respects_an_emptied_prompt_list() {
+    let test_recipes = |library: &Library| -> Vec<String> {
+        let tests = library
+            .templates
+            .iter()
+            .filter(|t| t.kind == RecipeKind::Test);
+        tests.map(|t| t.name.clone()).collect()
+    };
+    // A library of catalog version 5 gets every test prompt and both starter recipes, once.
     let mut library = Library {
         templates: Template::presets()[..3].to_vec(),
         prompts: stock_prompts()[..5].to_vec(),
         ..Library::default()
     };
-    library.add_test_catalog();
-    library.add_test_catalog();
-    assert_eq!(library.prompts().len(), 7);
-    let tests: Vec<_> = library
-        .templates
-        .iter()
-        .filter(|t| t.kind == RecipeKind::Test)
-        .collect();
-    assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0].reviews[0].prompt, Some(17));
+    library.add_test_catalog(5);
+    library.add_test_catalog(5);
+    assert_eq!(library.prompts().len(), 11);
+    assert_eq!(test_recipes(&library), ["Exploratory test", "Release QA"]);
+    assert_eq!(library.templates[3].reviews[0].prompt, Some(17));
+    assert_eq!(library.templates[4].reviews[3].prompt, Some(20));
+    // Version 6 already had Exploratory test: one the user deleted stays deleted.
+    let mut six = Library {
+        templates: Template::presets()[..3].to_vec(),
+        prompts: stock_prompts()[..7].to_vec(),
+        ..Library::default()
+    };
+    six.add_test_catalog(6);
+    assert_eq!(test_recipes(&six), ["Release QA"]);
+    assert_eq!(six.prompts().len(), 11);
     let mut emptied = Library {
         templates: vec![],
         prompts: vec![],
         ..Library::default()
     };
-    emptied.add_test_catalog();
+    emptied.add_test_catalog(5);
     assert!(emptied.prompts().is_empty());
     assert_eq!(emptied.templates[0].reviews[0].prompt, None);
+}
+
+#[test]
+fn version_six_test_prompts_get_the_current_text_unless_the_user_edited_them() {
+    let previous = include_str!("../prompts/previous/tester-v6.md").trim_ascii_end();
+    let mut library = Library::default();
+    library.save_prompt(Some(17), "Tester", previous).unwrap();
+    library
+        .save_prompt(Some(16), "Test planner", "House plan")
+        .unwrap();
+    library.add_test_catalog(6);
+    let current = Library::default();
+    assert_eq!(library.prompt(17), current.prompt(17));
+    assert_eq!(library.prompt(16).unwrap().text, "House plan");
 }
 
 #[test]
@@ -379,9 +407,55 @@ fn switching_a_recipe_to_test_drops_what_testers_cannot_use_and_keeps_developmen
 
 #[test]
 fn a_test_recipe_offers_testers_and_a_tester_follows_the_tester_prompt() {
-    assert_eq!(ReviewKind::offered(RecipeKind::Test), [ReviewKind::Testing]);
+    assert_eq!(
+        ReviewKind::offered(RecipeKind::Test),
+        [
+            ReviewKind::Testing,
+            ReviewKind::EdgeCases,
+            ReviewKind::Accessibility,
+            ReviewKind::Layout,
+            ReviewKind::MobileApp
+        ]
+    );
+    let library = Library::default();
+    for (kind, id) in ReviewKind::offered(RecipeKind::Test).iter().zip(17..) {
+        assert_eq!(library.review_step(*kind).prompt, Some(id), "{kind:?}");
+    }
     assert_eq!(ReviewKind::offered(RecipeKind::Change), ReviewKind::ALL);
     let step = Library::default().review_step(ReviewKind::Testing);
     assert_eq!(step.name, "Testing");
     assert_eq!(step.prompt, Some(17));
+}
+
+#[test]
+fn a_test_runs_projects_are_its_owner_and_context_never_its_folder() {
+    let run = test_run();
+    let projects: Vec<_> = run.projects().collect();
+    assert_eq!(projects, [Path::new("/owner"), Path::new("/api")]);
+    let change = run_with(&["/api", "/web"], 1);
+    let projects: Vec<_> = change.projects().collect();
+    assert_eq!(
+        projects,
+        [Path::new("/owner"), Path::new("/api"), Path::new("/web")]
+    );
+}
+
+#[test]
+fn release_qa_runs_scenarios_and_edge_cases_then_accessibility_and_layout() {
+    let recipe = Template::release_qa();
+    recipe.validate_structure().unwrap();
+    assert_eq!(recipe.kind, RecipeKind::Test);
+    assert_eq!(recipe.review_groups(), [0..2, 2..4]);
+    let names: Vec<_> = recipe.reviews.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Functional",
+            "Edge cases",
+            "Accessibility",
+            "Layout & visual"
+        ]
+    );
+    let prompts: Vec<_> = recipe.reviews.iter().map(|r| r.prompt).collect();
+    assert_eq!(prompts, [Some(17), Some(18), Some(19), Some(20)]);
 }

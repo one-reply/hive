@@ -34,7 +34,14 @@ impl StageChoice {
             Self::Review(ReviewKind::Code) => RoleKind::CodeReview,
             Self::Review(ReviewKind::Security) => RoleKind::Security,
             Self::Review(ReviewKind::Performance) => RoleKind::Performance,
-            Self::Review(ReviewKind::Acceptance | ReviewKind::Testing) => RoleKind::Review,
+            Self::Review(
+                ReviewKind::Acceptance
+                | ReviewKind::Testing
+                | ReviewKind::EdgeCases
+                | ReviewKind::Accessibility
+                | ReviewKind::Layout
+                | ReviewKind::MobileApp,
+            ) => RoleKind::Review,
         }
     }
 }
@@ -194,7 +201,9 @@ mod tests {
             1 + ReviewKind::ALL.len()
         );
         let testers: Vec<_> = StageChoice::all(RecipeKind::Test).collect();
-        assert_eq!(testers, [StageChoice::Review(ReviewKind::Testing)]);
+        let offered = ReviewKind::offered(RecipeKind::Test);
+        assert_eq!(testers.len(), offered.len());
+        assert!(!testers.contains(&StageChoice::Lane));
     }
 
     /// The menu of `item` as labels with what each does.

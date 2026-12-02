@@ -5,3 +5,5 @@ Exercise each scenario from its starting state through the normal entry point. P
 For a scenario that passes, record the steps and the observed result. For a defect, record the steps to reproduce from a known state, the expected and actual result, the screenshot file, and the environment: surface, device or browser, and the build or URL. Report each defect once, with severity based on what the user loses.
 
 When a scenario cannot be exercised, for example because no suitable tool is available, the target is unreachable or test data is missing, do not mark it as passed. Say in the summary what blocked it and what would unblock it. Do not invent results for steps you did not perform.
+
+Other testers in the same run may focus on edge cases, accessibility or layout. Cover the scenarios first. Report a defect outside your focus when you come across it, but do not go looking for one.

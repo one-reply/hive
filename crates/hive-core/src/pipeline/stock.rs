@@ -81,7 +81,31 @@ pub(super) const TESTER: Stock = Stock {
     text: include_str!("prompts/tester.md").trim_ascii_end(),
 };
 
-const STOCK: [&Stock; 7] = [
+pub(super) const EDGE_CASE_TESTER: Stock = Stock {
+    id: 18,
+    name: "Edge case tester",
+    text: include_str!("prompts/edge-case-tester.md").trim_ascii_end(),
+};
+
+pub(super) const ACCESSIBILITY_TESTER: Stock = Stock {
+    id: 19,
+    name: "Accessibility tester",
+    text: include_str!("prompts/accessibility-tester.md").trim_ascii_end(),
+};
+
+pub(super) const LAYOUT_TESTER: Stock = Stock {
+    id: 20,
+    name: "Layout & visual tester",
+    text: include_str!("prompts/layout-tester.md").trim_ascii_end(),
+};
+
+pub(super) const MOBILE_APP_TESTER: Stock = Stock {
+    id: 21,
+    name: "Mobile app tester",
+    text: include_str!("prompts/mobile-app-tester.md").trim_ascii_end(),
+};
+
+const STOCK: [&Stock; 11] = [
     &FEATURE_PLANNER,
     &DEVELOPER,
     &CODE_REVIEWER,
@@ -89,11 +113,27 @@ const STOCK: [&Stock; 7] = [
     &SECURITY_AND_PERFORMANCE_REVIEWER,
     &TEST_PLANNER,
     &TESTER,
+    &EDGE_CASE_TESTER,
+    &ACCESSIBILITY_TESTER,
+    &LAYOUT_TESTER,
+    &MOBILE_APP_TESTER,
 ];
 
-/// Built-in prompts added with test recipes, in catalog version 6.
+/// Built-in prompts of test recipes, each with the catalog version that added it.
 #[cfg(any(test, feature = "desktop"))]
-const TEST_PROMPTS: [&Stock; 2] = [&TEST_PLANNER, &TESTER];
+const TEST_PROMPTS: [(&Stock, u64); 6] = [
+    (&TEST_PLANNER, 6),
+    (&TESTER, 6),
+    (&EDGE_CASE_TESTER, 7),
+    (&ACCESSIBILITY_TESTER, 7),
+    (&LAYOUT_TESTER, 7),
+    (&MOBILE_APP_TESTER, 7),
+];
+
+/// Starter test recipes, each with the catalog version that added it.
+#[cfg(any(test, feature = "desktop"))]
+const TEST_RECIPES: [(fn() -> Template, u64); 2] =
+    [(Template::exploratory_test, 6), (Template::release_qa, 7)];
 
 /// Review stages the template editor offers to add.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,8 +146,16 @@ pub enum ReviewKind {
     Performance,
     /// The approved acceptance criteria, as a starting point for a custom review.
     Acceptance,
-    /// A tester of a test recipe, exercising the running target.
+    /// A tester of a test recipe, exercising the scenarios against the running target.
     Testing,
+    /// A tester of inputs, interruptions, networks and persistence.
+    EdgeCases,
+    /// A tester of keyboard use, assistive technology and contrast.
+    Accessibility,
+    /// A tester of screen sizes, themes and content length.
+    Layout,
+    /// A tester of a phone app's lifecycle, permissions and system gestures.
+    MobileApp,
 }
 
 impl ReviewKind {
@@ -123,7 +171,13 @@ impl ReviewKind {
     pub fn offered(kind: super::RecipeKind) -> &'static [Self] {
         match kind {
             super::RecipeKind::Change => &Self::ALL,
-            super::RecipeKind::Test => &[Self::Testing],
+            super::RecipeKind::Test => &[
+                Self::Testing,
+                Self::EdgeCases,
+                Self::Accessibility,
+                Self::Layout,
+                Self::MobileApp,
+            ],
         }
     }
 
@@ -135,6 +189,10 @@ impl ReviewKind {
             Self::Performance => "Performance review",
             Self::Acceptance => "Custom review",
             Self::Testing => "Testing",
+            Self::EdgeCases => "Edge cases",
+            Self::Accessibility => "Accessibility",
+            Self::Layout => "Layout & visual",
+            Self::MobileApp => "Mobile app",
         }
     }
 }
@@ -148,8 +206,12 @@ impl Library {
             ReviewKind::Security => (12, &SECURITY_AND_PERFORMANCE_REVIEWER),
             ReviewKind::Performance => (13, &SECURITY_AND_PERFORMANCE_REVIEWER),
             ReviewKind::Acceptance => (14, &QA_REVIEWER),
-            // No dedicated prompt ever preceded it: the legacy id is its own.
+            // No dedicated prompt ever preceded these: the legacy id is their own.
             ReviewKind::Testing => (TESTER.id, &TESTER),
+            ReviewKind::EdgeCases => (EDGE_CASE_TESTER.id, &EDGE_CASE_TESTER),
+            ReviewKind::Accessibility => (ACCESSIBILITY_TESTER.id, &ACCESSIBILITY_TESTER),
+            ReviewKind::Layout => (LAYOUT_TESTER.id, &LAYOUT_TESTER),
+            ReviewKind::MobileApp => (MOBILE_APP_TESTER.id, &MOBILE_APP_TESTER),
         };
         let mut step = match self.prompt(legacy_id).or_else(|| self.prompt(stock.id)) {
             Some(prompt) => Step::linked(kind.stage_name(), prompt),
@@ -206,13 +268,32 @@ impl Library {
         }
     }
 
-    /// Gives a library saved before test recipes their built-in prompts and the starter test
-    /// recipe. A library whose prompt list the user emptied stays empty; a recipe already
-    /// named like the starter is the user's and stays as it is.
+    /// Gives a library saved at catalog version `from` the test prompts and starter test
+    /// recipes added since. A library whose prompt list the user emptied stays empty; a
+    /// recipe already named like a starter is the user's and stays as it is. Prompts still
+    /// holding the version 6 texts of the test planner and the tester get the current ones.
     #[cfg(any(test, feature = "desktop"))]
-    pub(crate) fn add_test_catalog(&mut self) {
+    pub(crate) fn add_test_catalog(&mut self, from: u64) {
+        const PREVIOUS: [(&Stock, &str); 2] = [
+            (
+                &TEST_PLANNER,
+                include_str!("prompts/previous/test-planner-v6.md").trim_ascii_end(),
+            ),
+            (
+                &TESTER,
+                include_str!("prompts/previous/tester-v6.md").trim_ascii_end(),
+            ),
+        ];
+        for prompt in &mut self.prompts {
+            if let Some((stock, _)) = PREVIOUS
+                .iter()
+                .find(|(stock, text)| prompt.id == stock.id && prompt.text == *text)
+            {
+                prompt.text = stock.text.into();
+            }
+        }
         if !self.prompts.is_empty() {
-            for stock in TEST_PROMPTS {
+            for (stock, _) in TEST_PROMPTS.iter().filter(|(_, version)| *version > from) {
                 if self.prompt(stock.id).is_none() {
                     let mut prompt = stock.prompt();
                     prompt.name =
@@ -221,16 +302,18 @@ impl Library {
                 }
             }
         }
-        let mut starter = Template::exploratory_test();
-        if self
-            .templates
-            .iter()
-            .any(|t| t.name.eq_ignore_ascii_case(&starter.name))
-        {
-            return;
+        for (recipe, _) in TEST_RECIPES.iter().filter(|(_, version)| *version > from) {
+            let mut starter = recipe();
+            if self
+                .templates
+                .iter()
+                .any(|t| t.name.eq_ignore_ascii_case(&starter.name))
+            {
+                continue;
+            }
+            starter.sync_prompts(self.prompts());
+            self.templates.push(starter);
         }
-        starter.sync_prompts(self.prompts());
-        self.templates.push(starter);
     }
 
     #[cfg(any(test, feature = "desktop"))]

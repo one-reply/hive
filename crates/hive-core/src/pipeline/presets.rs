@@ -1,7 +1,7 @@
 //! Starter recipes, and the upgrade of the ones saved with retired stock instructions.
 use super::stock::{
-    CODE_REVIEWER, DEVELOPER, FEATURE_PLANNER, QA_REVIEWER, SECURITY_AND_PERFORMANCE_REVIEWER,
-    TEST_PLANNER, TESTER,
+    ACCESSIBILITY_TESTER, CODE_REVIEWER, DEVELOPER, EDGE_CASE_TESTER, FEATURE_PLANNER,
+    LAYOUT_TESTER, QA_REVIEWER, SECURITY_AND_PERFORMANCE_REVIEWER, TEST_PLANNER, TESTER,
 };
 use super::{LanePreset, Library, PlanApproval, RecipeKind, ReviewKind, Step, Template};
 
@@ -102,7 +102,33 @@ impl Template {
                 .into(),
             ..self.clone()
         };
-        vec![self, fix, cross, Self::exploratory_test()]
+        vec![
+            self,
+            fix,
+            cross,
+            Self::exploratory_test(),
+            Self::release_qa(),
+        ]
+    }
+
+    /// The starter full test pass: a test plan, then the scenarios and edge cases together,
+    /// then accessibility and layout together. Each pair shares a browser-heavy minute
+    /// instead of four agents driving browsers at once.
+    pub fn release_qa() -> Self {
+        let mut edge_cases = EDGE_CASE_TESTER.stage("Edge cases");
+        edge_cases.with_previous = true;
+        let mut layout = LAYOUT_TESTER.stage("Layout & visual");
+        layout.with_previous = true;
+        Self {
+            name: "Release QA".into(),
+            reviews: vec![
+                TESTER.stage("Functional"),
+                edge_cases,
+                ACCESSIBILITY_TESTER.stage("Accessibility"),
+                layout,
+            ],
+            ..Self::exploratory_test()
+        }
     }
 
     /// The starter test recipe: a test plan, then one tester against the running target.

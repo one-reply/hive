@@ -370,8 +370,8 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
         }
     }
     // After the starters, so a library of version zero keeps them in catalog order.
-    if catalog_version < 6 {
-        library.add_test_catalog();
+    if catalog_version < 7 {
+        library.add_test_catalog(catalog_version);
     }
     library.sync_prompts();
     library
@@ -615,6 +615,10 @@ mod tests {
                 (4, "Security & performance reviewer"),
                 (16, "Test planner"),
                 (17, "Tester"),
+                (18, "Edge case tester"),
+                (19, "Accessibility tester"),
+                (20, "Layout & visual tester"),
+                (21, "Mobile app tester"),
             ]
         );
         state.save_to(&fixture.0.join("state.json")).unwrap();
@@ -692,7 +696,7 @@ mod tests {
         }
         assert_eq!(upgraded.prompt_uses(15), 2);
         assert_eq!(upgraded.templates[1], old.templates[1]);
-        assert_eq!(upgraded.templates[4], custom);
+        assert_eq!(upgraded.templates[5], custom);
         assert_eq!(upgraded.runs, [run]);
         let mut omitted = serde_json::to_value(&old).unwrap();
         omitted["runs"][0]["template"]
@@ -836,7 +840,8 @@ mod tests {
                 "Feature delivery",
                 "Quick fix",
                 "Cross-repository",
-                "Exploratory test"
+                "Exploratory test",
+                "Release QA"
             ]
         );
         library.templates[1].name = "Hotfix".into();
@@ -864,9 +869,13 @@ mod tests {
         );
         assert!(lost.is_empty(), "{lost:?}");
         assert_eq!(library.templates[..2], [retired, lowercase]);
-        // Catalog version 6 brings the starter test recipe to a library that predates it.
-        assert_eq!(library.templates.len(), 3);
-        assert_eq!(library.templates[2].kind, crate::pipeline::RecipeKind::Test);
+        // Catalogs 6 and 7 bring the starter test recipes to a library that predates them.
+        assert_eq!(library.templates.len(), 4);
+        assert!(
+            library.templates[2..]
+                .iter()
+                .all(|t| t.kind == crate::pipeline::RecipeKind::Test)
+        );
     }
 
     /// A template the way a file saved before prompt links holds it: no `prompt` fields.
@@ -946,9 +955,9 @@ mod tests {
             lost,
             [1, 2, 3, 4].map(|index| format!("pipelines.prompts[{index}]"))
         );
-        assert_eq!(library.prompts().len(), 4);
+        assert_eq!(library.prompts().len(), 8);
         assert!(library.prompt(15).unwrap().is_code_reviewer());
-        assert!(library.prompt(16).is_some() && library.prompt(17).is_some());
+        assert!((16..=21).all(|id| library.prompt(id).is_some()));
         assert_eq!(library.prompt(1000).unwrap().name, "Mine");
         let loaded = &library.templates[0];
         assert_eq!(loaded.planner.prompt, None);
