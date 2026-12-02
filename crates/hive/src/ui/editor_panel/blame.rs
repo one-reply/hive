@@ -29,7 +29,8 @@ const LABEL_TINT: f32 = 0.35;
 /// gpui-component's scrollbar track width (private there): the label stays out of the track so a
 /// long caret line does not take the scrollbar's clicks.
 const SCROLLBAR_WIDTH: Pixels = px(16.);
-const SHOW_DELAY: Duration = Duration::from_secs(2);
+/// Uninterrupted dwell on the label before its card opens.
+const SHOW_DELAY: Duration = Duration::from_secs(1);
 /// Pointer travel time from the label into the card before the card closes.
 const HIDE_DELAY: Duration = Duration::from_millis(250);
 const CARD_WIDTH: Pixels = px(420.);

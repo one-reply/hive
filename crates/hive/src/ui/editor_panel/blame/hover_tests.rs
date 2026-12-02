@@ -1,4 +1,4 @@
-use super::{EditorPanel, Shown};
+use super::{EditorPanel, SHOW_DELAY, Shown};
 use crate::state::{
     documents::{Documents, OpenFile},
     git::Git,
@@ -119,8 +119,10 @@ fn point_at(harness: &Entity<Harness>, target: Option<Shown>, cx: &mut VisualTes
     cx.run_until_parked();
 }
 
-fn pass(ms: u64, cx: &mut VisualTestContext) {
-    cx.executor().advance_clock(Duration::from_millis(ms));
+const MILLISECOND: Duration = Duration::from_millis(1);
+
+fn pass(time: Duration, cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(time);
     cx.run_until_parked();
 }
 
@@ -131,15 +133,16 @@ fn assert_shown(harness: &Entity<Harness>, target: Option<&Shown>, cx: &VisualTe
 }
 
 #[gpui::test]
-fn moving_within_the_label_reveals_its_card_two_seconds_after_entry(cx: &mut TestAppContext) {
+fn moving_within_the_label_counts_the_delay_from_entry(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx);
     let target = label(80.);
+    let half = SHOW_DELAY / 2;
     point_at(&panel, Some(target.clone()), cx);
-    pass(1000, cx);
+    pass(half, cx);
     point_at(&panel, Some(target.clone()), cx);
-    pass(999, cx);
+    pass(SHOW_DELAY - half - MILLISECOND, cx);
     assert_shown(&panel, None, cx);
-    pass(1, cx);
+    pass(MILLISECOND, cx);
     assert_shown(&panel, Some(&target), cx);
 }
 
@@ -148,13 +151,13 @@ fn leaving_the_label_or_moving_the_caret_requires_a_fresh_dwell(cx: &mut TestApp
     let (panel, cx) = panel(cx);
     let target = label(80.);
     point_at(&panel, Some(target.clone()), cx);
-    pass(1200, cx);
+    pass(SHOW_DELAY / 2, cx);
     point_at(&panel, None, cx);
-    pass(1000, cx);
+    pass(SHOW_DELAY, cx);
     assert_shown(&panel, None, cx);
 
     point_at(&panel, Some(target.clone()), cx);
-    pass(1999, cx);
+    pass(SHOW_DELAY - MILLISECOND, cx);
     assert_shown(&panel, None, cx);
     let editor = panel.read_with(cx, |harness, cx| {
         harness.panel.read(cx).document.read(cx).editor.clone()
@@ -164,11 +167,11 @@ fn leaving_the_label_or_moving_the_caret_requires_a_fresh_dwell(cx: &mut TestApp
             editor.set_cursor_position(Position::new(1, 0), window, cx);
         });
     });
-    pass(2000, cx);
+    pass(SHOW_DELAY, cx);
     assert_shown(&panel, None, cx);
 
     point_at(&panel, Some(target.clone()), cx);
-    pass(2000, cx);
+    pass(SHOW_DELAY, cx);
     assert_shown(&panel, Some(&target), cx);
 }
 
@@ -176,12 +179,12 @@ fn leaving_the_label_or_moving_the_caret_requires_a_fresh_dwell(cx: &mut TestApp
 fn switching_labels_drops_the_old_timer_even_when_the_commit_is_the_same(cx: &mut TestAppContext) {
     let (panel, cx) = panel(cx);
     point_at(&panel, Some(label(80.)), cx);
-    pass(1000, cx);
+    pass(SHOW_DELAY / 2, cx);
     let second = label(160.);
     point_at(&panel, Some(second.clone()), cx);
-    pass(1999, cx);
+    pass(SHOW_DELAY - MILLISECOND, cx);
     assert_shown(&panel, None, cx);
-    pass(1, cx);
+    pass(MILLISECOND, cx);
     assert_shown(&panel, Some(&second), cx);
 }
 
@@ -191,7 +194,7 @@ fn covering_a_stationary_label_discards_its_pending_card(cx: &mut TestAppContext
     let target = label(80.);
     point_at(&harness, Some(target.clone()), cx);
     let hitbox = harness.read_with(cx, |harness, cx| harness.surface.read(cx).0.get().unwrap());
-    pass(1999, cx);
+    pass(SHOW_DELAY - MILLISECOND, cx);
     harness.update(cx, |harness, cx| {
         harness.covered = true;
         cx.notify();
@@ -202,7 +205,7 @@ fn covering_a_stationary_label_discards_its_pending_card(cx: &mut TestAppContext
         assert_eq!(window.mouse_position(), target.bounds.center());
         assert!(!hitbox.is_hovered(window));
     });
-    pass(1, cx);
+    pass(MILLISECOND, cx);
     assert_shown(&harness, None, cx);
     harness.read_with(cx, |harness, cx| {
         assert!(harness.panel.read(cx).blame_card.pending.is_none());

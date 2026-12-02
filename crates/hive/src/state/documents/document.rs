@@ -14,6 +14,7 @@ mod blame;
 mod editing;
 pub(crate) use editing::Indentation;
 mod formatting;
+pub(crate) use formatting::FormatterSetup;
 mod image;
 mod io;
 mod navigation;
@@ -59,6 +60,8 @@ pub(crate) struct Document {
     pub(super) _language_subscription: Option<Subscription>,
     pub(super) _language_sync: Option<Task<()>>,
     blame: LineBlame,
+    /// The breadcrumbs switch the header was last drawn under, so only its changes redraw it.
+    breadcrumbs: bool,
     pub(crate) packages: packages::PackageLens,
     pub content: Content,
     pub base: Option<Snapshot>,
@@ -70,6 +73,8 @@ pub(crate) struct Document {
     pub saving: bool,
     pub formatting: bool,
     pub format_error: Option<String>,
+    /// Whether the formatter this file needs is known to be missing.
+    pub(crate) formatter_setup: FormatterSetup,
     pub(super) revision: u64,
     pub visible: bool,
     pub pinned: bool,
@@ -161,10 +166,12 @@ impl Document {
         let editor_focus = editor.read(cx).focus_handle(cx);
         let selection_highlights = selection_highlights::SelectionHighlights::new(&editor, cx);
         let blame = LineBlame::new(store.read(cx).state.settings.files.inline_blame);
+        let breadcrumbs = store.read(cx).state.settings.files.breadcrumbs;
         let subscriptions = vec![
             cx.on_release(|this, cx| this.close_language(cx)),
             cx.observe(&store, |this, _, cx| {
                 this.apply_blame_setting(cx);
+                this.apply_breadcrumbs_setting(cx);
                 this.apply_package_setting(cx);
             }),
             cx.subscribe(&editor, |this, _, event: &InputEditsEvent, _| {
@@ -251,6 +258,7 @@ impl Document {
             _language_subscription: None,
             _language_sync: None,
             blame,
+            breadcrumbs,
             packages: Default::default(),
             content,
             base: None,
@@ -262,6 +270,7 @@ impl Document {
             saving: false,
             formatting: false,
             format_error: None,
+            formatter_setup: FormatterSetup::Available,
             revision: 0,
             visible: false,
             pinned: !request.preview || recovered.is_some(),

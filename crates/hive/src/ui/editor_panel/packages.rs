@@ -1,5 +1,5 @@
 //! The lens after each dependency of a package.json: newer releases to switch to with one
-//! click, known advisories, and the toolbar switch that shows or hides them in every manifest.
+//! click, known advisories, and the status bar switch that shows or hides them in every manifest.
 //!
 //! gpui-base's editor has no rows between source lines (VS Code's code lenses), so the lens sits
 //! after the end of its entry's line. Like the inline blame it is painted by a canvas after the
@@ -17,8 +17,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 mod segments;
-mod toolbar;
-pub(super) use toolbar::{actions, switch, toggle};
+mod versions_switch;
+pub(super) use versions_switch::{switch, toggle};
 
 /// Space between the end of the entry's line and the lens.
 const LENS_GAP: Pixels = px(20.);

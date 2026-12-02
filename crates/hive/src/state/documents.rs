@@ -15,15 +15,15 @@ mod gutter;
 pub(crate) mod history;
 mod language;
 mod language_features;
-mod package_installs;
 mod source_preview;
 mod workspace_symbols;
+pub(crate) use document::FormatterSetup;
 pub(crate) use document::{
     Changes, Content, Document, Indentation, PackageRow, PreviewState, SaveBlocker, SvgMode,
 };
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
 pub(crate) use gutter::Gutter;
-pub(crate) use language::LanguageStatus;
+pub(crate) use language::{InstallOutcome, LanguageStatus};
 pub(crate) use language_features::CallSignature;
 pub(crate) use language_features::rename::RenamePreview;
 pub(crate) use source_preview::SourcePreview;
@@ -98,7 +98,6 @@ pub(crate) struct Documents {
     )>,
     /// The language-tools setting the open documents were last attached under.
     language_tools: bool,
-    installs: package_installs::Installs,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<DocumentEvent> for Documents {}
@@ -153,7 +152,6 @@ impl Documents {
             store,
             navigator: Arc::default(),
             language_sessions: Vec::new(),
-            installs: Default::default(),
             language_tools,
         }
     }

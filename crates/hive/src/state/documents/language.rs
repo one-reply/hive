@@ -7,11 +7,17 @@ use lsp_types::{
 };
 use std::collections::{HashMap, VecDeque};
 
+pub(crate) use install::InstallOutcome;
+use install::ServerInstall;
+
 #[cfg(test)]
 mod acceptance_tests;
 mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
+mod install;
+#[cfg(test)]
+mod missing_server_tests;
 #[cfg(test)]
 mod relocation_tests;
 #[cfg(test)]
@@ -46,25 +52,53 @@ pub(crate) enum LanguageStatus {
     Preview,
     Starting,
     Ready,
+    /// The shell found no server to start; starting it again fails until it is installed.
+    NotInstalled {
+        family: Family,
+        /// What the shell said it could not find.
+        output: String,
+        /// How the user's last install of it ended, if they asked for one.
+        install: Option<InstallOutcome>,
+    },
+    /// The user asked to install the missing server, and its installer runs.
+    Installing {
+        family: Family,
+    },
     /// The server stopped; the message says why.
     Failed(String),
 }
 
+/// What a document's session says about its server.
+struct SessionState<'a> {
+    error: Option<&'a language_service::Error>,
+    ready: bool,
+    install: &'a ServerInstall,
+}
+
 impl LanguageStatus {
-    fn new(
-        supported: bool,
-        enabled: bool,
-        pinned: bool,
-        session: Option<(Option<String>, bool)>,
-    ) -> Self {
-        match session {
-            Some((Some(error), _)) => Self::Failed(error),
-            Some((None, true)) => Self::Ready,
-            Some((None, false)) => Self::Starting,
-            None if !supported => Self::Unsupported,
-            None if !enabled => Self::Disabled,
-            None if !pinned => Self::Preview,
-            // Attaching waits for the update that kept the tab or enabled the tools to end.
+    fn new(supported: bool, enabled: bool, pinned: bool, session: Option<SessionState>) -> Self {
+        let Some(session) = session else {
+            return match () {
+                () if !supported => Self::Unsupported,
+                () if !enabled => Self::Disabled,
+                () if !pinned => Self::Preview,
+                // Attaching waits for the update that kept the tab or enabled the tools to end.
+                () => Self::Starting,
+            };
+        };
+        match session.error {
+            Some(language_service::Error::NotInstalled { family, output, .. }) => {
+                match session.install {
+                    ServerInstall::Running { .. } => Self::Installing { family: *family },
+                    ServerInstall::Idle | ServerInstall::Done(_) => Self::NotInstalled {
+                        family: *family,
+                        output: output.clone(),
+                        install: session.install.outcome().cloned(),
+                    },
+                }
+            }
+            Some(error) => Self::Failed(error.to_string()),
+            None if session.ready => Self::Ready,
             None => Self::Starting,
         }
     }
@@ -75,7 +109,7 @@ pub(crate) struct LanguageSession {
     pub root: PathBuf,
     pub family: Family,
     pub capabilities: Option<ServerCapabilities>,
-    pub error: Option<String>,
+    pub error: Option<language_service::Error>,
     pub diagnostics: HashMap<String, diagnostics::Publication>,
     diagnostics_limited: bool,
     client: Session,
@@ -85,6 +119,8 @@ pub(crate) struct LanguageSession {
     documents: HashMap<Uri, Synced>,
     /// Oldest first; sent before anything newer, so the server sees the editor's order.
     unsent: VecDeque<Unsent>,
+    /// The user's install of a missing server; a server that starts clears what it left.
+    install: ServerInstall,
     _events: Option<Task<()>>,
     _resync: Option<Task<()>>,
 }
@@ -176,6 +212,7 @@ impl LanguageSession {
             last_version: 0,
             documents: HashMap::new(),
             unsent: VecDeque::new(),
+            install: ServerInstall::Idle,
             _events: None,
             _resync: None,
         };
@@ -192,11 +229,12 @@ impl LanguageSession {
                             Event::Ready(capabilities) => {
                                 this.capabilities = Some(*capabilities);
                                 this.error = None;
+                                this.install.forget_outcome();
                                 this.reset_sync_state();
                             }
                             Event::Failed(error) => {
                                 this.capabilities = None;
-                                this.error = Some(error.to_string());
+                                this.error = Some(error);
                                 this.reset_sync_state();
                             }
                             Event::Diagnostics(params) => {
@@ -214,7 +252,9 @@ impl LanguageSession {
                 this.capabilities = None;
                 this.reset_sync_state();
                 if this.error.is_none() {
-                    this.error = Some("Language server stopped. Retry to reconnect.".into());
+                    this.error = Some(language_service::Error::Unavailable(
+                        "stopped; retry to reconnect",
+                    ));
                 }
                 cx.notify();
             });
@@ -416,7 +456,11 @@ impl Document {
     pub(crate) fn language_status(&self, cx: &App) -> LanguageStatus {
         let session = self.language.as_ref().map(|session| {
             let session = session.read(cx);
-            (session.error.clone(), session.capabilities.is_some())
+            SessionState {
+                error: session.error.as_ref(),
+                ready: session.capabilities.is_some(),
+                install: &session.install,
+            }
         });
         LanguageStatus::new(
             Family::for_path(&self.path).is_some(),
@@ -523,7 +567,7 @@ impl Document {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "language buffer synchronization failed");
-                    session.error = Some(error.to_string());
+                    session.error = Some(error);
                     session.capabilities = None;
                     session.diagnostics.clear();
                     cx.notify();
@@ -581,7 +625,10 @@ fn synchronizes_buffers(sync: Option<&TextDocumentSyncCapability>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{LanguageStatus, synchronizes_buffers};
+    use super::{
+        Family, InstallOutcome, LanguageStatus, ServerInstall, SessionState, language_service,
+        synchronizes_buffers,
+    };
     use lsp_types::{
         TextDocumentSyncCapability as Sync, TextDocumentSyncKind as Kind, TextDocumentSyncOptions,
     };
@@ -608,17 +655,71 @@ mod tests {
         assert_eq!(LanguageStatus::new(true, false, false, None), Disabled);
         assert_eq!(LanguageStatus::new(true, true, false, None), Preview);
         assert_eq!(LanguageStatus::new(true, true, true, None), Starting);
+        let idle = ServerInstall::Idle;
+        let session = |error, ready, install| {
+            LanguageStatus::new(
+                true,
+                true,
+                true,
+                Some(SessionState {
+                    error,
+                    ready,
+                    install,
+                }),
+            )
+        };
+        assert_eq!(session(None, false, &idle), Starting);
+        assert_eq!(session(None, true, &idle), Ready);
+        let gone = language_service::Error::Unavailable("gone");
         assert_eq!(
-            LanguageStatus::new(true, true, true, Some((None, false))),
-            Starting
+            session(Some(&gone), true, &idle),
+            Failed("Language server unavailable: gone".into())
+        );
+    }
+
+    #[test]
+    fn a_missing_server_reports_its_install_while_it_runs_and_after_it_ends() {
+        use LanguageStatus::*;
+        let missing = language_service::Error::NotInstalled {
+            host: hive_core::host::Host::Local,
+            root: "/work".into(),
+            family: Family::TypeScript,
+            output: "exec: typescript-language-server: not found".into(),
+        };
+        let status = |install: &ServerInstall| {
+            LanguageStatus::new(
+                true,
+                true,
+                true,
+                Some(SessionState {
+                    error: Some(&missing),
+                    ready: false,
+                    install,
+                }),
+            )
+        };
+        let not_installed = |install| NotInstalled {
+            family: Family::TypeScript,
+            output: "exec: typescript-language-server: not found".into(),
+            install,
+        };
+        assert_eq!(status(&ServerInstall::Idle), not_installed(None));
+        assert_eq!(
+            status(&ServerInstall::Running {
+                _installer: gpui_kit::Task::ready(()),
+            }),
+            Installing {
+                family: Family::TypeScript
+            }
+        );
+        let failed = InstallOutcome::Failed("exit status 243: EACCES".into());
+        assert_eq!(
+            status(&ServerInstall::Done(failed.clone())),
+            not_installed(Some(failed))
         );
         assert_eq!(
-            LanguageStatus::new(true, true, true, Some((None, true))),
-            Ready
-        );
-        assert_eq!(
-            LanguageStatus::new(true, true, true, Some((Some("gone".into()), true))),
-            Failed("gone".into())
+            status(&ServerInstall::Done(InstallOutcome::Finished)),
+            not_installed(Some(InstallOutcome::Finished))
         );
     }
 }

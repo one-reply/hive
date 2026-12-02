@@ -47,9 +47,6 @@ pub struct ProjectRef {
     /// Setup command last used for a new worktree of this project, offered again next time.
     #[serde(default)]
     pub setup: String,
-    /// Run the package manager after saving a changed package manifest in this project.
-    #[serde(default, deserialize_with = "lenient::or_default")]
-    pub install_on_save: bool,
 }
 
 /// A user's explicit choice takes precedence over automatic startup visibility.
@@ -76,7 +73,6 @@ impl ProjectRef {
             identity: ProjectIdentity::default(),
             expansion: ProjectExpansion::default(),
             setup: String::new(),
-            install_on_save: false,
         }
     }
 
@@ -361,6 +357,16 @@ mod tests {
         let again: ProjectRef =
             serde_json::from_value(serde_json::to_value(&loaded).unwrap()).unwrap();
         assert_eq!(again.setup, "npm ci");
+    }
+
+    #[test]
+    fn a_project_saved_with_install_on_save_loads_and_drops_the_removed_field() {
+        let saved =
+            serde_json::json!({"path": "/a", "host": {"kind": "local"}, "install_on_save": true});
+        let loaded: ProjectRef = serde_json::from_value(saved).unwrap();
+        assert_eq!(loaded, project("/a"));
+        let written = serde_json::to_value(&loaded).unwrap();
+        assert!(written.get("install_on_save").is_none());
     }
 
     #[test]

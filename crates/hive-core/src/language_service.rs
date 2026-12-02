@@ -15,6 +15,23 @@ mod wire;
 mod worker;
 pub mod workspace_edits;
 
+/// Installs [`Family::install_command`] from `root` in the login environment of `host`, for
+/// the user who asked to. Blocking; `cancel` stops it.
+pub fn install(
+    host: &Host,
+    root: &std::path::Path,
+    family: Family,
+    cancel: &crate::command::Cancellation,
+) -> Result<(), Error> {
+    crate::installer::run(host, root, family.install_command(), cancel).map_err(|message| {
+        Error::Install {
+            host: host.clone(),
+            family,
+            message,
+        }
+    })
+}
+
 use lsp_types::{
     PublishDiagnosticsParams, ServerCapabilities, notification::Notification,
     request::Request as LspRequest,
@@ -258,6 +275,31 @@ impl Family {
         }
     }
 
+    /// The program Hive starts for this family, by the name a user installs it under.
+    pub fn server(self) -> &'static str {
+        match self {
+            Self::TypeScript => "typescript-language-server",
+            Self::Rust => "rust-analyzer",
+        }
+    }
+
+    /// Where Hive looks for [`Self::server`].
+    pub fn lookup(self) -> &'static str {
+        match self {
+            Self::TypeScript => "Hive looks in the worktree's node_modules/.bin, then on PATH.",
+            Self::Rust => "Hive looks on PATH.",
+        }
+    }
+
+    /// The shell command that installs [`Self::server`] where [`Self::lookup`] finds it, for
+    /// every worktree of the host: a project's own `node_modules` is not Hive's to change.
+    pub fn install_command(self) -> &'static str {
+        match self {
+            Self::TypeScript => "npm install --global typescript-language-server typescript",
+            Self::Rust => "rustup component add rust-analyzer",
+        }
+    }
+
     /// The LSP document language identifier.
     pub fn language_id(path: &std::path::Path) -> &'static str {
         match crate::files::lowercase_extension(path).as_deref() {
@@ -281,6 +323,29 @@ pub enum Error {
         /// Its worktree.
         root: PathBuf,
         /// Transport or process failure.
+        message: String,
+    },
+    /// The shell found no server to run, or no program the server needs (a `node` script
+    /// without `node`). Starting it again fails the same way until someone installs it.
+    #[error("Cannot start {} on {host:?} in {root}: {output}", .family.server())]
+    NotInstalled {
+        /// Host whose login environment was searched.
+        host: Host,
+        /// The worktree the server was started in.
+        root: PathBuf,
+        /// The server that was asked for.
+        family: Family,
+        /// What the shell said it could not find.
+        output: String,
+    },
+    /// Installing a missing server failed; the message ends with what the installer said.
+    #[error("Installing {} on {host:?} failed: {message}", .family.server())]
+    Install {
+        /// Host the installer ran on.
+        host: Host,
+        /// The server it was asked to install.
+        family: Family,
+        /// Why it failed: a status and the installer's last lines.
         message: String,
     },
     /// Malformed or oversized input from the server.

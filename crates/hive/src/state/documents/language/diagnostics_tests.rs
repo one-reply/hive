@@ -118,6 +118,7 @@ fn check_after_edit(cx: &mut TestAppContext, published: Published, edited: &str,
             last_version: 0,
             documents: HashMap::new(),
             unsent: Default::default(),
+            install: Default::default(),
             _events: None,
             _resync: None,
         });

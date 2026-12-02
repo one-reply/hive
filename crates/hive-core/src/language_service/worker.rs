@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    process::ExitStatus,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -47,7 +48,7 @@ pub(super) fn run(
         }
         let started = Instant::now();
         let result = Process::start(&host, &root, family, generation, sender.clone())
-            .map_err(|error| (error, None))
+            .map_err(|error| (error, None, None))
             .and_then(|mut process| {
                 serve(
                     &mut process,
@@ -59,26 +60,23 @@ pub(super) fn run(
                     &stopped,
                 )
                 .map_err(|error| {
-                    let output = (!matches!(error, Error::Cancelled))
-                        .then(|| process.startup_output())
-                        .flatten();
-                    (error, output)
+                    if matches!(error, Error::Cancelled) {
+                        return (error, None, None);
+                    }
+                    // Waiting for its stderr to close first lets a shell that is exiting
+                    // report its own status rather than the kill that `end` sends.
+                    let output = process.startup_output();
+                    (error, output, process.end())
                 })
             });
         match result {
-            Ok(()) | Err((Error::Cancelled, _)) => break,
-            Err((error, output)) => {
-                let message = match output {
-                    Some(output) => format!("{family:?}: {error}: {output}"),
-                    None => format!("{family:?}: {error}"),
-                };
-                let error = Error::Session {
-                    host: host.clone(),
-                    root: root.clone(),
-                    message,
-                };
+            Ok(()) | Err((Error::Cancelled, ..)) => break,
+            Err((error, output, ended)) => {
+                let error = stopped_server(&host, &root, family, error, output, ended);
                 tracing::warn!(%error, generation, "language server stopped");
+                let missing = matches!(error, Error::NotInstalled { .. });
                 if super::events::send(&events, Event::Failed(error), &stopped).is_err()
+                    || missing
                     || !restart.after(started.elapsed())
                 {
                     break;
@@ -87,6 +85,35 @@ pub(super) fn run(
                 generation = generation.wrapping_add(1);
             }
         }
+    }
+}
+
+/// Why the server of this session stopped, as the user is told. A program the shell could not
+/// find is [`Error::NotInstalled`]; anything else is a failure that a new process may not repeat.
+fn stopped_server(
+    host: &Host,
+    root: &Path,
+    family: Family,
+    error: Error,
+    output: Option<String>,
+    ended: Option<ExitStatus>,
+) -> Error {
+    if super::process::is_not_installed(ended) {
+        return Error::NotInstalled {
+            host: host.clone(),
+            root: root.into(),
+            family,
+            output: output.unwrap_or_else(|| format!("{} was not found", family.server())),
+        };
+    }
+    let message = match output {
+        Some(output) => format!("{family:?}: {error}: {output}"),
+        None => format!("{family:?}: {error}"),
+    };
+    Error::Session {
+        host: host.clone(),
+        root: root.into(),
+        message,
     }
 }
 
@@ -427,6 +454,40 @@ mod tests {
             (2, (now + Duration::from_secs(1), sender)),
         ]);
         assert_eq!(expired(&pending, now), [1]);
+    }
+
+    #[test]
+    fn only_a_program_the_shell_could_not_find_is_reported_as_not_installed() {
+        use std::os::unix::process::ExitStatusExt;
+        let stop = |ended: Option<ExitStatus>, output: Option<&str>| {
+            stopped_server(
+                &Host::Local,
+                Path::new("/work"),
+                Family::TypeScript,
+                Error::Unavailable("server closed stdout"),
+                output.map(Into::into),
+                ended,
+            )
+        };
+        // A wait status keeps the exit code in its second byte.
+        let exited = |code: i32| Some(ExitStatus::from_raw(code << 8));
+        let not_found = "sh: line 0: exec: typescript-language-server: not found";
+        let Error::NotInstalled { output, .. } = stop(exited(127), Some(not_found)) else {
+            panic!("status 127 is command not found");
+        };
+        assert_eq!(output, not_found);
+        let Error::NotInstalled { output, .. } = stop(exited(127), None) else {
+            panic!("a silent shell still found nothing");
+        };
+        assert_eq!(output, "typescript-language-server was not found");
+        let killed = Some(ExitStatus::from_raw(9));
+        for ended in [exited(1), killed, None] {
+            let error = stop(ended, Some("panic"));
+            assert!(
+                matches!(&error, Error::Session { message, .. } if message.ends_with(": panic")),
+                "{ended:?}: {error}"
+            );
+        }
     }
 
     #[test]

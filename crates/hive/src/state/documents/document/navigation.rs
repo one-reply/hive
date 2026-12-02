@@ -16,6 +16,20 @@ pub(crate) fn sticky_row_limit(viewport_height: Pixels, line_height: Pixels) -> 
 }
 
 impl Document {
+    /// Whether the header shows the file's path and the symbol under the caret
+    /// (Settings → Editor).
+    pub(crate) fn shows_breadcrumbs(&self) -> bool {
+        self.breadcrumbs
+    }
+
+    /// Settings changed: follow the breadcrumbs switch.
+    pub(super) fn apply_breadcrumbs_setting(&mut self, cx: &mut Context<Self>) {
+        let shown = self.store.read(cx).state.settings.files.breadcrumbs;
+        if std::mem::replace(&mut self.breadcrumbs, shown) != shown {
+            cx.notify();
+        }
+    }
+
     pub fn goto(
         &mut self,
         location: impl Into<FileLocation>,

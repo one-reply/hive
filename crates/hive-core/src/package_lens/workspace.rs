@@ -98,11 +98,6 @@ impl Workspace {
         fallback.ok_or(Error::Manifest)
     }
 
-    /// Host and installation directory shared by manifests in the same workspace.
-    pub fn installation_key(&self) -> (Host, PathBuf) {
-        (self.host.clone(), self.root.clone())
-    }
-
     pub(super) fn run(
         &self,
         args: &[&str],
@@ -135,11 +130,6 @@ impl Workspace {
         };
         let bytes = run(&self.host, tool, &args, &self.root, cancel, 20)?;
         Lock::parse(name, &bytes).map(Some)
-    }
-
-    /// Install with the selected package manager in its workspace root.
-    pub fn install(&self, cancel: &Cancellation) -> Result<(), Error> {
-        self.run(&["install"], &self.root, cancel, 600).map(drop)
     }
 }
 

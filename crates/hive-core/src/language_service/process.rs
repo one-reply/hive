@@ -8,7 +8,7 @@ use std::{
     io::{BufReader, Read},
     os::unix::process::CommandExt,
     path::Path,
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Command, ExitStatus, Stdio},
     sync::mpsc::{Receiver, SyncSender, sync_channel},
     time::{Duration, Instant},
 };
@@ -16,11 +16,17 @@ use std::{
 /// The first stderr bytes say why a server could not start (rustup's missing component, a
 /// shell's "not found"); later output may quote source and is never kept.
 const STDERR_HEAD: usize = 1024;
+/// POSIX's "command not found" status. `sh` exits with it when it cannot find the server,
+/// `env` when a `node` script finds no `node`, and ssh relays it from the remote shell.
+const COMMAND_NOT_FOUND: i32 = 127;
 
 pub(super) struct Process {
     child: Child,
     input: Input,
     stderr_head: Receiver<Vec<u8>>,
+    /// Set once the group is signalled and the child reaped; the group is never signalled
+    /// again, since its id may then belong to another process.
+    ended: Option<ExitStatus>,
 }
 
 impl Process {
@@ -67,6 +73,7 @@ impl Process {
             child,
             input: Input::new(input, Instant::now()),
             stderr_head,
+            ended: None,
         };
         nonblocking?;
         let output = process
@@ -127,6 +134,26 @@ impl Process {
         (!text.is_empty()).then_some(text)
     }
 
+    /// Stops the process group and reports how the server exited. A server that had already
+    /// exited keeps its own status; one still running reports the signal that ended it.
+    pub(super) fn end(&mut self) -> Option<ExitStatus> {
+        if self.ended.is_some() {
+            return self.ended;
+        }
+        // Keep the child unreaped until its group is signalled, avoiding PID reuse.
+        if let Some(pid) = Pid::from_raw(self.child.id() as i32)
+            && let Err(error) = kill_process_group(pid, Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::debug!(%error,"language-server group cleanup");
+        }
+        match self.child.wait() {
+            Ok(status) => self.ended = Some(status),
+            Err(error) => tracing::warn!(%error,"could not reap language server"),
+        }
+        self.ended
+    }
+
     /// Queues `message` behind earlier input; never waits for the server to read.
     pub(super) fn write(&mut self, message: &impl serde::Serialize) -> Result<(), Error> {
         self.input.push(wire::encode(message)?, Instant::now())
@@ -158,17 +185,24 @@ impl Process {
     }
 }
 
+/// Whether a server that `ended` this way was never found: running it again fails the same
+/// way until someone installs it.
+pub(super) fn is_not_installed(ended: Option<ExitStatus>) -> bool {
+    ended.and_then(|status| status.code()) == Some(COMMAND_NOT_FOUND)
+}
+
 /// The server for `family` in the login environment, where it resolves as in a terminal.
 fn command(host: &Host, root: &Path, family: Family) -> Command {
+    let server = family.server();
     let script = match family {
         // A rustup proxy must report a missing toolchain, never download one.
-        Family::Rust => "export RUSTUP_AUTO_INSTALL=0; exec rust-analyzer",
+        Family::Rust => format!("export RUSTUP_AUTO_INSTALL=0; exec {server}"),
         // Only the worktree's own install or PATH: a parent directory is outside the project.
-        Family::TypeScript => {
-            "if [ -x node_modules/.bin/typescript-language-server ]; then exec node_modules/.bin/typescript-language-server --stdio; fi; exec typescript-language-server --stdio"
-        }
+        Family::TypeScript => format!(
+            "if [ -x node_modules/.bin/{server} ]; then exec node_modules/.bin/{server} --stdio; fi; exec {server} --stdio"
+        ),
     };
-    host.login_command(script, Some(root))
+    host.login_command(&script, Some(root))
 }
 
 /// Send the server's frames to the worker, after whatever the account's startup files
@@ -198,16 +232,7 @@ fn forward(output: ChildStdout, generation: u8, sender: &SyncSender<Message>) {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        // Keep the child unreaped until its group is signalled, avoiding PID reuse.
-        if let Some(pid) = Pid::from_raw(self.child.id() as i32)
-            && let Err(error) = kill_process_group(pid, Signal::KILL)
-            && error != rustix::io::Errno::SRCH
-        {
-            tracing::debug!(%error,"language-server group cleanup");
-        }
-        if let Err(error) = self.child.wait() {
-            tracing::warn!(%error,"could not reap language server");
-        }
+        self.end();
     }
 }
 

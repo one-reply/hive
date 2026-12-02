@@ -58,6 +58,7 @@ fn unlocking_a_renamed_document_opens_its_new_uri_without_another_session_event(
             last_version: 0,
             documents: HashMap::<_, Synced>::new(),
             unsent: Default::default(),
+            install: Default::default(),
             _events: None,
             _resync: None,
         });

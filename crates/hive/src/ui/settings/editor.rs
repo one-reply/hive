@@ -1,5 +1,5 @@
-//! Editor page: saving, completion, blame and sticky scopes, and the language tools that run
-//! code from the worktree. They are fields of the same `FilesSettings` the Files page edits.
+//! Editor page: saving, completion, blame, sticky scopes and breadcrumbs, and the language
+//! tools that run code from the worktree. They are fields of the same `FilesSettings` the Files page edits.
 
 use gpui_kit::component::{Disableable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,7 +15,7 @@ use crate::app::AppState;
 /// A switch that has nothing to do until another one is on reads as off.
 const UNAVAILABLE_OPACITY: f32 = 0.5;
 
-const EDITING: [FilesToggle; 4] = [
+const EDITING: [FilesToggle; 5] = [
     FilesToggle {
         item: Item::new(
             "Save on focus change",
@@ -50,6 +50,15 @@ const EDITING: [FilesToggle; 4] = [
         .keywords(&["sticky scroll"]),
         get: |files| files.sticky_scroll,
         set: |files, on| files.sticky_scroll = on,
+    },
+    FilesToggle {
+        item: Item::new(
+            "Breadcrumbs",
+            "Show the file's path and the symbol under the caret above the editor.",
+        )
+        .keywords(&["path", "location", "header"]),
+        get: |files| files.breadcrumbs,
+        set: |files, on| files.breadcrumbs = on,
     },
 ];
 

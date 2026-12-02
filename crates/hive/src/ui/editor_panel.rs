@@ -17,11 +17,13 @@ mod actions;
 mod agent_context;
 mod blame;
 pub(crate) mod close;
+mod context_menu;
 mod editing;
 mod fade;
 #[cfg(test)]
 mod focus_tests;
 mod image_preview;
+mod install_dialog;
 mod line;
 pub(crate) use line::goto_line;
 pub(crate) mod import_menu;
@@ -33,6 +35,7 @@ mod peek;
 mod rename;
 mod render;
 pub(crate) mod source_preview;
+pub(crate) mod status;
 mod sticky;
 pub(crate) mod suggestions;
 mod toolbar;
@@ -120,7 +123,6 @@ pub(crate) struct EditorPanel {
     signature: Option<crate::state::documents::CallSignature>,
     _signature: Option<Task<()>>,
     _position: Option<Task<()>>,
-    tools_spinner: crate::ui::stepped_spinner::SteppedSpinner,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -311,7 +313,6 @@ impl EditorPanel {
             signature: None,
             _signature: None,
             _position: None,
-            tools_spinner: crate::ui::stepped_spinner::SteppedSpinner::new(cx),
             _subscriptions: subscriptions,
         }
     }

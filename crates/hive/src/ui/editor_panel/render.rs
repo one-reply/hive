@@ -7,18 +7,9 @@ impl Render for EditorPanel {
         let toolbar = toolbar::render(self, window, cx);
         let document = self.document.read(cx);
         let packages = document.is_package_manifest();
-        let package_notes = packages
-            .then(|| {
-                [
-                    document.packages.status(),
-                    document.packages.install_status.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ")
-            })
-            .filter(|notes| !notes.is_empty());
+        let package_note = packages
+            .then(|| document.packages.status().map(str::to_owned))
+            .flatten();
         let editor = document.editor.clone();
         let header = format!(
             "{} · {}",
@@ -151,18 +142,17 @@ impl Render for EditorPanel {
             .on_action(
                 cx.listener(|this, _: &CloseFile, window, cx| this.request_close(window, cx)),
             )
-            .child(toolbar);
-        self.tools_spinner.keep_ticking(cx);
+            .children(toolbar);
         if packages {
             body = body.on_action(|_: &TogglePackageVersions, _, cx| packages::toggle(cx));
         }
-        if let Some(notes) = package_notes {
+        if let Some(note) = package_note {
             body = body.child(
                 div()
                     .px_2()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(notes),
+                    .child(note),
             );
         }
         if let Some(error) = source_error {
@@ -263,6 +253,9 @@ impl Render for EditorPanel {
                         Editor::new(&editor)
                             .readonly(!ready)
                             .bordered(false)
+                            .capable_context_menu(|menu, offers, _, _| {
+                                context_menu::build(menu, offers)
+                            })
                             .size_full(),
                     )
                     .child(blame)
