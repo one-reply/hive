@@ -459,3 +459,11 @@ fn release_qa_runs_scenarios_and_edge_cases_then_accessibility_and_layout() {
     let prompts: Vec<_> = recipe.reviews.iter().map(|r| r.prompt).collect();
     assert_eq!(prompts, [Some(17), Some(18), Some(19), Some(20)]);
 }
+
+#[test]
+fn a_testers_findings_never_mark_the_attempt_failed_but_a_reviewers_do() {
+    let findings = tested(&[], vec![blocker("Empty cart pays 0")]);
+    assert!(!test_run().report_fails(&findings));
+    assert!(run_with(&["/api"], 1).report_fails(&findings));
+    assert!(!run_with(&["/api"], 1).report_fails(&tested(&[], vec![])));
+}

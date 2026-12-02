@@ -180,4 +180,20 @@ mod tests {
         );
         assert_eq!(color_of("typescript", TS, "AppClient"), theme_color("type"));
     }
+
+    #[test]
+    fn php_and_twig_files_highlight_through_their_editor_language() {
+        use hive_core::files::editor_language;
+        use std::path::Path;
+        init();
+        let php = editor_language(Path::new("src/Kernel.php"));
+        let source = "<?php\nfunction boot() { return 'ok'; }\n";
+        assert_eq!(color_of(&php, source, "function"), theme_color("keyword"));
+        assert_eq!(color_in(&php, source, "'ok'", "ok"), theme_color("string"));
+
+        let twig = editor_language(Path::new("templates/base.html.twig"));
+        let source = "<ul class=\"menu\">{{ user.name }}</ul>\n";
+        assert_eq!(color_of(&twig, source, "ul"), theme_color("tag"));
+        assert_eq!(color_of(&twig, source, "class"), theme_color("attribute"));
+    }
 }

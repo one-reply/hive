@@ -157,6 +157,13 @@ impl Run {
         Ok(())
     }
 
+    /// Whether `report` ends its attempt as a failure on the timeline: a review that sends
+    /// work back. A tester's findings are the result of a test run, so they never do.
+    pub fn report_fails(&self, report: &Report) -> bool {
+        !self.is_test()
+            && matches!(report, Report::Review { findings, .. } if findings.iter().any(|f| f.severity.blocks()))
+    }
+
     /// Begin a fresh single-lane run with the user's own assignment and acceptance criteria.
     pub fn start_direct(&mut self, criteria: &str) -> Result<(), Error> {
         if self.phase != Phase::Planning

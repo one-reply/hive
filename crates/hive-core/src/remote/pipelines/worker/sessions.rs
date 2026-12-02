@@ -229,7 +229,7 @@ pub(super) fn report(mut args: impl Iterator<Item = OsString>) -> Result<(), Str
         let entry=r.attempts.iter().find(|a|a.ticket==ticket).ok_or("Unknown or expired attempt.")?;
         if entry.grant_digest.as_ref()!=Some(&hash) { return Err("This report belongs to a different attempt.".into()); }
         let before=r.run.phase();
-        let failed=matches!(&result,Report::Review { findings,.. } if findings.iter().any(|f| f.severity.blocks()));
+        let failed=r.run.report_fails(&result);
         r.run.report(&ticket,result)?;
         r.run.finish_attempt_at(ticket,failed,now_ms());
         r.run.record_stage(Some(before),now_ms());

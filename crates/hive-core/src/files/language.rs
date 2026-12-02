@@ -24,6 +24,10 @@ pub fn editor_language(path: &Path) -> String {
         "mk" | "mak" => "make".to_owned(),
         "jsx" | "mjs" | "cjs" => "javascript".to_owned(),
         "mts" | "cts" => "typescript".to_owned(),
+        // ponytail: no Twig grammar in gpui-kit or on crates.io, so the HTML around the
+        // `{{ }}`/`{% %}` tags is colored and the tags stay plain text. Register a Twig grammar
+        // in `ui::syntax` if one ships as a crate.
+        "twig" => "html".to_owned(),
         _ => extension,
     }
 }
@@ -74,6 +78,8 @@ mod tests {
             ("rules.cts", "typescript"),
             ("page.tsx", "tsx"),
             ("index.js", "js"),
+            ("templates/base.html.twig", "html"),
+            ("src/Kernel.php", "php"),
         ] {
             assert_eq!(editor_language(Path::new(path)), language, "{path}");
         }
