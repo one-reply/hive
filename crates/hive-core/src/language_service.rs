@@ -258,6 +258,27 @@ impl Family {
         }
     }
 
+    /// The program Hive starts for this family, by the name a user installs it under.
+    pub fn server(self) -> &'static str {
+        match self {
+            Self::TypeScript => "typescript-language-server",
+            Self::Rust => "rust-analyzer",
+        }
+    }
+
+    /// Where Hive looks for [`Self::server`], and the command that installs it there.
+    pub fn install_hint(self) -> &'static str {
+        match self {
+            Self::TypeScript => {
+                "Hive looks in the worktree's node_modules/.bin, then on PATH. Install it with \
+                 `npm install --global typescript-language-server typescript`."
+            }
+            Self::Rust => {
+                "Hive looks on PATH. Install it with `rustup component add rust-analyzer`."
+            }
+        }
+    }
+
     /// The LSP document language identifier.
     pub fn language_id(path: &std::path::Path) -> &'static str {
         match crate::files::lowercase_extension(path).as_deref() {
@@ -282,6 +303,19 @@ pub enum Error {
         root: PathBuf,
         /// Transport or process failure.
         message: String,
+    },
+    /// The shell found no server to run, or no program the server needs (a `node` script
+    /// without `node`). Starting it again fails the same way until someone installs it.
+    #[error("Cannot start {} on {host:?} in {root}: {output}", .family.server())]
+    NotInstalled {
+        /// Host whose login environment was searched.
+        host: Host,
+        /// The worktree the server was started in.
+        root: PathBuf,
+        /// The server that was asked for.
+        family: Family,
+        /// What the shell said it could not find.
+        output: String,
     },
     /// Malformed or oversized input from the server.
     #[error("Invalid language-server message: {0}")]

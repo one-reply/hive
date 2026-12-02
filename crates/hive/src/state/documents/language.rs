@@ -13,6 +13,8 @@ mod diagnostics;
 #[cfg(test)]
 mod diagnostics_tests;
 #[cfg(test)]
+mod missing_server_tests;
+#[cfg(test)]
 mod relocation_tests;
 #[cfg(test)]
 mod trust_tests;
@@ -46,6 +48,12 @@ pub(crate) enum LanguageStatus {
     Preview,
     Starting,
     Ready,
+    /// The shell found no server to start; starting it again fails until it is installed.
+    NotInstalled {
+        family: Family,
+        /// What the shell said it could not find.
+        output: String,
+    },
     /// The server stopped; the message says why.
     Failed(String),
 }
@@ -55,10 +63,16 @@ impl LanguageStatus {
         supported: bool,
         enabled: bool,
         pinned: bool,
-        session: Option<(Option<String>, bool)>,
+        session: Option<(Option<&language_service::Error>, bool)>,
     ) -> Self {
         match session {
-            Some((Some(error), _)) => Self::Failed(error),
+            Some((Some(language_service::Error::NotInstalled { family, output, .. }), _)) => {
+                Self::NotInstalled {
+                    family: *family,
+                    output: output.clone(),
+                }
+            }
+            Some((Some(error), _)) => Self::Failed(error.to_string()),
             Some((None, true)) => Self::Ready,
             Some((None, false)) => Self::Starting,
             None if !supported => Self::Unsupported,
@@ -75,7 +89,7 @@ pub(crate) struct LanguageSession {
     pub root: PathBuf,
     pub family: Family,
     pub capabilities: Option<ServerCapabilities>,
-    pub error: Option<String>,
+    pub error: Option<language_service::Error>,
     pub diagnostics: HashMap<String, diagnostics::Publication>,
     diagnostics_limited: bool,
     client: Session,
@@ -196,7 +210,7 @@ impl LanguageSession {
                             }
                             Event::Failed(error) => {
                                 this.capabilities = None;
-                                this.error = Some(error.to_string());
+                                this.error = Some(error);
                                 this.reset_sync_state();
                             }
                             Event::Diagnostics(params) => {
@@ -214,7 +228,9 @@ impl LanguageSession {
                 this.capabilities = None;
                 this.reset_sync_state();
                 if this.error.is_none() {
-                    this.error = Some("Language server stopped. Retry to reconnect.".into());
+                    this.error = Some(language_service::Error::Unavailable(
+                        "stopped; retry to reconnect",
+                    ));
                 }
                 cx.notify();
             });
@@ -416,7 +432,7 @@ impl Document {
     pub(crate) fn language_status(&self, cx: &App) -> LanguageStatus {
         let session = self.language.as_ref().map(|session| {
             let session = session.read(cx);
-            (session.error.clone(), session.capabilities.is_some())
+            (session.error.as_ref(), session.capabilities.is_some())
         });
         LanguageStatus::new(
             Family::for_path(&self.path).is_some(),
@@ -523,7 +539,7 @@ impl Document {
                 }
                 Err(error) => {
                     tracing::warn!(%error, "language buffer synchronization failed");
-                    session.error = Some(error.to_string());
+                    session.error = Some(error);
                     session.capabilities = None;
                     session.diagnostics.clear();
                     cx.notify();
@@ -581,7 +597,7 @@ fn synchronizes_buffers(sync: Option<&TextDocumentSyncCapability>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{LanguageStatus, synchronizes_buffers};
+    use super::{Family, LanguageStatus, language_service, synchronizes_buffers};
     use lsp_types::{
         TextDocumentSyncCapability as Sync, TextDocumentSyncKind as Kind, TextDocumentSyncOptions,
     };
@@ -616,9 +632,23 @@ mod tests {
             LanguageStatus::new(true, true, true, Some((None, true))),
             Ready
         );
+        let gone = language_service::Error::Unavailable("gone");
         assert_eq!(
-            LanguageStatus::new(true, true, true, Some((Some("gone".into()), true))),
-            Failed("gone".into())
+            LanguageStatus::new(true, true, true, Some((Some(&gone), true))),
+            Failed("Language server unavailable: gone".into())
+        );
+        let missing = language_service::Error::NotInstalled {
+            host: hive_core::host::Host::Local,
+            root: "/work".into(),
+            family: Family::TypeScript,
+            output: "exec: typescript-language-server: not found".into(),
+        };
+        assert_eq!(
+            LanguageStatus::new(true, true, true, Some((Some(&missing), false))),
+            NotInstalled {
+                family: Family::TypeScript,
+                output: "exec: typescript-language-server: not found".into(),
+            }
         );
     }
 }

@@ -3,6 +3,7 @@ use super::*;
 use crate::state::documents::LanguageStatus;
 use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::component::{tag::Tag, tooltip::Tooltip};
+use hive_core::language_service::Family;
 
 const DISABLED: &str = "Language servers and formatters are off. They run code the worktree \
                         controls: node_modules binaries, build scripts, proc macros. Click to \
@@ -59,6 +60,13 @@ fn render_status(
             Lucide::Play,
             ButtonLook::Soft(theme.info),
         ),
+        LanguageStatus::NotInstalled { family, output } => (
+            "Server not installed",
+            not_installed(family, &output).into(),
+            Action::Retry,
+            Lucide::PackageX,
+            ButtonLook::Soft(theme.warning),
+        ),
         LanguageStatus::Failed(error) => (
             "Retry tools",
             error.into(),
@@ -78,6 +86,16 @@ fn render_status(
             .on_click(move |_, _, cx| on_action(action, cx))
             .smooth_hover(look, &hover, cx)
             .into_any_element(),
+    )
+}
+
+/// Says which program is missing and how to install it: starting the server again changes
+/// nothing until then, so the click only checks again.
+fn not_installed(family: Family, output: &str) -> String {
+    format!(
+        "Could not start {}: {output}.\n{}\nClick to check again once it is installed.",
+        family.server(),
+        family.install_hint()
     )
 }
 
@@ -126,7 +144,7 @@ fn run(action: Action, document: &Entity<Document>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, LanguageStatus, SteppedSpinner, render_status};
+    use super::{Action, Family, LanguageStatus, SteppedSpinner, not_installed, render_status};
     use gpui_kit::{self as gpui, Context, Modifiers, TestAppContext, Window, div, prelude::*};
     use std::{cell::Cell, rc::Rc};
 
@@ -173,6 +191,13 @@ mod tests {
                 LanguageStatus::Failed("server exited".into()),
                 Some(Action::Retry),
             ),
+            (
+                LanguageStatus::NotInstalled {
+                    family: Family::TypeScript,
+                    output: "not found".into(),
+                },
+                Some(Action::Retry),
+            ),
             (LanguageStatus::Starting, None),
         ] {
             host.update(cx, |host, cx| {
@@ -193,5 +218,32 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("tool-control").is_none());
+    }
+
+    #[test]
+    fn a_missing_server_is_named_with_the_command_that_installs_it() {
+        let tooltip = not_installed(
+            Family::TypeScript,
+            "sh: line 0: exec: typescript-language-server: not found",
+        );
+        assert!(
+            tooltip.starts_with(
+                "Could not start typescript-language-server: sh: line 0: exec: \
+                 typescript-language-server: not found.\n"
+            ),
+            "{tooltip}"
+        );
+        assert!(
+            tooltip.contains("node_modules/.bin, then on PATH"),
+            "{tooltip}"
+        );
+        assert!(
+            tooltip.contains("npm install --global typescript-language-server typescript"),
+            "{tooltip}"
+        );
+        assert!(
+            not_installed(Family::Rust, "exec: rust-analyzer: not found")
+                .contains("rustup component add rust-analyzer")
+        );
     }
 }

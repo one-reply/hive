@@ -25,18 +25,18 @@ impl Render for Harness {
     }
 }
 
-const SERVER: &str = "typescript-language-server";
+pub(super) const SERVER: &str = "typescript-language-server";
 const FORMATTER: &str = "prettier";
 
-struct Worktree {
-    root: PathBuf,
+pub(super) struct Worktree {
+    pub(super) root: PathBuf,
 }
 
 impl Worktree {
     /// A worktree whose `node_modules/.bin` server and formatter record that they ran. The
     /// server never answers, so no session event arrives from its thread mid-test; the
     /// formatter echoes stdin, changing nothing. Neither falls back to an installed tool.
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let root =
             std::env::temp_dir().join(format!("hive-language-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -54,7 +54,7 @@ impl Worktree {
         worktree
     }
 
-    fn marker(&self, tool: &str) -> PathBuf {
+    pub(super) fn marker(&self, tool: &str) -> PathBuf {
         self.root.join(format!("{tool}-ran"))
     }
 
@@ -70,7 +70,7 @@ impl Worktree {
         self.marker(tool).exists()
     }
 
-    fn assert_ran(&self, tool: &str) {
+    pub(super) fn assert_ran(&self, tool: &str) {
         let started = Instant::now();
         while !self.ran(tool) {
             assert!(started.elapsed() < MARKER_DEADLINE, "{tool} never ran");
@@ -85,14 +85,14 @@ impl Drop for Worktree {
     }
 }
 
-struct Opened {
+pub(super) struct Opened {
     store: Entity<Store>,
     documents: Entity<Documents>,
-    document: Entity<Document>,
+    pub(super) document: Entity<Document>,
 }
 
 /// Opens `path` the way `Documents::get` does: register the document, then attach it.
-fn open<'a>(
+pub(super) fn open<'a>(
     cx: &'a mut TestAppContext,
     worktree: &Worktree,
     path: &str,

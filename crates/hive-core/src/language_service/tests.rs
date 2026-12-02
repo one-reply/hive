@@ -556,6 +556,8 @@ fn a_server_that_cannot_start_reports_what_it_printed_and_parents_are_not_search
     let Event::Failed(error) = events.recv_blocking().unwrap() else {
         panic!("a server that exits at once cannot become ready");
     };
+    // It ran and failed: maybe a passing fault, so it is not reported as missing.
+    assert!(matches!(error, Error::Session { .. }), "{error}");
     let message = error.to_string();
     assert!(
         message.contains("error: Unknown binary 'tool' xxx"),
@@ -573,6 +575,54 @@ fn a_server_that_cannot_start_reports_what_it_printed_and_parents_are_not_search
     drop(session);
     while events.recv_blocking().is_ok() {}
     assert!(!nested.join("ran-from-parent").exists());
+}
+
+#[test]
+fn a_server_the_shell_cannot_find_is_not_installed_and_starts_only_when_asked() {
+    // What a worktree without the server, or a Mac without `node`, looks like to the shell
+    // that starts it; the programs carry this process's id, so none of them can exist.
+    let id = std::process::id();
+    for (script, said) in [
+        (
+            format!(
+                "#!/bin/sh\necho start >> starts\nexec hive-test-missing-server-{id} --stdio\n"
+            ),
+            "not found",
+        ),
+        (
+            format!("#!/usr/bin/env hive-test-missing-node-{id}\n"),
+            "No such file or directory",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture
+                .0
+                .join("node_modules/.bin/typescript-language-server"),
+            script,
+        )
+        .unwrap();
+        let (session, events) = Session::start(Host::Local, fixture.0.clone(), Family::TypeScript);
+        let Event::Failed(error) = events.recv_blocking().unwrap() else {
+            panic!("a missing program cannot become ready");
+        };
+        let Error::NotInstalled {
+            family, ref output, ..
+        } = error
+        else {
+            panic!("a missing program is not a crash: {error}");
+        };
+        assert_eq!(family, Family::TypeScript);
+        assert!(output.contains(said), "{output}");
+        assert!(
+            events.recv_blocking().is_err(),
+            "starting again fails the same way until someone installs it"
+        );
+        if fixture.0.join("starts").exists() {
+            assert_eq!(starts(&fixture), 1);
+        }
+        drop(session);
+    }
 }
 
 /// Set by the fixture's script for the test binary it runs as the fake server.
