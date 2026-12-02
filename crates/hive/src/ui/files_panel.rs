@@ -4,7 +4,7 @@ use crate::{
     ui::hover::{ButtonLook, Hover, SmoothButton as _},
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
     button::Button,
     h_flex,
     input::InputState,
@@ -310,6 +310,8 @@ impl Render for FilesPanel {
         let root_paste = panel.clone();
         let root_target = target.clone();
         let refresh_hover = Hover::new("files-refresh", window, cx);
+        let follow_hover = Hover::new("files-follow-agent", window, cx);
+        let following = self.files.read(cx).follows_agent();
         let mut body = v_flex()
             .key_context("FilesPanel")
             .size_full()
@@ -385,6 +387,24 @@ impl Render for FilesPanel {
                                 })
                             })
                             .child(title),
+                    )
+                    .child(
+                        Button::new("files-follow-agent")
+                            .small()
+                            .cursor_pointer()
+                            .icon(Lucide::Bot)
+                            .selected(following)
+                            .disabled(!available)
+                            .tooltip(if following {
+                                "Stop following agents"
+                            } else {
+                                "Follow agents: open the files they change"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.files
+                                    .update(cx, |files, cx| files.toggle_follow_agent(cx));
+                            }))
+                            .smooth_hover(ButtonLook::Ghost, &follow_hover, cx),
                     )
                     .child(
                         Button::new("files-refresh")

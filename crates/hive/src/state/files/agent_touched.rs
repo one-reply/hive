@@ -1,0 +1,197 @@
+//! The files a worktree's agents changed in their current or last turn, marked in the tree and,
+//! while Follow is on, opened as preview tabs that leave the keyboard where it is.
+//!
+//! Claude's hook names each file it edits. Any other agent cannot, so the files whose Git
+//! change differs between the start of its turn and Git's first answer after the turn stand in
+//! for it (`wiki/decisions/agent-touched-files.md` has the trade-offs).
+use super::*;
+use crate::state::agents::{AgentSession, Agents, AgentsEvent};
+use hive_core::agent::{AgentKind, AgentStatus};
+use hive_core::files::decorations::Decoration;
+
+#[derive(Default)]
+pub(super) struct AgentActivity {
+    touched: HashSet<PathBuf>,
+    follow: bool,
+    working: bool,
+    /// Git's badges when a turn of an agent that cannot name its files began.
+    baseline: Option<BTreeMap<PathBuf, Decoration>>,
+    /// That turn is over; Git's next answer settles which files it changed.
+    ending: bool,
+}
+
+impl AgentActivity {
+    /// Notes where the worktree's agents stand. A new turn starts a new set of marks.
+    fn agents(
+        &mut self,
+        working: bool,
+        unnamed: bool,
+        decorations: &BTreeMap<PathBuf, Decoration>,
+    ) -> Transition {
+        let started = working && !self.working;
+        self.working = working;
+        if started {
+            self.touched.clear();
+        }
+        match (unnamed, self.baseline.is_some() && !self.ending) {
+            (true, false) => {
+                self.baseline = Some(decorations.clone());
+                self.ending = false;
+                if started {
+                    Transition::Started
+                } else {
+                    Transition::None
+                }
+            }
+            (false, true) => {
+                self.ending = true;
+                Transition::Ended
+            }
+            _ if started => Transition::Started,
+            _ => Transition::None,
+        }
+    }
+
+    /// Git answered with `decorations`: the files changed since the turn began, new to the
+    /// marks. The first answer after the turn closes it.
+    fn git_answered(&mut self, decorations: &BTreeMap<PathBuf, Decoration>) -> Vec<PathBuf> {
+        let Some(baseline) = &self.baseline else {
+            return Vec::new();
+        };
+        let new: Vec<_> = changed_files(baseline, decorations)
+            .into_iter()
+            .filter(|path| self.touched.insert(path.clone()))
+            .collect();
+        if self.ending {
+            self.baseline = None;
+            self.ending = false;
+        }
+        new
+    }
+
+    /// A hook named `path`; `true` when it was not marked yet.
+    fn reported(&mut self, path: PathBuf) -> bool {
+        self.touched.insert(path)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Transition {
+    None,
+    Started,
+    /// A turn of an agent without hook paths ended; Git should look again.
+    Ended,
+}
+
+/// Whether any of `sessions` works, and whether one that works cannot name the files it
+/// changes: anything but Claude reporting through its hooks.
+fn activity(sessions: &[AgentSession]) -> (bool, bool) {
+    let working = sessions.iter().filter(|s| s.status == AgentStatus::Working);
+    let unnamed = working
+        .clone()
+        .any(|s| s.kind != AgentKind::ClaudeCode || !s.reported);
+    (working.count() > 0, unnamed)
+}
+
+/// Files, not folders, whose own Git change is new or different in `after`.
+fn changed_files(
+    before: &BTreeMap<PathBuf, Decoration>,
+    after: &BTreeMap<PathBuf, Decoration>,
+) -> Vec<PathBuf> {
+    let own = |d: &Decoration| (d.staged, d.unstaged);
+    after
+        .iter()
+        .filter(|(_, d)| d.staged.is_some() || d.unstaged.is_some())
+        .filter(|(path, d)| before.get(*path).map(own) != Some(own(d)))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+impl Files {
+    pub(crate) fn is_agent_touched(&self, path: &Path) -> bool {
+        self.agent.touched.contains(path)
+    }
+
+    pub(crate) fn follows_agent(&self) -> bool {
+        self.agent.follow
+    }
+
+    pub(crate) fn toggle_follow_agent(&mut self, cx: &mut Context<Self>) {
+        self.agent.follow = !self.agent.follow;
+        cx.notify();
+    }
+
+    pub(super) fn agents_event(&mut self, event: &AgentsEvent, cx: &mut Context<Self>) {
+        let AgentsEvent::Touched {
+            host,
+            worktree,
+            path,
+        } = event
+        else {
+            return;
+        };
+        let ours = self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.host == *host && t.path == *worktree);
+        if ours && self.destination_for.is_none() && self.agent.reported(path.clone()) {
+            self.touched(vec![path.clone()], cx);
+        }
+    }
+
+    pub(super) fn agents_changed(&mut self, agents: &Entity<Agents>, cx: &mut Context<Self>) {
+        let Some(target) = self
+            .target
+            .as_ref()
+            .filter(|_| self.destination_for.is_none())
+        else {
+            return;
+        };
+        let (working, unnamed) = activity(agents.read(cx).sessions(&target.host, &target.path));
+        match self.agent.agents(working, unnamed, &self.decorations) {
+            Transition::None => {}
+            Transition::Started => cx.notify(),
+            Transition::Ended => {
+                let git = AppState::get(cx).git.clone();
+                cx.defer(move |cx| git.update(cx, |git, cx| git.refresh(false, cx)));
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn git_answered(
+        &mut self,
+        decorations: &BTreeMap<PathBuf, Decoration>,
+        cx: &mut Context<Self>,
+    ) {
+        let new = self.agent.git_answered(decorations);
+        if !new.is_empty() {
+            self.touched(new, cx);
+        }
+    }
+
+    /// The user looked at the file in its editor, so it no longer needs the mark.
+    pub(super) fn seen(&mut self, path: &Path) {
+        self.agent.touched.remove(path);
+    }
+
+    fn touched(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(target) = self.target.clone().filter(|_| self.agent.follow) {
+            let documents = AppState::get(cx).documents.clone();
+            for path in paths {
+                let request = OpenFile {
+                    target: target.clone(),
+                    path,
+                    position: None,
+                    preview: true,
+                    placement: Default::default(),
+                };
+                documents.update(cx, |_, cx| cx.emit(DocumentEvent::Follow(request)));
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests;

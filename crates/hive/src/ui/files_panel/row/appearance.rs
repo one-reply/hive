@@ -15,6 +15,7 @@ pub(super) struct Appearance {
     pub missing: bool,
     pub ignored: bool,
     pub dirty: bool,
+    pub agent_touched: bool,
     pub decoration: Option<Decoration>,
     pub highlights: Vec<(Range<usize>, HighlightStyle)>,
     pub chevron_turn: f32,
@@ -118,6 +119,14 @@ impl Appearance {
                         .size(rems(5. * scale / 16.))
                         .rounded_full()
                         .bg(foreground),
+                )
+            })
+            .when(self.agent_touched, |row| {
+                row.child(
+                    Icon::new(Lucide::Bot)
+                        .flex_none()
+                        .size(rems(ICON_SIZE * scale / 16.))
+                        .text_color(cx.theme().muted_foreground),
                 )
             })
             .when_some(self.decoration.as_ref(), |row, decoration| {

@@ -11,6 +11,7 @@ use hive_core::{
     files::{decorations::Decoration, tree::Node},
     settings::FilesSettings,
 };
+mod agent_touched;
 pub(crate) mod content_search;
 mod listing;
 mod mutations;
@@ -75,6 +76,7 @@ pub(crate) struct Files {
     _read: Option<Task<()>>,
     /// Re-lists the open directories; runs only while the navigator is on screen.
     _poll: Option<Task<()>>,
+    agent: agent_touched::AgentActivity,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,6 +90,7 @@ impl Files {
     ) -> Self {
         let app = AppState::get(cx);
         let (store, git, documents) = (app.store.clone(), app.git.clone(), app.documents.clone());
+        let agents = app.agents.clone();
         let settings = store.read(cx).state.settings.files.clone();
         // A status already read for this worktree will not be announced again.
         let known_decorations =
@@ -129,18 +132,24 @@ impl Files {
                     cx.notify();
                 }
             }),
-            cx.subscribe(&git, |this, _, event, cx| {
+            cx.subscribe(&git, |this, git, event, cx| {
+                let GitEvent::Refreshed { target, changed } = event else {
+                    return;
+                };
+                if this.target.as_ref() != Some(target) {
+                    return;
+                }
+                // Emitted before the observer above runs, so the badges are read here.
+                if let Some(badges) = tracking::badges(&git.read(cx).tracking(Some(target))) {
+                    this.git_answered(&badges, cx);
+                }
                 // An unchanged status leaves the listing to Files' own poll.
-                if let GitEvent::Refreshed {
-                    target,
-                    changed: true,
-                } = event
-                    && this.target.as_ref() == Some(target)
-                    && this.visible
-                {
+                if *changed && this.visible {
                     this.refresh(cx);
                 }
             }),
+            cx.subscribe(&agents, |this, _, event, cx| this.agents_event(event, cx)),
+            cx.observe(&agents, |this, agents, cx| this.agents_changed(&agents, cx)),
             cx.subscribe(&documents, |this, documents, event, cx| {
                 if this.destination_for.is_some() {
                     return;
@@ -160,6 +169,10 @@ impl Files {
                     DocumentEvent::Activated(target, path)
                     | DocumentEvent::Focused(target, path) => {
                         if this.target.as_ref() == Some(target) {
+                            // Focus, not a tab switch: Follow itself switches tabs.
+                            if matches!(event, DocumentEvent::Focused(..)) {
+                                this.seen(path);
+                            }
                             recent::remember(&mut this.recent, path);
                             this.active = Some(path.clone());
                             if this.settings.auto_reveal {
@@ -179,7 +192,8 @@ impl Files {
                     DocumentEvent::OpenReviewed(_)
                     | DocumentEvent::Open(_)
                     | DocumentEvent::External(_, _, _)
-                    | DocumentEvent::AgentDraft(_, _, _) => return,
+                    | DocumentEvent::AgentDraft(_, _, _)
+                    | DocumentEvent::Follow(_) => return,
                 };
                 if this.target.as_ref() != Some(target) {
                     return;
@@ -230,6 +244,7 @@ impl Files {
             transfer: None,
             _read: None,
             _poll: None,
+            agent: Default::default(),
             _subscriptions: subscriptions,
         };
         if this.destination_for.is_none() {
@@ -282,6 +297,7 @@ impl Files {
             transfer: None,
             _read: None,
             _poll: None,
+            agent: Default::default(),
             _subscriptions: Vec::new(),
         };
         this.rebuild(cx);

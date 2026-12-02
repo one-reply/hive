@@ -35,6 +35,7 @@ pub(super) fn render(
     };
     let ignored = state.ignored.contains(&path);
     let dirty = state.dirty.contains(&path);
+    let agent_touched = state.is_agent_touched(&path);
     let decoration = settings
         .git_decorations
         .then(|| state.decorations.get(&path))
@@ -78,6 +79,7 @@ pub(super) fn render(
         &path,
         decoration.as_ref(),
         dirty,
+        agent_touched,
         ignored,
         missing,
         unsupported,
@@ -94,6 +96,7 @@ pub(super) fn render(
         missing,
         ignored,
         dirty,
+        agent_touched,
         decoration,
         highlights,
         chevron_turn,
@@ -275,6 +278,7 @@ fn description(
     path: &Path,
     status: Option<&Decoration>,
     dirty: bool,
+    agent_touched: bool,
     ignored: bool,
     missing: bool,
     unsupported: bool,
@@ -297,6 +301,9 @@ fn description(
     }
     if dirty {
         value.push_str("\nUnsaved changes in editor");
+    }
+    if agent_touched {
+        value.push_str("\nChanged by an agent");
     }
     if ignored {
         value.push_str("\nIgnored by Git");

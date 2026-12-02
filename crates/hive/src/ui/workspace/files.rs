@@ -203,6 +203,14 @@ impl Workspace {
                         }
                     }
                     DocumentEvent::Open(request) => this.open_file(request.clone(), window, cx),
+                    DocumentEvent::Follow(request) => {
+                        // Only into a project already on screen: Follow never switches projects.
+                        let project = (request.target.host.clone(), request.target.project.clone());
+                        if let Some(center) = this.centers.get_mut(&project) {
+                            center.show_file_in_background(request.clone(), window, cx);
+                            this.save_center(&project, window, cx);
+                        }
+                    }
                     DocumentEvent::External(target, path, position) => {
                         crate::ui::editor_panel::source_preview::open(
                             target.clone(),
