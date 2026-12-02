@@ -22,7 +22,8 @@ struct Line {
 impl Line {
     /// The preview clips multiline matches; navigation needs their original end.
     fn add(&mut self, range: Range<usize>) {
-        if range.start < self.end {
+        // Non-empty matches never overlap, so a byte-limited preview can show at most this many.
+        if range.start < self.end && self.ranges.len() < PREVIEW_MAX_BYTES {
             self.ranges
                 .push(range.start - self.start..range.end - self.start);
         }
@@ -127,4 +128,29 @@ fn preview(line: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
         })
         .collect();
     (format!("{prefix}{}{suffix}", &line[from..to]), shifted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_lines_keep_only_ranges_that_could_fit_the_preview() {
+        let text = "x".repeat(4 * PREVIEW_MAX_BYTES);
+        let mut line = Line {
+            start: 0,
+            number: 0,
+            end: text.len(),
+            ranges: Vec::new(),
+        };
+        for start in 0..text.len() {
+            line.add(start..start + 1);
+        }
+        assert_eq!(line.ranges.len(), PREVIEW_MAX_BYTES);
+        let row = line.finish(&text).unwrap();
+        assert_eq!(
+            row.ranges,
+            (0..PREVIEW_MAX_BYTES).map(|p| p..p + 1).collect::<Vec<_>>()
+        );
+    }
 }

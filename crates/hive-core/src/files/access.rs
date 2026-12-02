@@ -71,7 +71,7 @@ impl<'a> Access<'a> {
         scope: &super::exclusions::Scope,
     ) -> Result<FileIndex, FileError> {
         if self.host.is_local() {
-            scope.list_local(self, root)
+            super::listing::list_local(self.host, root, self.cancellation, scope)
         } else {
             crate::remote::search_index(self.host, root, scope.clone(), self.cancellation)
         }

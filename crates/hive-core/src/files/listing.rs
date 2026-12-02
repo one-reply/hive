@@ -1,6 +1,6 @@
-use super::{FileError, io_error, resolve};
+use super::{FileError, exclusions::Scope, io_error, resolve};
 use crate::{command, host::Host};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -78,8 +78,16 @@ pub fn list_files(
     if !host.is_local() {
         return crate::remote::list_files(host, root, cancellation);
     }
+    list_local(host, root, cancellation, &Scope::default())
+}
+
+pub(super) fn list_local(
+    host: &Host,
+    root: &Path,
+    cancellation: &command::Cancellation,
+    scope: &Scope,
+) -> Result<FileIndex, FileError> {
     resolve(host, root, Path::new(""))?;
-    let mut result = FileIndex::default();
     if is_git_worktree(host, root, cancellation)? {
         let listed = git_paths(
             host,
@@ -93,19 +101,36 @@ pub fn list_files(
             ],
             cancellation,
         )?;
-        for bytes in nul_separated(&listed) {
-            if !add(&mut result, path_from(bytes)) {
-                break;
-            }
+        let mut result = index_git_paths(&listed, scope, root, cancellation)?;
+        drop(listed);
+        if scope.include_ignored && !result.truncated {
+            append_ignored(
+                host,
+                root,
+                &mut result,
+                |path| scope.excludes(path),
+                cancellation,
+            )?;
         }
-        result.paths.sort();
-        result.paths.dedup();
         return Ok(result);
     }
+    walk_plain(scope, |directory| {
+        check_cancelled(root, cancellation)?;
+        list_directory(host, root, directory)
+    })
+}
+
+fn walk_plain(
+    scope: &Scope,
+    mut list: impl FnMut(&Path) -> Result<Vec<Entry>, FileError>,
+) -> Result<FileIndex, FileError> {
+    let mut result = FileIndex::default();
     let mut pending = vec![PathBuf::new()];
     while let Some(directory) = pending.pop() {
-        check_cancelled(root, cancellation)?;
-        for entry in list_directory(host, root, &directory)? {
+        for entry in list(&directory)? {
+            if scope.excludes(&entry.path) {
+                continue;
+            }
             if entry.directory {
                 pending.push(entry.path);
             } else if !entry.unsupported && !add(&mut result, entry.path) {
@@ -116,6 +141,24 @@ pub fn list_files(
     }
     result.paths.sort();
     Ok(result)
+}
+
+fn index_git_paths(
+    listed: &[u8],
+    scope: &Scope,
+    root: &Path,
+    cancellation: &command::Cancellation,
+) -> Result<FileIndex, FileError> {
+    let mut index = FileIndex::default();
+    for path in nul_separated(listed).map(path_from) {
+        check_cancelled(root, cancellation)?;
+        if !scope.excludes(path) && !add(&mut index, path.to_owned()) {
+            break;
+        }
+    }
+    index.paths.sort();
+    index.paths.dedup();
+    Ok(index)
 }
 
 /// Append a local Git worktree's ignored files to `index`, behind the files it already holds,
@@ -133,6 +176,16 @@ pub fn add_ignored_files(
     if !host.is_local() || index.truncated || !is_git_worktree(host, root, cancellation)? {
         return Ok(());
     }
+    append_ignored(host, root, index, skip, cancellation)
+}
+
+fn append_ignored(
+    host: &Host,
+    root: &Path,
+    index: &mut FileIndex,
+    skip: impl Fn(&Path) -> bool,
+    cancellation: &command::Cancellation,
+) -> Result<(), FileError> {
     // `--directory` names a wholly ignored folder once instead of every file in it.
     let listed = git_paths(
         host,
@@ -150,18 +203,20 @@ pub fn add_ignored_files(
     let mut folders = Vec::new();
     let mut room = true;
     for bytes in nul_separated(&listed) {
+        check_cancelled(root, cancellation)?;
         let folder = bytes.strip_suffix(b"/");
         let path = path_from(folder.unwrap_or(bytes));
-        if skip(&path) {
+        if skip(path) {
             continue;
         }
         if folder.is_some() {
-            folders.push(path);
-        } else if !add(index, path) {
+            folders.push(path.to_owned());
+        } else if !add(index, path.to_owned()) {
             room = false;
             break;
         }
     }
+    drop(listed);
     while room && let Some(folder) = folders.pop() {
         check_cancelled(root, cancellation)?;
         // One unreadable build folder must not hide the rest of the worktree from search.
@@ -237,8 +292,8 @@ fn nul_separated(output: &[u8]) -> impl Iterator<Item = &[u8]> {
     output.split(|b| *b == 0).filter(|bytes| !bytes.is_empty())
 }
 
-fn path_from(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec()))
+fn path_from(bytes: &[u8]) -> &Path {
+    Path::new(std::ffi::OsStr::from_bytes(bytes))
 }
 
 fn check_cancelled(root: &Path, cancellation: &command::Cancellation) -> Result<(), FileError> {
@@ -252,5 +307,54 @@ fn listing_error(root: &Path, message: impl ToString) -> FileError {
     FileError::Listing {
         path: root.into(),
         message: message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::exclusions::Exclusions;
+    use std::io::Write;
+
+    #[test]
+    fn excluded_git_paths_do_not_consume_the_index_budget() {
+        let scope = Scope::new(Exclusions::new(&["vendor".into()]).0, false);
+        let mut listed = Vec::new();
+        for i in 0..INDEX_LIMIT {
+            write!(listed, "vendor/{i}\0").unwrap();
+        }
+        listed.extend_from_slice(b"z.rs\0");
+        let index =
+            index_git_paths(&listed, &scope, Path::new("/work"), &Default::default()).unwrap();
+        assert_eq!(index.paths, [PathBuf::from("z.rs")]);
+        assert!(!index.truncated);
+    }
+
+    #[test]
+    fn filtering_excluded_git_paths_honors_cancellation() {
+        let scope = Scope::new(Exclusions::new(&["vendor".into()]).0, false);
+        let cancellation = command::Cancellation::default();
+        cancellation.cancel();
+        assert!(matches!(
+            index_git_paths(b"vendor/a\0", &scope, Path::new("/work"), &cancellation),
+            Err(FileError::Listing { .. })
+        ));
+    }
+
+    #[test]
+    fn a_plain_search_root_never_reads_an_excluded_directory() {
+        let scope = Scope::new(Exclusions::new(&["node_modules".into()]).0, false);
+        let index = walk_plain(&scope, |directory| {
+            assert_eq!(directory, Path::new(""));
+            Ok([("source.js", false), ("node_modules", true)]
+                .map(|(name, directory)| Entry {
+                    path: name.into(),
+                    directory,
+                    unsupported: false,
+                })
+                .into())
+        })
+        .unwrap();
+        assert_eq!(index.paths, [PathBuf::from("source.js")]);
     }
 }
