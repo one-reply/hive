@@ -59,4 +59,4 @@ replace their MPL terms.
 
 ## Hosting provider icons
 
-GitHub and GitLab marks are from [Simple Icons](https://github.com/simple-icons/simple-icons), under CC0-1.0. The license is included in `licenses/SimpleIcons.txt`. Brand names and marks belong to their respective owners.
+GitHub and GitLab marks are from [Simple Icons](https://github.com/simple-icons/simple-icons), under [CC0-1.0](licenses/simple-icons-CC0.txt). Brand names and marks belong to their respective owners.
