@@ -187,6 +187,10 @@ impl Document {
     pub(super) fn refresh_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.loading = true;
         let (target, path) = (self.target.clone(), self.path.clone());
+        let previous = self
+            .content
+            .preview()
+            .and_then(|preview| preview.disk.clone());
         let svg = matches!(self.content, Content::Svg { .. });
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let result =
@@ -194,7 +198,11 @@ impl Document {
                     let bytes = files::Access::new(&target.host, cancellation)
                         .image(&target.path, &path)?;
                     let source = svg.then(|| Snapshot::parse(&path, &bytes));
-                    Ok::<_, files::FileError>((Arc::<[u8]>::from(bytes), source))
+                    // Keep the disk snapshot and the decoder on the same allocation across polls.
+                    let bytes = previous
+                        .filter(|saved| saved.as_ref() == bytes.as_slice())
+                        .unwrap_or_else(|| Arc::from(bytes));
+                    Ok::<_, files::FileError>((bytes, source))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -325,8 +333,12 @@ fn device_viewport(size: Size<Pixels>, scale: f32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, ImagePreview, PreviewState, SvgMode, device_viewport};
-    use gpui_kit::{RenderImage, px, size};
+    use super::{
+        Content, Document, ImagePreview, OpenFile, PreviewState, Store, SvgMode, Target,
+        device_viewport,
+    };
+    use gpui_kit as gpui;
+    use gpui_kit::{AppContext as _, EmptyView, RenderImage, TestAppContext, WeakEntity, px, size};
     use std::path::Path;
     use std::sync::Arc;
 
@@ -395,5 +407,65 @@ mod tests {
         preview.complete(preview.generation, Ok((image, false)));
         drop(preview.invalidate());
         assert!(weak.upgrade().is_none());
+    }
+
+    #[gpui::test]
+    fn polling_a_raster_shares_unchanged_source_bytes_and_releases_replaced_ones(
+        cx: &mut TestAppContext,
+    ) {
+        let root = std::env::temp_dir().join(format!("hive-raster-refresh-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let path = root.join("image.bmp");
+        ::image::RgbImage::new(1024, 1024).save(&path).unwrap();
+        cx.update(gpui::init);
+        let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+        let document = cx.update(|window, cx| {
+            let store = cx.new(Store::with_held_recovery);
+            let request = OpenFile {
+                target: Target {
+                    host: hive_core::host::Host::Local,
+                    project: root.clone(),
+                    path: root.clone(),
+                },
+                path: "image.bmp".into(),
+                position: None,
+                preview: false,
+                placement: Default::default(),
+            };
+            cx.new(|cx| {
+                Document::isolated_for_test(request, store, WeakEntity::new_invalid(), window, cx)
+            })
+        });
+        let refresh = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| document.update(cx, |d, cx| d.refresh(window, cx)));
+            cx.run_until_parked();
+        };
+        let source = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let preview = document.read(cx).content.preview().unwrap();
+                assert!(matches!(preview.state, PreviewState::Ready { .. }));
+                let disk = preview.disk.as_ref().unwrap();
+                let input = preview.input.as_ref().unwrap();
+                assert!(
+                    Arc::ptr_eq(disk, input),
+                    "retained two copies of {} encoded bytes",
+                    disk.len()
+                );
+                Arc::downgrade(disk)
+            })
+        };
+        refresh(cx);
+        let first = source(cx);
+        refresh(cx);
+        assert!(first.ptr_eq(&source(cx)));
+        ::image::RgbImage::new(32, 32).save(&path).unwrap();
+        refresh(cx);
+        let second = source(cx);
+        assert!(first.upgrade().is_none());
+        std::fs::remove_file(&path).unwrap();
+        refresh(cx);
+        assert!(second.upgrade().is_none());
+        std::fs::remove_dir(root).unwrap();
     }
 }
