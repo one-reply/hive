@@ -43,7 +43,7 @@ impl Gutter {
 
     fn source(&self, cx: &App) -> Option<(Baseline, Rope)> {
         let doc = self.doc.read(cx);
-        if !doc.visible || doc.base.is_none() || doc.content.shows_image() {
+        if !doc.visible || doc.base.is_none() || doc.content.shows_preview() {
             return None;
         }
         let Tracking::Status(status) = self.git.read(cx).tracking(Some(&doc.target)) else {

@@ -22,7 +22,7 @@ mod packages;
 mod relocation;
 mod selection_highlights;
 pub(crate) use blame::LineBlame;
-pub(crate) use image::{Content, PreviewState, SvgMode};
+pub(crate) use image::{Content, PreviewMode, PreviewState};
 pub(crate) use io::{Changes, SaveBlocker};
 pub(crate) use navigation::{STICKY_BORDER_WIDTH, sticky_row_limit};
 pub(crate) use packages::PackageRow;

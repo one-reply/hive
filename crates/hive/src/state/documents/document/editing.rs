@@ -236,7 +236,7 @@ impl Document {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.loading || self.path_busy || self.base.is_none() || self.content.shows_image() {
+        if self.loading || self.path_busy || self.base.is_none() || self.content.shows_preview() {
             return;
         }
         if self.selection_commands.native_multiple || self.selection_commands.occurrence_count > 1 {

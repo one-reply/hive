@@ -1,7 +1,7 @@
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::{
     app::AppState,
-    state::documents::{Content, Document, OpenFile, SvgMode},
+    state::documents::{Content, Document, OpenFile, PreviewMode},
     state::git::{FileChanges, Git},
 };
 use gpui_kit::assets::IconName as Lucide;
@@ -25,6 +25,7 @@ mod focus_tests;
 mod image_preview;
 mod install_dialog;
 mod line;
+mod markdown_preview;
 pub(crate) use line::goto_line;
 pub(crate) mod import_menu;
 mod language_assist;
@@ -384,7 +385,7 @@ impl EditorPanel {
 impl EventEmitter<PanelEvent> for EditorPanel {}
 impl Focusable for EditorPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.document.read(cx).content.shows_image() {
+        if self.document.read(cx).content.shows_preview() {
             return self.image_focus.clone();
         }
         self.document.read(cx).editor.read(cx).focus_handle(cx)

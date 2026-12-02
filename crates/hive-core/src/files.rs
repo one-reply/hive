@@ -28,6 +28,7 @@ pub use mutations::{
     paste_name, relocated_path,
 };
 pub mod location;
+pub mod markdown;
 pub mod recovery;
 #[cfg(feature = "desktop")]
 pub mod search;

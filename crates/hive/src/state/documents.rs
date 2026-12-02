@@ -19,7 +19,7 @@ mod source_preview;
 mod workspace_symbols;
 pub(crate) use document::FormatterSetup;
 pub(crate) use document::{
-    Changes, Content, Document, Indentation, PackageRow, PreviewState, SaveBlocker, SvgMode,
+    Changes, Content, Document, Indentation, PackageRow, PreviewMode, PreviewState, SaveBlocker,
 };
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
 pub(crate) use gutter::Gutter;

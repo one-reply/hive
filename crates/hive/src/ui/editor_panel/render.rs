@@ -27,7 +27,8 @@ impl Render for EditorPanel {
             .map(|error| error.message().to_owned())
             .or_else(|| document.format_error.clone());
         let conflict = document.conflict.is_some();
-        let shows_image = document.content.shows_image();
+        let shows_preview = document.content.shows_preview();
+        let shows_markdown = document.content.shows_markdown();
         let svg_mode = match document.content {
             Content::Svg { mode, .. } => Some(mode),
             _ => None,
@@ -117,7 +118,7 @@ impl Render for EditorPanel {
             )
             // Only an image has no editor to hold the keyboard. Tracked for text too, a click on
             // the toolbar's empty space would take the keyboard from the editor.
-            .when(shows_image, |panel| panel.track_focus(&self.image_focus))
+            .when(shows_preview, |panel| panel.track_focus(&self.image_focus))
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -186,6 +187,9 @@ impl Render for EditorPanel {
                     }))
                     .smooth_hover(ButtonLook::Outline, &conflict_hover, cx),
             );
+        }
+        if shows_markdown {
+            return body.child(markdown_preview::render(&self.document, cx));
         }
         if let Some(image) = image {
             let document = self.document.downgrade();

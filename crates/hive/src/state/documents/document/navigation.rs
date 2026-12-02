@@ -44,7 +44,7 @@ impl Document {
             self.pending_position = Some(location);
             return;
         }
-        self.set_svg_mode(SvgMode::Code, window, cx);
+        self.set_preview_mode(PreviewMode::Code, window, cx);
         self.selection_commands = Default::default();
         let (selection, text) = self.editor.update(cx, |editor, cx| {
             match location {

@@ -1,5 +1,5 @@
 //! The editor header bar: compact file/symbol breadcrumbs, when Settings → Editor shows them,
-//! then the controls of what kind of file this is (Preview and Code of an SVG).
+//! then the controls of what kind of file this is (Preview and Code of an SVG or Markdown).
 //! Everything about the file's tools (problems, language server, dependency versions, Format,
 //! Git changes) is in the status bar (`status`); Prepare agent draft is in the editor's
 //! context menu.
@@ -49,27 +49,25 @@ pub(super) fn render(
     )
 }
 
-/// `None` for a file that is not an SVG.
+/// `None` for a file that has no rendered form.
 fn file_controls(
     document: &Entity<Document>,
     ready: bool,
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
 ) -> Option<Div> {
-    let Content::Svg { mode, .. } = document.read(cx).content else {
-        return None;
-    };
+    let mode = document.read(cx).content.preview_mode()?;
     Some(
         h_flex()
             .debug_selector(|| "editor-toolbar-actions".into())
             .flex_none()
             .items_center()
-            .child(svg_mode_switch(mode, ready, window, cx)),
+            .child(preview_mode_switch(mode, ready, window, cx)),
     )
 }
 
-fn svg_mode_switch(
-    current: SvgMode,
+fn preview_mode_switch(
+    current: PreviewMode,
     ready: bool,
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
@@ -85,15 +83,15 @@ fn svg_mode_switch(
         .border_color(theme.border)
         .bg(theme.muted);
 
-    [SvgMode::Preview, SvgMode::Code]
+    [PreviewMode::Preview, PreviewMode::Code]
         .into_iter()
         .fold(track, |track, mode| {
             let (id, label) = match mode {
-                SvgMode::Preview => ("svg-preview", "Preview"),
-                SvgMode::Code => ("svg-code", "Code"),
+                PreviewMode::Preview => ("file-preview", "Preview"),
+                PreviewMode::Code => ("file-code", "Code"),
             };
             let selected = current == mode;
-            let enabled = mode == SvgMode::Preview || ready;
+            let enabled = mode == PreviewMode::Preview || ready;
             let hover = Hover::new(id, window, cx).enabled(enabled);
             track.child(
                 Button::new(id)
@@ -105,8 +103,8 @@ fn svg_mode_switch(
                     .disabled(!enabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.document
-                            .update(cx, |d, cx| d.set_svg_mode(mode, window, cx));
-                        if mode == SvgMode::Preview {
+                            .update(cx, |d, cx| d.set_preview_mode(mode, window, cx));
+                        if mode == PreviewMode::Preview {
                             this.image_focus.focus(window, cx);
                         }
                     }))
@@ -224,6 +222,13 @@ mod tests {
             "at the end, not the start"
         );
         assert!(controls.right() <= bar.right());
+    }
+
+    #[gpui::test]
+    fn markdown_gets_the_preview_switch(cx: &mut TestAppContext) {
+        let (_, cx) = open("docs/README.md", false, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("editor-toolbar-actions").is_some());
     }
 
     #[gpui::test]
