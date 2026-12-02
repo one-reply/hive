@@ -16,6 +16,7 @@ use gpui_kit::*;
 mod actions;
 mod agent_context;
 mod blame;
+mod change;
 pub(crate) mod close;
 mod context_menu;
 mod editing;
@@ -68,6 +69,8 @@ actions!(
         WorkspaceSymbols,
         NextChange,
         PreviousChange,
+        ShowChange,
+        RevertChange,
         RenameSymbol,
         FindReferences,
         ShowProblems,
@@ -104,7 +107,7 @@ impl SavedTab {
 
 pub(crate) struct EditorPanel {
     pub document: Entity<Document>,
-    _gutter: Entity<crate::state::documents::Gutter>,
+    gutter: Entity<crate::state::documents::Gutter>,
     gutter_marks: GutterDecorationCollection,
     saved_tab: SavedTab,
     area: WeakEntity<DockArea>,
@@ -119,6 +122,7 @@ pub(crate) struct EditorPanel {
     package_hover: packages::LensHover,
     advisories: Option<packages::AdvisoryMenu>,
     peek: Option<peek::Peek>,
+    change_card: Option<change::ChangeCard>,
     _peek: Option<Task<()>>,
     import_scroll: ScrollHandle,
     signature: Option<crate::state::documents::CallSignature>,
@@ -257,6 +261,7 @@ impl EditorPanel {
                     }
                     this.peek = None;
                     this._peek = None;
+                    this.change_card = None;
                     this.last_position = position;
                     this.close_blame_card(cx);
                     this._position = Some(cx.spawn(async |this, cx| {
@@ -294,7 +299,7 @@ impl EditorPanel {
         };
         Self {
             document,
-            _gutter: gutter,
+            gutter,
             gutter_marks: markers,
             saved_tab,
             area,
@@ -309,6 +314,7 @@ impl EditorPanel {
             package_hover: packages::LensHover::default(),
             advisories: None,
             peek: None,
+            change_card: None,
             _peek: None,
             import_scroll: ScrollHandle::new(),
             signature: None,

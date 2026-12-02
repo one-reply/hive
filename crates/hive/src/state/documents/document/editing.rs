@@ -305,6 +305,31 @@ impl Document {
         })
         .detach();
     }
+
+    /// Puts a changed block's committed text back as one undo step.
+    pub(crate) fn revert_change(
+        &mut self,
+        change: &crate::state::documents::Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loading || self.path_busy || self.base.is_none() || self.content.shows_preview() {
+            return;
+        }
+        let text = self.editor.read(cx).text();
+        let range = change.range.clone();
+        if range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return;
+        }
+        let original = change.original.clone();
+        self.editor.update(cx, |e, cx| {
+            e.set_selected_range(range, cx);
+            e.replace(original, window, cx)
+        });
+    }
 }
 
 fn apply_edit(

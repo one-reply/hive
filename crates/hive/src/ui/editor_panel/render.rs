@@ -84,6 +84,10 @@ impl Render for EditorPanel {
             .on_action(
                 cx.listener(|this, _: &NextChange, window, cx| this.jump_change(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowChange, window, cx| this.show_change(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &RevertChange, window, cx| this.revert_change(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &PreviousChange, window, cx| {
                 this.jump_change(false, window, cx)
             }))
@@ -236,6 +240,7 @@ impl Render for EditorPanel {
             editor.clone(),
             self.blame_fade.clone(),
         );
+        let gutter = self.gutter.clone();
         let selection_document = self.document.clone();
         let body = editing::bind(body, cx);
         import_menu::keys(body, &self.document, cx)
@@ -257,8 +262,9 @@ impl Render for EditorPanel {
                         Editor::new(&editor)
                             .readonly(!ready)
                             .bordered(false)
-                            .capable_context_menu(|menu, offers, _, _| {
-                                context_menu::build(menu, offers)
+                            .capable_context_menu(move |menu, offers, _, cx| {
+                                let changed = gutter.read(cx).change_at_cursor(cx).is_some();
+                                context_menu::build(menu, offers, changed)
                             })
                             .size_full(),
                     )
@@ -275,6 +281,7 @@ impl Render for EditorPanel {
                     .children(self.render_signature(window, cx))
                     .children(self.render_imports(window, cx))
                     .children(self.render_peek(window, cx))
+                    .children(self.render_change_card(window, cx))
                     .children(self.render_advisories()),
             )
     }

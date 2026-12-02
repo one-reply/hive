@@ -219,6 +219,15 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         EDITOR_PANEL_CONTEXT,
         || Box::new(crate::ui::editor_panel::PreviousChange),
     ),
+    workspace_shortcut("Show changed block", "alt-f3", EDITOR_PANEL_CONTEXT, || {
+        Box::new(crate::ui::editor_panel::ShowChange)
+    }),
+    workspace_shortcut(
+        "Revert changed block",
+        "cmd-alt-z",
+        EDITOR_PANEL_CONTEXT,
+        || Box::new(crate::ui::editor_panel::RevertChange),
+    ),
     workspace_shortcut("Next diagnostic", "f8", FILE_EDITOR_INPUT_CONTEXT, || {
         Box::new(crate::ui::editor_panel::NextDiagnostic)
     }),

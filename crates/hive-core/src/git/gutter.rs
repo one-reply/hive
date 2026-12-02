@@ -23,6 +23,8 @@ pub enum Kind {
 pub struct Mark {
     /// Bytes in the current buffer.
     pub range: Range<usize>,
+    /// The committed bytes these replace, in the baseline text; empty for an addition.
+    pub base: Range<usize>,
     /// Visual meaning of the mark.
     pub kind: Kind,
 }
@@ -77,9 +79,8 @@ pub fn baseline(host: &Host, root: &Path, oid: &str, path: &Path) -> Result<Stri
 
 /// Computes changed blocks including unsaved text; a bounded diff can group nearby edits.
 pub fn marks(before: &str, after: &str) -> Vec<Mark> {
-    let starts: Vec<_> = std::iter::once(0)
-        .chain(after.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
+    let starts = line_starts(after);
+    let base_starts = line_starts(before);
     TextDiff::configure()
         .timeout(Duration::from_millis(100))
         .diff_lines(before, after)
@@ -92,14 +93,39 @@ pub fn marks(before: &str, after: &str) -> Vec<Mark> {
                 DiffTag::Delete => Kind::Deleted,
                 DiffTag::Replace => Kind::Modified,
             };
-            let r = op.new_range();
-            let byte = |i| *starts.get(i).unwrap_or(&after.len());
+            let byte = |starts: &[usize], text: &str, i| *starts.get(i).unwrap_or(&text.len());
+            let (new, old) = (op.new_range(), op.old_range());
             Some(Mark {
-                range: byte(r.start)..byte(r.end),
+                range: byte(&starts, after, new.start)..byte(&starts, after, new.end),
+                base: byte(&base_starts, before, old.start)..byte(&base_starts, before, old.end),
                 kind,
             })
         })
         .collect()
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .collect()
+}
+
+/// The mark on the line holding `cursor`, a byte offset into `text`. A deletion sits at the
+/// start of the line after the removed ones, so it belongs to that line.
+pub fn at_cursor<'a>(marks: &'a [Mark], text: &str, cursor: usize) -> Option<&'a Mark> {
+    let cursor = cursor.min(text.len());
+    let line_start = text[..cursor].rfind('\n').map_or(0, |i| i + 1);
+    // Past the end when the line has no newline, so a deletion at the very end still counts.
+    let line_end = text[cursor..]
+        .find('\n')
+        .map_or(text.len() + 1, |i| cursor + i + 1);
+    marks.iter().find(|mark| {
+        if mark.range.is_empty() {
+            (line_start..line_end).contains(&mark.range.start)
+        } else {
+            mark.range.start < line_end && line_start < mark.range.end
+        }
+    })
 }
 
 /// Chooses the next or previous hunk start, wrapping at the edge.
@@ -151,10 +177,12 @@ mod tests {
             [
                 Mark {
                     range: 3..5,
+                    base: 3..5,
                     kind: Kind::Modified
                 },
                 Mark {
                     range: 7..7,
+                    base: 7..9,
                     kind: Kind::Deleted
                 }
             ]
@@ -162,5 +190,63 @@ mod tests {
         let ranges: Vec<_> = m.into_iter().map(|m| m.range).collect();
         assert_eq!(destination(&ranges, 7, true), Some(3));
         assert_eq!(destination(&ranges, 3, false), Some(7));
+    }
+
+    #[test]
+    fn base_ranges_restore_the_committed_text() {
+        let before = "keep\nold one\nold two\nkeep\nremoved\nend";
+        let after = "added\nkeep\nnew\nkeep\nend";
+        let found = marks(before, after);
+        assert_eq!(
+            found.iter().map(|m| m.kind).collect::<Vec<_>>(),
+            [Kind::Added, Kind::Modified, Kind::Deleted]
+        );
+        // Undoing every mark from the last one back gives the committed file again.
+        let mut text = after.to_owned();
+        for mark in found.iter().rev() {
+            text.replace_range(mark.range.clone(), &before[mark.base.clone()]);
+        }
+        assert_eq!(text, before);
+        assert_eq!(
+            &before[found[0].base.clone()],
+            "",
+            "an addition replaces nothing"
+        );
+    }
+
+    #[test]
+    fn the_cursor_line_picks_its_mark_and_a_deletion_belongs_to_the_line_after_it() {
+        let before = "a\nb\nc\nd\n";
+        let after = "a\nB\nc\n";
+        let found = marks(before, after);
+        assert_eq!(at_cursor(&found, after, 0), None);
+        assert_eq!(
+            at_cursor(&found, after, 2).map(|m| m.kind),
+            Some(Kind::Modified)
+        );
+        assert_eq!(
+            at_cursor(&found, after, 3).map(|m| m.kind),
+            Some(Kind::Modified)
+        );
+        assert_eq!(at_cursor(&found, after, 4), None);
+        // `d` was removed at the end: the empty line after `c\n` holds the deletion.
+        assert_eq!(
+            at_cursor(&found, after, 6).map(|m| m.kind),
+            Some(Kind::Deleted)
+        );
+        assert_eq!(
+            at_cursor(&found, after, 99).map(|m| m.kind),
+            Some(Kind::Deleted)
+        );
+    }
+
+    #[test]
+    fn no_marks_and_an_empty_buffer_pick_nothing() {
+        assert_eq!(at_cursor(&[], "", 0), None);
+        let found = marks("one\n", "");
+        assert_eq!(
+            at_cursor(&found, "", 0).map(|m| m.kind),
+            Some(Kind::Deleted)
+        );
     }
 }

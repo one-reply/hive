@@ -22,7 +22,7 @@ pub(crate) use document::{
     Changes, Content, Document, Indentation, PackageRow, PreviewMode, PreviewState, SaveBlocker,
 };
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
-pub(crate) use gutter::Gutter;
+pub(crate) use gutter::{Change, Gutter};
 pub(crate) use language::{InstallOutcome, LanguageStatus};
 pub(crate) use language_features::CallSignature;
 pub(crate) use language_features::rename::RenamePreview;

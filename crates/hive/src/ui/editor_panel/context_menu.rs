@@ -9,6 +9,8 @@ enum Item {
     AgentDraft,
     Definition,
     CodeActions,
+    ShowChange,
+    RevertChange,
     Cut,
     Copy,
     Paste,
@@ -22,6 +24,8 @@ impl Item {
             Self::AgentDraft => "Prepare Agent Draft…",
             Self::Definition => "Go to Definition",
             Self::CodeActions => "Show Code Actions",
+            Self::ShowChange => "Show Changed Lines",
+            Self::RevertChange => "Revert Changed Lines",
             Self::Cut => "Cut",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
@@ -34,6 +38,8 @@ impl Item {
             Self::AgentDraft => Lucide::BotMessageSquare,
             Self::Definition => Lucide::SquareArrowOutUpRight,
             Self::CodeActions => Lucide::Lightbulb,
+            Self::ShowChange => Lucide::FileDiff,
+            Self::RevertChange => Lucide::Undo2,
             Self::Cut => Lucide::Scissors,
             Self::Copy => Lucide::Copy,
             Self::Paste => Lucide::ClipboardPaste,
@@ -46,6 +52,8 @@ impl Item {
             Self::AgentDraft => Box::new(SelectionToAgent),
             Self::Definition => Box::new(base_input::GoToDefinition),
             Self::CodeActions => Box::new(base_input::ToggleCodeActions),
+            Self::ShowChange => Box::new(ShowChange),
+            Self::RevertChange => Box::new(RevertChange),
             Self::Cut => Box::new(base_input::Cut),
             Self::Copy => Box::new(base_input::Copy),
             Self::Paste => Box::new(base_input::Paste),
@@ -55,8 +63,9 @@ impl Item {
 }
 
 /// The menu for what the editor offers now, in order: `None` is a separator, the flag says
-/// whether the item is available.
-fn entries(offers: &InputContextMenuCapabilities) -> Vec<Option<(Item, bool)>> {
+/// whether the item is available. `changed` says the caret is on a block that differs from
+/// the last commit.
+fn entries(offers: &InputContextMenuCapabilities, changed: bool) -> Vec<Option<(Item, bool)>> {
     let enabled = !offers.is_disabled();
     // A read-only editor still navigates the code; it only refuses to change the text.
     let editable = enabled && !offers.is_readonly();
@@ -66,6 +75,9 @@ fn entries(offers: &InputContextMenuCapabilities) -> Vec<Option<(Item, bool)>> {
         entries.extend([
             Some((Item::Definition, enabled && offers.has_definition())),
             Some((Item::CodeActions, editable && offers.has_code_actions())),
+            None,
+            Some((Item::ShowChange, changed)),
+            Some((Item::RevertChange, editable && changed)),
             None,
         ]);
     }
@@ -80,8 +92,12 @@ fn entries(offers: &InputContextMenuCapabilities) -> Vec<Option<(Item, bool)>> {
     entries
 }
 
-pub(super) fn build(menu: NativeMenu, offers: &InputContextMenuCapabilities) -> NativeMenu {
-    entries(offers)
+pub(super) fn build(
+    menu: NativeMenu,
+    offers: &InputContextMenuCapabilities,
+    changed: bool,
+) -> NativeMenu {
+    entries(offers, changed)
         .into_iter()
         .fold(menu, |menu, entry| match entry {
             None => menu.separator(),
@@ -96,7 +112,7 @@ mod tests {
     use super::{InputContextMenuCapabilities, Item, entries};
 
     fn available(offers: InputContextMenuCapabilities) -> Vec<Item> {
-        entries(&offers)
+        entries(&offers, false)
             .into_iter()
             .flatten()
             .filter_map(|(item, enabled)| enabled.then_some(item))
@@ -106,7 +122,7 @@ mod tests {
     #[test]
     fn the_agent_draft_comes_first_and_needs_a_selection() {
         let editor = InputContextMenuCapabilities::new().code_editor(true);
-        let order: Vec<_> = entries(&editor)
+        let order: Vec<_> = entries(&editor, false)
             .into_iter()
             .map(|entry| entry.map(|(item, _)| item))
             .collect();
@@ -118,6 +134,9 @@ mod tests {
                 None,
                 Some(Definition),
                 Some(CodeActions),
+                None,
+                Some(ShowChange),
+                Some(RevertChange),
                 None,
                 Some(Cut),
                 Some(Copy),
@@ -143,5 +162,24 @@ mod tests {
             .go_to_definition(true)
             .code_actions(true);
         assert_eq!(available(offers), [AgentDraft, Definition, Copy, SelectAll]);
+    }
+
+    #[test]
+    fn a_changed_block_can_be_shown_anywhere_but_reverted_only_in_an_editable_editor() {
+        use Item::*;
+        let changed = |offers| {
+            entries(&offers, true)
+                .into_iter()
+                .flatten()
+                .filter(|(item, _)| matches!(item, ShowChange | RevertChange))
+                .collect::<Vec<_>>()
+        };
+        let editor = InputContextMenuCapabilities::new().code_editor(true);
+        assert_eq!(changed(editor), [(ShowChange, true), (RevertChange, true)]);
+        assert_eq!(
+            changed(editor.readonly(true)),
+            [(ShowChange, true), (RevertChange, false)]
+        );
+        assert_eq!(changed(InputContextMenuCapabilities::new()), []);
     }
 }
