@@ -195,13 +195,12 @@ impl Document {
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let result =
                 crate::state::file_io::run(cx.background_executor().clone(), move |cancellation| {
-                    let bytes = files::Access::new(&target.host, cancellation)
-                        .image(&target.path, &path)?;
+                    let bytes = files::Access::new(&target.host, cancellation).image_snapshot(
+                        &target.path,
+                        &path,
+                        previous,
+                    )?;
                     let source = svg.then(|| Snapshot::parse(&path, &bytes));
-                    // Keep the disk snapshot and the decoder on the same allocation across polls.
-                    let bytes = previous
-                        .filter(|saved| saved.as_ref() == bytes.as_slice())
-                        .unwrap_or_else(|| Arc::from(bytes));
                     Ok::<_, files::FileError>((bytes, source))
                 })
                 .await;

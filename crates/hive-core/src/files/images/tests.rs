@@ -212,6 +212,29 @@ fn image_reads_keep_worktree_and_regular_file_guards() {
     let file = fs::File::create(f.0.join("large.png")).unwrap();
     file.set_len(MAX_IMAGE_BYTES as u64 + 1).unwrap();
     assert!(read(&Host::Local, &f.0, Path::new("large.png")).is_err());
+    for path in ["link.png", "missing.png", "large.png"] {
+        assert!(read_local(&Host::Local, &f.0, Path::new(path), Some(PNG)).is_err());
+    }
+}
+
+#[test]
+fn unchanged_reads_borrow_the_snapshot_and_changed_reads_keep_the_exact_bytes() {
+    let f = Fixture::new();
+    let path = Path::new("picture.png");
+    let absolute = f.0.join(path);
+    let original = vec![b'a'; 128 * 1024];
+    fs::write(&absolute, &original).unwrap();
+    let read = || read_local(&Host::Local, &f.0, path, Some(&original)).unwrap();
+    assert!(matches!(read(), Cow::Borrowed(bytes) if std::ptr::eq(bytes, original.as_slice())));
+
+    let mut same_size = original.clone();
+    *same_size.last_mut().unwrap() = b'b';
+    let mut longer = original.clone();
+    longer.extend_from_slice(b"tail");
+    for changed in [same_size.as_slice(), &original[..100_000], &longer, &[]] {
+        fs::write(&absolute, changed).unwrap();
+        assert!(matches!(read(), Cow::Owned(bytes) if bytes == changed));
+    }
 }
 
 #[test]

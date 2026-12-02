@@ -4,6 +4,7 @@ pub use access::Access;
 
 use crate::host::Host;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -275,6 +276,15 @@ pub(super) fn read_bytes(
     limit: usize,
     limit_message: &'static str,
 ) -> Result<Vec<u8>, FileError> {
+    read_bytes_reusing(path, limit, limit_message, None).map(Cow::into_owned)
+}
+
+fn read_bytes_reusing<'a>(
+    path: &Path,
+    limit: usize,
+    limit_message: &'static str,
+    previous: Option<&'a [u8]>,
+) -> Result<Cow<'a, [u8]>, FileError> {
     let metadata = fs::symlink_metadata(path).map_err(|e| io_error("inspect", path, e))?;
     if !metadata.is_file() {
         return Err(unsupported(path, "only regular files are supported"));
@@ -294,14 +304,45 @@ pub(super) fn read_bytes(
     {
         return Err(unsupported(path, "only regular files are supported"));
     }
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| io_error("read", path, e))?;
+    let mut reader = file.take((limit + 1) as u64);
+    let bytes = if let Some(previous) = previous {
+        compare_read(&mut reader, previous)
+    } else {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).map(|_| Cow::Owned(bytes))
+    }
+    .map_err(|e| io_error("read", path, e))?;
     if bytes.len() > limit {
         return Err(unsupported(path, limit_message));
     }
     Ok(bytes)
+}
+
+/// Keep the matched prefix in the old snapshot until the first different byte or EOF.
+fn compare_read<'a>(reader: &mut impl Read, previous: &'a [u8]) -> std::io::Result<Cow<'a, [u8]>> {
+    let mut chunk = [0; 32 * 1024];
+    let mut matched = 0;
+    loop {
+        let count = match reader.read(&mut chunk) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if count == 0 {
+            return Ok(if matched == previous.len() {
+                Cow::Borrowed(previous)
+            } else {
+                Cow::Owned(previous[..matched].to_vec())
+            });
+        }
+        if !previous[matched..].starts_with(&chunk[..count]) {
+            let mut changed = Vec::with_capacity(matched + count);
+            changed.extend_from_slice(&previous[..matched]);
+            changed.extend_from_slice(&chunk[..count]);
+            reader.read_to_end(&mut changed)?;
+            return Ok(Cow::Owned(changed));
+        }
+        matched += count;
+    }
 }
 
 /// Save only if the on-disk version still equals `expected`; never recreate a missing file.
