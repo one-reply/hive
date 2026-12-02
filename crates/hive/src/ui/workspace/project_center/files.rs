@@ -141,6 +141,38 @@ impl ProjectCenter {
         self.sync_alone(cx);
     }
 
+    /// Opens `request` as a preview tab while the tab the user was in stays in front of its
+    /// group with the keyboard: Follow shows what an agent changes without pulling the user
+    /// out of the agent's pane. A file that already has a tab is left alone.
+    pub(in crate::ui::workspace) fn show_file_in_background(
+        &mut self,
+        request: OpenFile,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.prune(cx);
+        let open = self.editors.iter().any(|panel| {
+            let document = panel.read(cx).document.read(cx);
+            document.target == request.target && document.path == request.path
+        });
+        if open {
+            return;
+        }
+        let holder = self.focused;
+        let focus = window.focused(cx);
+        self.show_file(request, window, cx);
+        let dock = self.dock.clone();
+        // After the dock has placed and activated the new tab.
+        window.defer(cx, move |window, cx| {
+            if let Some(holder) = holder {
+                dock.update(cx, |dock, cx| dock.select_panel(holder, window, cx));
+            }
+            if let Some(focus) = focus {
+                focus.focus(window, cx);
+            }
+        });
+    }
+
     /// Moves a new tab right after the tab it was opened from; `Replacing` then closes that
     /// source tab unless it holds unsaved or in-flight edits.
     fn place_beside_source(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::documents::Lookup;
 use crate::ui::code_reference::{self, CopyCodeReference};
 
 impl Render for EditorPanel {
@@ -27,7 +28,8 @@ impl Render for EditorPanel {
             .map(|error| error.message().to_owned())
             .or_else(|| document.format_error.clone());
         let conflict = document.conflict.is_some();
-        let shows_image = document.content.shows_image();
+        let shows_preview = document.content.shows_preview();
+        let shows_markdown = document.content.shows_markdown();
         let svg_mode = match document.content {
             Content::Svg { mode, .. } => Some(mode),
             _ => None,
@@ -83,6 +85,10 @@ impl Render for EditorPanel {
             .on_action(
                 cx.listener(|this, _: &NextChange, window, cx| this.jump_change(true, window, cx)),
             )
+            .on_action(cx.listener(|this, _: &ShowChange, window, cx| this.show_change(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &RevertChange, window, cx| this.revert_change(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &PreviousChange, window, cx| {
                 this.jump_change(false, window, cx)
             }))
@@ -110,19 +116,26 @@ impl Render for EditorPanel {
                     cx,
                 );
             }))
-            .on_action(
-                cx.listener(|this, _: &PeekDefinition, window, cx| {
-                    this.peek_definition(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &PeekDefinition, window, cx| {
+                this.look_up(Lookup::Definition, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToTypeDefinition, window, cx| {
+                this.look_up(Lookup::TypeDefinition, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToImplementation, window, cx| {
+                this.look_up(Lookup::Implementation, false, window, cx)
+            }))
             // Only an image has no editor to hold the keyboard. Tracked for text too, a click on
             // the toolbar's empty space would take the keyboard from the editor.
-            .when(shows_image, |panel| panel.track_focus(&self.image_focus))
+            .when(shows_preview, |panel| panel.track_focus(&self.image_focus))
             .size_full()
             .min_w_0()
             .min_h_0()
             .on_action(cx.listener(|this, _: &SelectionToAgent, window, cx| {
                 agent_context::open(&this.document, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FixWithAgent, window, cx| {
+                agent_context::fix_problems(&this.document, window, cx)
             }))
             .on_action(cx.listener(|this, _: &CopyCodeReference, window, cx| {
                 let reference = this.document.read(cx).code_reference(cx);
@@ -187,6 +200,9 @@ impl Render for EditorPanel {
                     .smooth_hover(ButtonLook::Outline, &conflict_hover, cx),
             );
         }
+        if shows_markdown {
+            return body.child(markdown_preview::render(&self.document, cx));
+        }
         if let Some(image) = image {
             let document = self.document.downgrade();
             return body.child(
@@ -232,6 +248,8 @@ impl Render for EditorPanel {
             editor.clone(),
             self.blame_fade.clone(),
         );
+        let gutter = self.gutter.clone();
+        let menu_document = self.document.clone();
         let selection_document = self.document.clone();
         let body = editing::bind(body, cx);
         import_menu::keys(body, &self.document, cx)
@@ -253,8 +271,15 @@ impl Render for EditorPanel {
                         Editor::new(&editor)
                             .readonly(!ready)
                             .bordered(false)
-                            .capable_context_menu(|menu, offers, _, _| {
-                                context_menu::build(menu, offers)
+                            .capable_context_menu(move |menu, offers, _, cx| {
+                                let document = menu_document.read(cx);
+                                let extras = context_menu::Extras {
+                                    changed: gutter.read(cx).change_at_cursor(cx).is_some(),
+                                    problems: document.problems_draft(cx).is_some(),
+                                    type_definition: document.supports(Lookup::TypeDefinition, cx),
+                                    implementation: document.supports(Lookup::Implementation, cx),
+                                };
+                                context_menu::build(menu, offers, extras)
                             })
                             .size_full(),
                     )
@@ -271,6 +296,7 @@ impl Render for EditorPanel {
                     .children(self.render_signature(window, cx))
                     .children(self.render_imports(window, cx))
                     .children(self.render_peek(window, cx))
+                    .children(self.render_change_card(window, cx))
                     .children(self.render_advisories()),
             )
     }

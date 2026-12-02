@@ -3,6 +3,9 @@ use super::*;
 use crate::ui::stage_role::{RoleKind, TINT_OPACITY};
 use hive_core::pipeline::RecipeKind;
 
+/// The route is a summary under the picker, so it reads a step smaller than the form's text.
+const STAGE_TEXT: Rems = rems(0.6875);
+
 /// What performs a stage of the route: an agent or the user in a role, a command Hive runs,
 /// or the recipe itself where it lets the run through a gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,13 +80,13 @@ impl LaunchForm {
             .collect::<Vec<_>>()
             .join(", ");
         let regression = self.regression && self.can_start_direct();
-        let mut route = h_flex().flex_wrap().items_center().gap_1p5();
+        let mut route = h_flex().flex_wrap().items_center().gap_x_1p5().gap_y_1();
         let stops = stops(&self.template, !self.is_direct(), regression, &checks);
         for (i, (performer, name)) in stops.into_iter().enumerate() {
             // The arrow travels with the stage it leads to, so a wrapped row never ends in one.
             let arrow = (i > 0).then(|| {
                 Icon::new(Lucide::ChevronRight)
-                    .size_3()
+                    .size_2p5()
                     .text_color(cx.theme().muted_foreground)
             });
             route = route.child(
@@ -98,8 +101,9 @@ impl LaunchForm {
     }
 }
 
-/// Every stage carries its role's icon and color; the user's own decisions are tinted as a
-/// whole, so the two places the run waits for them stand out from the agents' work.
+/// Every stage carries its role's icon and color. Only the user's own decisions are framed,
+/// as tinted pills, so the places the run waits for them stand out from the agents' work;
+/// the rest stays plain text, which also keeps the stages from reading as buttons.
 fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     let (icon, color) = match performer {
         Performer::Role(role) => (role.icon(), role.color(cx)),
@@ -109,19 +113,19 @@ fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     let human = performer == Performer::Role(RoleKind::Human);
     h_flex()
         .flex_none()
-        .gap_1p5()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .border_1()
-        .text_xs()
+        .gap_1()
+        .text_size(STAGE_TEXT)
         .map(|chip| {
             if human {
-                chip.border_color(color.opacity(TINT_OPACITY))
+                chip.px_1p5()
+                    .py_px()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color.opacity(TINT_OPACITY))
                     .bg(color.opacity(TINT_OPACITY))
+                    .font_weight(FontWeight::MEDIUM)
             } else {
-                chip.border_color(cx.theme().border)
-                    .bg(cx.theme().background)
+                chip.text_color(cx.theme().foreground)
             }
         })
         .child(Icon::new(icon).size_3().text_color(color))

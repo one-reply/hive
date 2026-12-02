@@ -266,11 +266,11 @@ impl TemplateEditor {
     /// Code or test: what runs of this recipe do.
     fn kind_switch(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let editor = cx.weak_entity();
-        crate::ui::segmented::segmented(
+        crate::ui::segmented::icon_segmented(
             "recipe-kind",
             [
-                (RecipeKind::Change, "Change code"),
-                (RecipeKind::Test, "Test"),
+                (RecipeKind::Change, Lucide::Code, "Change code"),
+                (RecipeKind::Test, Lucide::FlaskConical, "Test"),
             ],
             self.template.kind,
             move |kind, window, cx| {

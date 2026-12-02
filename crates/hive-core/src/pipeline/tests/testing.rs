@@ -2,20 +2,12 @@
 use super::*;
 use std::path::Path;
 
-fn target() -> TestTarget {
-    TestTarget {
-        surface: Surface::Web,
-        entry: "https://staging.example.com".into(),
-    }
-}
-
 fn test_run() -> Run {
     Run::new_test(
         23,
         "/owner".into(),
-        "Check the checkout flow".into(),
+        "Check the checkout flow on https://staging.example.com".into(),
         Template::exploratory_test(),
-        target(),
         vec!["/api".into()],
     )
     .unwrap()
@@ -84,7 +76,7 @@ fn at_results() -> Run {
 fn an_approved_test_plan_goes_straight_to_testing() {
     let mut run = test_run();
     assert_eq!(run.lanes().len(), 1);
-    assert_eq!(run.lanes()[0].name, "Web");
+    assert_eq!(run.lanes()[0].name, "Target");
     report(&mut run, scenarios("Pay succeeds"));
     run.approve().unwrap();
     assert_eq!(run.phase, Phase::Review(0));
@@ -199,28 +191,14 @@ fn each_kind_of_run_needs_its_own_kind_of_recipe() {
         "/owner".into(),
         "Task".into(),
         Template::default(),
-        target(),
         vec![],
     );
     assert!(test.is_err());
-    let unreachable = Run::new_test(
-        1,
-        "/owner".into(),
-        "Task".into(),
-        Template::exploratory_test(),
-        TestTarget {
-            surface: Surface::Ios,
-            entry: " ".into(),
-        },
-        vec![],
-    );
-    assert!(unreachable.is_err());
     let relative = Run::new_test(
         1,
         "/owner".into(),
         "Task".into(),
         Template::exploratory_test(),
-        target(),
         vec!["api".into()],
     );
     assert!(relative.is_err());
@@ -251,16 +229,19 @@ fn a_code_change_run_is_saved_without_a_kind() {
 }
 
 #[test]
-fn testers_read_the_target_and_scenarios_instead_of_a_diff() {
+fn testers_read_the_target_from_the_task_and_scenarios_instead_of_a_diff() {
     let mut run = test_run();
     let planning = run.prompt(&run.pending()[0]).unwrap();
-    assert!(planning.contains("Target (Web): https://staging.example.com"));
+    assert!(planning.contains("on https://staging.example.com"));
+    assert!(planning.contains("Target: the URL or app the task names."));
+    assert!(planning.contains("If the task does not say what to open"));
     assert!(planning.contains("- /api"));
     assert!(planning.contains("Plan the testing only"));
     report(&mut run, scenarios("Pay succeeds"));
     run.approve().unwrap();
     let testing = run.prompt(&run.pending()[0]).unwrap();
     assert!(testing.contains("Scenarios:\nPay succeeds"));
+    assert!(testing.contains("Target: the URL or app the task names."));
     assert!(testing.contains("Working folder for screenshots"));
     assert!(testing.contains("Exercise the scenarios against the target"));
     assert!(!testing.contains("git diff"));
@@ -365,8 +346,7 @@ fn version_six_test_prompts_get_the_current_text_unless_the_user_edited_them() {
 fn a_fix_task_carries_the_findings_and_open_scenarios_but_no_run_folder() {
     let run = at_results();
     let task = run.fix_task().unwrap();
-    assert!(task.contains("Tested task: Check the checkout flow"));
-    assert!(task.contains("Target (Web): https://staging.example.com"));
+    assert!(task.contains("Tested task: Check the checkout flow on https://staging.example.com"));
     assert!(task.contains("- (blocker) Empty cart pays 0"));
     assert!(task.contains("Scenarios not confirmed:\n- Empty cart is refused"));
     assert!(!task.contains("- Pay succeeds"));

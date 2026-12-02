@@ -1,5 +1,5 @@
 //! Unsubmitted, project-local launch choices. Restoring these values never starts work.
-use super::{LanePreset, Template, TestTarget};
+use super::{LanePreset, Template};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -42,10 +42,6 @@ pub struct LaunchDraft {
     pub criteria: String,
     /// Ordered repository fields, including temporarily unbound lanes.
     pub lanes: Vec<DraftLane>,
-    /// What a test recipe's run exercises; kept while a code recipe is chosen, so switching
-    /// back brings it again. Absent until the user names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<TestTarget>,
     /// Repositories a test run's testers may read.
     #[serde(
         default,

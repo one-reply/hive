@@ -1,5 +1,8 @@
 //! A choice of a few exclusive options drawn as one control, macOS's segmented control.
 
+use std::time::Duration;
+
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::*;
@@ -9,6 +12,20 @@ use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 /// Room between the track's border and its segments.
 const TRACK_PADDING: Pixels = px(2.);
 const SEGMENT_GAP: Pixels = px(2.);
+/// How long the raised backdrop takes to slide under a new choice.
+const SLIDE: Duration = Duration::from_millis(220);
+
+/// What a track remembers between frames to slide its backdrop.
+#[derive(Default)]
+struct Track {
+    /// Each segment's bounds within the track, as last laid out.
+    segments: Vec<Bounds<Pixels>>,
+    chosen: Option<usize>,
+    /// The segment the backdrop slides away from.
+    previous: Option<usize>,
+    /// Counts the moves, so each one starts its own animation.
+    moves: usize,
+}
 
 /// One button per choice on a shared track. Separate buttons keep Tab, Enter and Space.
 ///
@@ -22,25 +39,107 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let choices = choices
+        .into_iter()
+        .map(|(choice, label)| (choice, None, label));
+    track(id, choices.collect(), current, set, window, cx)
+}
+
+/// A [`segmented`] control with an icon before each label.
+pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    choices: impl IntoIterator<Item = (T, Lucide, &'static str)>,
+    current: T,
+    set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let choices = choices
+        .into_iter()
+        .map(|(choice, icon, label)| (choice, Some(icon), label));
+    track(id, choices.collect(), current, set, window, cx)
+}
+
+/// The raised backdrop is drawn apart from the buttons, under them, so it can slide from
+/// the old choice to the new one. Until the segments have been laid out once, the chosen
+/// button raises itself instead.
+fn track<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    choices: Vec<(T, Option<Lucide>, &'static str)>,
+    current: T,
+    set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let chosen = choices.iter().position(|(choice, ..)| *choice == current);
+    let state = window.use_keyed_state(SharedString::from(format!("{id}-track")), cx, |_, _| {
+        Track::default()
+    });
+    let (laid_out, previous, moves) = state.update(cx, |track, _| {
+        if track.chosen != chosen {
+            track.previous = track.chosen;
+            track.chosen = chosen;
+            track.moves += 1;
+        }
+        (track.segments.clone(), track.previous, track.moves)
+    });
+    let target = chosen.and_then(|ix| laid_out.get(ix).copied());
     let segments: Vec<_> = choices
         .into_iter()
         .enumerate()
-        .map(|(ix, (choice, label))| {
+        .map(|(ix, (choice, icon, label))| {
             let hover = Hover::new((id, ix), window, cx);
             let set = set.clone();
             let selected = choice == current;
-            Button::new((id, ix))
+            let look = if selected && target.is_some() {
+                ButtonLook::SegmentOnBackdrop
+            } else {
+                ButtonLook::Segment { selected }
+            };
+            let mut button = Button::new((id, ix))
                 .cursor_pointer()
                 .small()
                 .label(label)
                 .selected(selected)
-                .toggled(selected)
+                .toggled(selected);
+            if let Some(icon) = icon {
+                button = button.icon(icon);
+            }
+            button
                 .on_click(move |_, window, cx| set(choice, window, cx))
-                .smooth_hover(ButtonLook::Segment { selected }, &hover, cx)
+                .smooth_hover(look, &hover, cx)
         })
         .collect();
     let theme = cx.theme();
+    let backdrop = match target {
+        Some(to) => {
+            let from = previous
+                .and_then(|ix| laid_out.get(ix).copied())
+                .unwrap_or(to);
+            div()
+                .absolute()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .with_animation(
+                    SharedString::from(format!("{id}-backdrop-{moves}")),
+                    Animation::new(SLIDE).with_easing(ease_out_quint()),
+                    move |backdrop, t| {
+                        let at = slide(from, to, t);
+                        backdrop
+                            .left(at.origin.x)
+                            .top(at.origin.y)
+                            .w(at.size.width)
+                            .h(at.size.height)
+                    },
+                )
+                .into_any_element()
+        }
+        None => div().into_any_element(),
+    };
     h_flex()
+        .relative()
         .flex_wrap()
         .gap(SEGMENT_GAP)
         .p(TRACK_PADDING)
@@ -48,7 +147,48 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
         .border_1()
         .border_color(theme.border)
         .bg(theme.muted)
+        // The frame the backdrop is placed in: absolute children start where this one does.
+        .child(div().absolute().inset_0())
+        .child(backdrop)
         .children(segments)
+        .on_children_prepainted(move |bounds, window, cx| {
+            let segments = segment_bounds(&bounds);
+            let moved = state.update(cx, |track, _| {
+                let moved = track.segments != segments;
+                track.segments = segments;
+                moved
+            });
+            if moved {
+                window.refresh();
+            }
+        })
+}
+
+/// The segments' bounds relative to the track, from the bounds of all its children: the
+/// frame marker, the backdrop, then one per segment.
+fn segment_bounds(children: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
+    let Some((frame, rest)) = children.split_first() else {
+        return Vec::new();
+    };
+    rest.iter()
+        .skip(1)
+        .map(|b| Bounds::new(b.origin - frame.origin, b.size))
+        .collect()
+}
+
+/// The backdrop `t` of the way from one segment to another.
+fn slide(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
+    let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
+    Bounds::new(
+        point(
+            mix(from.origin.x, to.origin.x),
+            mix(from.origin.y, to.origin.y),
+        ),
+        size(
+            mix(from.size.width, to.size.width),
+            mix(from.size.height, to.size.height),
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -101,6 +241,30 @@ mod tests {
             press(key, cx);
         }
         assert_eq!(*chosen.borrow(), [1, 1, 1]);
+    }
+
+    #[test]
+    fn the_backdrop_slides_from_the_old_segment_to_the_new_one() {
+        use gpui_kit::{Bounds, point, size};
+        let a = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(24.)));
+        let b = Bounds::new(point(px(102.), px(0.)), size(px(60.), px(24.)));
+        assert_eq!(super::slide(a, b, 0.), a);
+        assert_eq!(super::slide(a, b, 1.), b);
+        let half = super::slide(a, b, 0.5);
+        assert_eq!(half.origin.x, px(51.));
+        assert_eq!(half.size.width, px(80.));
+    }
+
+    #[test]
+    fn segment_bounds_are_relative_to_the_track_and_skip_the_backdrop() {
+        use gpui_kit::{Bounds, point, size};
+        let at = |x: f32, w: f32| Bounds::new(point(px(x), px(10.)), size(px(w), px(20.)));
+        // The frame marker, the backdrop, then two segments.
+        let children = [at(50., 200.), at(0., 0.), at(53., 90.), at(145., 70.)];
+        let segments = super::segment_bounds(&children);
+        let within = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(20.)));
+        assert_eq!(segments, [within(3., 90.), within(95., 70.)]);
+        assert!(super::segment_bounds(&[]).is_empty());
     }
 
     // Several palettes paint `muted` exactly like a card, so the borders carry the control.

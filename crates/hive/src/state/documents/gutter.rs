@@ -2,7 +2,18 @@
 use super::*;
 use crate::state::git::{Git, Tracking};
 use gpui_kit::component::input::Rope;
-use hive_core::git::gutter::{self, Mark};
+use hive_core::git::gutter::{self, Kind, Mark};
+use std::ops::Range;
+
+/// The changed block under the caret, with the committed text it replaced.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Change {
+    /// Bytes of the buffer the marks were computed for.
+    pub range: Range<usize>,
+    /// What the committed file has there; empty for added lines.
+    pub original: String,
+    pub kind: Kind,
+}
 
 #[derive(Clone, PartialEq)]
 struct Baseline {
@@ -17,6 +28,8 @@ pub(crate) struct Gutter {
     baseline: Option<Baseline>,
     cached: Option<Arc<String>>,
     text: Option<Rope>,
+    /// The buffer text `marks` describe; typing makes them stale until the next diff.
+    marked: Option<Rope>,
     pub marks: Vec<Mark>,
     task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -33,6 +46,7 @@ impl Gutter {
             baseline: None,
             cached: None,
             text: None,
+            marked: None,
             marks: Vec::new(),
             task: None,
             _subscriptions: subscriptions,
@@ -43,7 +57,7 @@ impl Gutter {
 
     fn source(&self, cx: &App) -> Option<(Baseline, Rope)> {
         let doc = self.doc.read(cx);
-        if !doc.visible || doc.base.is_none() || doc.content.shows_image() {
+        if !doc.visible || doc.base.is_none() || doc.content.shows_preview() {
             return None;
         }
         let Tracking::Status(status) = self.git.read(cx).tracking(Some(&doc.target)) else {
@@ -74,6 +88,7 @@ impl Gutter {
         let Some((base, text)) = self.source(cx) else {
             self.task = None;
             self.text = None;
+            self.marked = None;
             if !self.marks.is_empty() {
                 self.marks.clear();
                 cx.notify();
@@ -86,6 +101,7 @@ impl Gutter {
         }
         if !same {
             self.cached = None;
+            self.marked = None;
             if !self.marks.is_empty() {
                 self.marks.clear();
                 cx.notify();
@@ -125,6 +141,7 @@ impl Gutter {
                 match result {
                     Ok((source, marks)) => {
                         this.cached = Some(source);
+                        this.marked = Some(text);
                         this.marks = marks;
                         cx.notify();
                     }
@@ -132,5 +149,23 @@ impl Gutter {
                 }
             });
         }));
+    }
+}
+
+impl Gutter {
+    /// The changed block on the caret's line, when the marks describe the buffer as it is now.
+    pub(crate) fn change_at_cursor(&self, cx: &App) -> Option<Change> {
+        let editor = self.doc.read(cx).editor.read(cx);
+        let text = editor.text();
+        if self.marked.as_ref() != Some(text) {
+            return None;
+        }
+        let base = self.cached.as_ref()?;
+        let mark = gutter::at_cursor(&self.marks, &text.to_string(), editor.cursor())?;
+        Some(Change {
+            range: mark.range.clone(),
+            original: base.get(mark.base.clone())?.to_owned(),
+            kind: mark.kind,
+        })
     }
 }

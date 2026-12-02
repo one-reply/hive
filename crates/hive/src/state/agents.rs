@@ -58,6 +58,12 @@ pub(crate) enum AgentsEvent {
     /// `hive agent start`: open a named agent beside the caller's pane; the workspace answers
     /// with [`Agents::started`].
     Spawn(SpawnRequest),
+    /// The agent's hook says it changed `path`, relative to its worktree.
+    Touched {
+        host: Host,
+        worktree: PathBuf,
+        path: PathBuf,
+    },
 }
 
 pub(crate) struct Agents {
@@ -456,6 +462,19 @@ impl Agents {
             };
             if session.read(cx).exited {
                 continue;
+            }
+            let worktree = &watched.probe.worktree;
+            // A path outside the worktree, or inside `.git`, is not a file Files lists.
+            if let Some(path) = report
+                .path
+                .as_deref()
+                .and_then(|path| hive_core::files::location::relative(worktree, path))
+            {
+                cx.emit(AgentsEvent::Touched {
+                    host: watched.probe.host.clone(),
+                    worktree: worktree.clone(),
+                    path: path.to_owned(),
+                });
             }
             if let Some(id) = report
                 .session

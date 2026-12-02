@@ -3,8 +3,9 @@ use hive_core::files::images::{self, Format};
 
 const SVG_RENDER_DELAY: Duration = Duration::from_millis(80);
 
+/// Whether a file that has a rendered form (an SVG, Markdown) shows it or its source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SvgMode {
+pub(crate) enum PreviewMode {
     Preview,
     Code,
 }
@@ -13,21 +14,30 @@ pub(crate) enum Content {
     Text,
     Raster(ImagePreview),
     Svg {
-        mode: SvgMode,
+        mode: PreviewMode,
         preview: ImagePreview,
         source_error: Option<String>,
+    },
+    /// A text document rendered from the editor's buffer, so the preview shows unsaved edits.
+    Markdown {
+        mode: PreviewMode,
     },
 }
 
 impl Content {
     pub fn new(path: &std::path::Path, recovered: bool) -> Self {
+        // A recovered draft opens on its source, where the unsaved edits are.
+        let mode = if recovered {
+            PreviewMode::Code
+        } else {
+            PreviewMode::Preview
+        };
+        if files::markdown::is_markdown(path) {
+            return Self::Markdown { mode };
+        }
         match images::format(path) {
             Some(Format::Svg) => Self::Svg {
-                mode: if recovered {
-                    SvgMode::Code
-                } else {
-                    SvgMode::Preview
-                },
+                mode,
                 preview: ImagePreview::default(),
                 source_error: None,
             },
@@ -39,14 +49,14 @@ impl Content {
 
     pub fn preview(&self) -> Option<&ImagePreview> {
         match self {
-            Self::Text => None,
+            Self::Text | Self::Markdown { .. } => None,
             Self::Raster(preview) | Self::Svg { preview, .. } => Some(preview),
         }
     }
 
     fn preview_mut(&mut self) -> Option<&mut ImagePreview> {
         match self {
-            Self::Text => None,
+            Self::Text | Self::Markdown { .. } => None,
             Self::Raster(preview) | Self::Svg { preview, .. } => Some(preview),
         }
     }
@@ -56,10 +66,33 @@ impl Content {
             self,
             Self::Raster(_)
                 | Self::Svg {
-                    mode: SvgMode::Preview,
+                    mode: PreviewMode::Preview,
                     ..
                 }
         )
+    }
+
+    /// A Markdown file showing its rendered form.
+    pub fn shows_markdown(&self) -> bool {
+        matches!(
+            self,
+            Self::Markdown {
+                mode: PreviewMode::Preview
+            }
+        )
+    }
+
+    /// The editor is hidden behind a rendered image or Markdown.
+    pub fn shows_preview(&self) -> bool {
+        self.shows_image() || self.shows_markdown()
+    }
+
+    /// The Preview / Code switch of a file that has both forms.
+    pub fn preview_mode(&self) -> Option<PreviewMode> {
+        match self {
+            Self::Svg { mode, .. } | Self::Markdown { mode } => Some(*mode),
+            Self::Text | Self::Raster(_) => None,
+        }
     }
 
     pub fn is_raster(&self) -> bool {
@@ -163,19 +196,28 @@ impl Document {
         }
     }
 
-    pub fn set_svg_mode(&mut self, mode: SvgMode, window: &mut Window, cx: &mut Context<Self>) {
-        if let Content::Svg { mode: current, .. } = &mut self.content {
-            if *current == mode || (mode == SvgMode::Code && self.base.is_none()) {
-                return;
-            }
-            *current = mode;
-            if mode == SvgMode::Code {
-                self.editor.read(cx).focus_handle(cx).focus(window, cx);
-            } else {
-                self.render_image(cx);
-            }
-            cx.notify();
+    pub fn set_preview_mode(
+        &mut self,
+        mode: PreviewMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let svg = matches!(self.content, Content::Svg { .. });
+        let (Content::Svg { mode: current, .. } | Content::Markdown { mode: current }) =
+            &mut self.content
+        else {
+            return;
+        };
+        if *current == mode || (mode == PreviewMode::Code && self.base.is_none()) {
+            return;
         }
+        *current = mode;
+        if mode == PreviewMode::Code {
+            self.editor.read(cx).focus_handle(cx).focus(window, cx);
+        } else if svg {
+            self.render_image(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn invalidate_image(&mut self, cx: &mut App) {
@@ -333,7 +375,7 @@ fn device_viewport(size: Size<Pixels>, scale: f32) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Content, Document, ImagePreview, OpenFile, PreviewState, Store, SvgMode, Target,
+        Content, Document, ImagePreview, OpenFile, PreviewMode, PreviewState, Store, Target,
         device_viewport,
     };
     use gpui_kit as gpui;
@@ -367,7 +409,7 @@ mod tests {
         assert!(matches!(
             Content::new(Path::new("a.svg"), true),
             Content::Svg {
-                mode: SvgMode::Code,
+                mode: PreviewMode::Code,
                 ..
             }
         ));
@@ -379,6 +421,22 @@ mod tests {
             Content::new(Path::new("a.rs"), false),
             Content::Text
         ));
+    }
+
+    #[test]
+    fn markdown_opens_rendered_but_a_recovered_draft_opens_on_its_source() {
+        let readme = Content::new(Path::new("README.MD"), false);
+        assert!(readme.shows_markdown() && readme.shows_preview() && !readme.shows_image());
+        assert_eq!(readme.preview_mode(), Some(PreviewMode::Preview));
+        assert!(
+            readme.preview().is_none(),
+            "rendered from the buffer, not decoded"
+        );
+        let recovered = Content::new(Path::new("docs/guide.markdown"), true);
+        assert_eq!(recovered.preview_mode(), Some(PreviewMode::Code));
+        assert!(!recovered.shows_preview());
+        assert_eq!(Content::new(Path::new("a.rs"), false).preview_mode(), None);
+        assert_eq!(Content::new(Path::new("a.png"), false).preview_mode(), None);
     }
 
     #[test]

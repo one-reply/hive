@@ -62,7 +62,7 @@ impl LaunchForm {
             .into_iter()
             .map(|lane| Binding::from_draft(self.host.clone(), lane, w, cx))
             .collect();
-        self.restore_target(saved.target, saved.context, w, cx);
+        self.context = saved.context;
         cx.notify();
     }
 
@@ -83,7 +83,6 @@ impl LaunchForm {
             direct: self.direct,
             criteria: self.criteria.read(cx).value().to_string(),
             lanes: self.bindings.iter().map(|b| b.draft(cx)).collect(),
-            target: self.draft_target(cx),
             context: self.context.clone(),
         }
     }
@@ -168,7 +167,6 @@ mod tests {
             direct: false,
             criteria: String::new(),
             lanes: vec![],
-            target: None,
             context: vec![],
         }
     }

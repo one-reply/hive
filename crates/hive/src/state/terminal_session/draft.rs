@@ -1,6 +1,6 @@
 //! Retained agent drafts use the existing PTY, never shell commands or submit keys.
 use super::*;
-use hive_core::agent::{AgentKind, AgentStatus, ProcessTable};
+use hive_core::agent::{AgentKind, ProcessTable};
 use hive_core::terminal::TermMode;
 use std::time::Instant;
 
@@ -125,17 +125,11 @@ impl TerminalSession {
         if !terminal.mode().contains(TermMode::BRACKETED_PASTE) {
             return Err("Open the agent's message field, then choose Insert draft.".into());
         }
-        let status = AppState::get(cx)
-            .agents
-            .read(cx)
-            .all()
-            .find(|(_, session)| session.session == cx.entity_id())
-            .map(|(_, session)| session.status);
-        if !can_insert(
-            delivery,
-            status,
-            terminal.activity().is_streaming(Instant::now()),
-        ) {
+        let recipient = AppState::get(cx).agents.read(cx).recipient(cx.entity_id());
+        let now = Instant::now();
+        if delivery != Delivery::Manual
+            && !recipient.has_paused(terminal.activity().is_streaming(now), now)
+        {
             return Err("The agent may be busy or waiting for input. Open its message field, then choose Insert draft.".into());
         }
         Ok(terminal.shell_pid())
@@ -167,55 +161,5 @@ impl TerminalSession {
             };
             cx.notify();
         }
-    }
-}
-
-fn can_insert(delivery: Delivery, status: Option<AgentStatus>, streaming: bool) -> bool {
-    // shortcut: Idle is estimated for CLIs without hooks; keep a visible backup for retry.
-    delivery == Delivery::Manual
-        || (!streaming
-            && matches!(
-                status,
-                Some(
-                    AgentStatus::Idle
-                        | AgentStatus::WaitingInput
-                        | AgentStatus::Done
-                        | AgentStatus::Failed
-                )
-            ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{AgentStatus, Delivery, can_insert};
-    #[test]
-    fn automatic_paste_waits_for_idle_and_never_answers_approval() {
-        for status in [
-            None,
-            Some(AgentStatus::Working),
-            Some(AgentStatus::WaitingApproval),
-        ] {
-            assert!(!can_insert(Delivery::Automatic, status, false));
-        }
-        assert!(!can_insert(
-            Delivery::Automatic,
-            Some(AgentStatus::Idle),
-            true
-        ));
-        assert!(can_insert(
-            Delivery::Automatic,
-            Some(AgentStatus::Idle),
-            false
-        ));
-        assert!(can_insert(
-            Delivery::Automatic,
-            Some(AgentStatus::Done),
-            false
-        ));
-        assert!(can_insert(
-            Delivery::Manual,
-            Some(AgentStatus::Working),
-            true
-        ));
     }
 }

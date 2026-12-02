@@ -26,8 +26,44 @@ impl SearchableListItem for Choice {
     fn title(&self) -> SharedString {
         self.title.clone()
     }
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.row().into_any_element())
+    }
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.row()
+    }
     fn value(&self) -> &Option<u64> {
         &self.id
+    }
+}
+impl Choice {
+    fn row(&self) -> Div {
+        h_flex()
+            .min_w_0()
+            .gap_2()
+            .child(Icon::new(choice_icon(self.id)).small())
+            .child(div().min_w_0().truncate().child(self.title.clone()))
+    }
+}
+
+/// Built-in prompts keep their ids forever (`hive_core::pipeline::stock`), so each gets its
+/// own icon; a prompt the user wrote gets a generic one.
+fn choice_icon(id: Option<u64>) -> Lucide {
+    match id {
+        None => Lucide::SquarePen,
+        Some(1) => Lucide::ListTodo,
+        Some(2) => Lucide::Code,
+        Some(3) => Lucide::ClipboardCheck,
+        Some(4) => Lucide::ShieldCheck,
+        Some(15) => Lucide::GitPullRequest,
+        Some(16) => Lucide::ListChecks,
+        Some(17) => Lucide::FlaskConical,
+        Some(18) => Lucide::TriangleAlert,
+        Some(19) => Lucide::Accessibility,
+        Some(20) => Lucide::LayoutDashboard,
+        Some(21) => Lucide::Smartphone,
+        Some(22) => Lucide::Bug,
+        Some(_) => Lucide::MessageSquareText,
     }
 }
 
@@ -252,27 +288,15 @@ impl TemplateEditor {
             "From the prompt library. Editing it in Settings updates every stage that follows it.",
             cx,
         );
-        let actions = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(button_with_icon(
-                "edit-library-prompt",
-                "Edit in Settings",
-                Lucide::Settings,
-                ButtonLook::Outline,
-                w,
-                cx,
-                move |_, _, cx| crate::ui::settings::open_prompt(id, cx),
-            ))
-            .child(button_with_icon(
-                "customize-stage-prompt",
-                "Customize",
-                Lucide::SquarePen,
-                ButtonLook::Ghost,
-                w,
-                cx,
-                |s: &mut Self, w, cx| s.follow_prompt(None, w, cx),
-            ));
+        let actions = h_flex().child(button_with_icon(
+            "edit-library-prompt",
+            "Edit in Settings",
+            Lucide::Settings,
+            ButtonLook::Outline,
+            w,
+            cx,
+            move |_, _, cx| crate::ui::settings::open_prompt(id, cx),
+        ));
         [
             preview.into_any_element(),
             note.into_any_element(),
@@ -348,7 +372,26 @@ fn preview_text(item: Item, text: SharedString) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{CUSTOM, Prompt, prompt_choices};
+    use super::{CUSTOM, Lucide, Prompt, choice_icon, prompt_choices};
+    use hive_core::pipeline::Library;
+
+    #[test]
+    fn every_built_in_prompt_has_its_own_icon() {
+        let library = Library::default();
+        let icons: Vec<_> = library
+            .prompts()
+            .iter()
+            .map(|p| choice_icon(Some(p.id)))
+            .collect();
+        let generic = choice_icon(Some(1000));
+        assert!(icons.iter().all(|icon| *icon != generic));
+        assert!(icons.iter().all(|icon| *icon != choice_icon(None)));
+        let mut unique = icons.clone();
+        unique.sort_by_key(|icon| format!("{icon:?}"));
+        unique.dedup();
+        assert_eq!(unique.len(), icons.len());
+        assert!(matches!(generic, Lucide::MessageSquareText));
+    }
 
     #[test]
     fn prompt_choices_list_the_stages_own_text_first() {

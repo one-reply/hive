@@ -19,6 +19,9 @@ const RETRY: Duration = Duration::from_millis(250);
 const ECHO_DELAY: Duration = Duration::from_millis(200);
 /// Keystrokes this recent mean the user is typing into the same prompt.
 const TYPING_WINDOW: Duration = Duration::from_secs(2);
+/// How long a reported `idle` must hold before it counts as a pause: Codex reports `idle`,
+/// `working`, `idle` within its first seconds. Matches the quiet that estimated agents need.
+const IDLE_SETTLE: Duration = Duration::from_millis(1500);
 
 /// Called once with the delivery result, outside any entity update.
 pub(crate) type Delivered = Box<dyn FnOnce(Result<(), ApiError>, &mut App)>;
@@ -43,6 +46,30 @@ pub(crate) struct Recipient {
     pub(crate) queues_input: bool,
     /// Claude Code started by Hive that has not reported yet: it may show a trust prompt.
     pub(crate) awaiting_report: bool,
+    /// When the agent last reported `idle` after another status.
+    pub(crate) idle_since: Option<Instant>,
+}
+
+impl Recipient {
+    /// Whether the agent stopped between turns, so pasted text lands in its prompt.
+    ///
+    /// The agent's own report decides when it gives one. Its terminal output does not: Codex
+    /// animates its prompt for about 15 s after it starts, while it reports `idle`, and that
+    /// output looks like work. Without a report, a pause in output is all Hive has.
+    pub(crate) fn has_paused(&self, streaming: bool, now: Instant) -> bool {
+        match self.status {
+            Some(AgentStatus::Idle) if self.exact => self
+                .idle_since
+                .is_none_or(|since| now.saturating_duration_since(since) >= IDLE_SETTLE),
+            Some(
+                AgentStatus::Idle
+                | AgentStatus::WaitingInput
+                | AgentStatus::Done
+                | AgentStatus::Failed,
+            ) => self.exact || !streaming,
+            Some(AgentStatus::Working | AgentStatus::WaitingApproval) | None => false,
+        }
+    }
 }
 
 /// The next delivery step the terminal allows.
@@ -146,6 +173,7 @@ impl TerminalSession {
             recipient,
             activity.is_streaming(now),
             activity.had_input_within(TYPING_WINDOW, now),
+            now,
         );
         tracing::trace!(?agent, ?step, "agent message readiness");
         Ok((step, pid))
@@ -262,7 +290,7 @@ async fn deliver(
 
 /// Exact status lets a busy Claude Code queue the message; anything else waits until the agent
 /// stops working (reported, or its output paused) and proves the paste reached a prompt.
-fn step(recipient: Recipient, streaming: bool, typing: bool) -> Step {
+fn step(recipient: Recipient, streaming: bool, typing: bool, now: Instant) -> Step {
     match recipient.status {
         Some(AgentStatus::WaitingApproval) => {
             return Step::Refuse(
@@ -291,8 +319,8 @@ fn step(recipient: Recipient, streaming: bool, typing: bool) -> Step {
     if recipient.exact && recipient.status == Some(AgentStatus::Working) {
         return Step::Retry("The agent is working");
     }
-    if streaming {
-        return Step::Retry("The agent is busy; its output has not paused");
+    if !recipient.has_paused(streaming, now) {
+        return Step::Retry("The agent is busy; it has not paused yet");
     }
     Step::Paste { verify: true }
 }
@@ -307,7 +335,22 @@ fn gone() -> ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentStatus, ErrorCode, Recipient, Step, step};
+    use super::{AgentStatus, ErrorCode, IDLE_SETTLE, Recipient, Step};
+    use std::time::{Duration, Instant};
+
+    /// A moment well after the agent's last `idle` report, so the report has settled.
+    fn now() -> Instant {
+        epoch() + IDLE_SETTLE + Duration::from_secs(1)
+    }
+
+    fn epoch() -> Instant {
+        static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *EPOCH.get_or_init(Instant::now)
+    }
+
+    fn step(recipient: Recipient, streaming: bool, typing: bool) -> Step {
+        super::step(recipient, streaming, typing, now())
+    }
 
     fn recipient(status: AgentStatus, exact: bool) -> Recipient {
         Recipient {
@@ -315,6 +358,7 @@ mod tests {
             exact,
             queues_input: exact,
             awaiting_report: false,
+            idle_since: exact.then(epoch),
         }
     }
 
@@ -370,11 +414,17 @@ mod tests {
             step(codex(AgentStatus::Idle), false, false),
             Step::Paste { verify: true }
         );
-        // A reported Idle with output still streaming is not a pause yet.
-        assert!(matches!(
+        // Its prompt animation keeps output flowing while it reports Idle.
+        assert_eq!(
             step(codex(AgentStatus::Idle), true, false),
-            Step::Retry(_)
-        ));
+            Step::Paste { verify: true }
+        );
+        // An Idle that has just arrived may still turn back into Working.
+        let fresh = Recipient {
+            idle_since: Some(now() - IDLE_SETTLE / 2),
+            ..codex(AgentStatus::Idle)
+        };
+        assert!(matches!(step(fresh, false, false), Step::Retry(_)));
         assert!(matches!(
             step(codex(AgentStatus::WaitingApproval), false, false),
             Step::Refuse(ErrorCode::AgentBlocked, _)
@@ -397,7 +447,40 @@ mod tests {
             exact: false,
             queues_input: false,
             awaiting_report: false,
+            idle_since: None,
         };
         assert!(matches!(step(unseen, false, false), Step::Retry(_)));
+    }
+
+    #[test]
+    fn a_pause_never_covers_a_dialog_or_a_turn() {
+        for exact in [true, false] {
+            for status in [AgentStatus::Working, AgentStatus::WaitingApproval] {
+                assert!(!recipient(status, exact).has_paused(false, now()));
+            }
+        }
+        let unseen = Recipient {
+            status: None,
+            ..recipient(AgentStatus::Idle, false)
+        };
+        assert!(!unseen.has_paused(false, now()));
+    }
+
+    #[test]
+    fn a_report_decides_the_pause_and_output_decides_without_one() {
+        let codex = recipient(AgentStatus::Idle, true);
+        assert!(codex.has_paused(true, now()));
+        assert!(!codex.has_paused(false, epoch() + IDLE_SETTLE / 2));
+        assert!(codex.has_paused(false, epoch() + IDLE_SETTLE));
+        for status in [
+            AgentStatus::Done,
+            AgentStatus::WaitingInput,
+            AgentStatus::Failed,
+        ] {
+            assert!(recipient(status, true).has_paused(true, epoch()));
+        }
+        let estimated = recipient(AgentStatus::Idle, false);
+        assert!(estimated.has_paused(false, now()));
+        assert!(!estimated.has_paused(true, now()));
     }
 }

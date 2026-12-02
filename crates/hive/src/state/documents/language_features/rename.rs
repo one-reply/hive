@@ -1,6 +1,9 @@
-//! A user-requested LSP rename is reviewed against exact buffer and disk snapshots.
-//! Apply updates open buffers together; normal save/recovery owns all subsequent disk writes.
+//! A user-requested LSP rename is reviewed against exact buffer and disk snapshots, then
+//! applied through `reviewed_edit`.
 use super::*;
+use crate::state::documents::reviewed_edit::{
+    self, EDIT_LIMIT, FILE_LIMIT, PREVIEW_BYTES, ReviewedFile,
+};
 use crate::state::file_io;
 use hive_core::{
     files::{self, Snapshot as Disk},
@@ -8,51 +11,16 @@ use hive_core::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-const FILE_LIMIT: usize = 128;
-const PREVIEW_BYTES: usize = 16 * 1024 * 1024;
-const CHANGED_RANGES: usize = 10000;
 const STALE: &str = "A source file changed. Recalculate the rename to review the new edits.";
 
 pub(crate) struct RenamePreview {
     origin: Snapshot,
-    files: Vec<Change>,
-}
-
-struct Change {
-    path: PathBuf,
-    disk: Disk,
-    before: String,
-    after: String,
-    edits: Vec<TextEdit>,
+    files: Arc<Vec<ReviewedFile>>,
 }
 
 impl RenamePreview {
     pub(crate) fn rows(&self) -> Vec<String> {
-        let mut rows = Vec::new();
-        for file in &self.files {
-            rows.push(file.path.display().to_string());
-            let lines = position::Lines::new(&file.before);
-            for edit in &file.edits {
-                if let (Some(a), Some(b)) =
-                    (lines.offset(edit.range.start), lines.offset(edit.range.end))
-                {
-                    rows.push(format!(
-                        "  {}:{}   {} → {}",
-                        edit.range.start.line + 1,
-                        file.before[..a]
-                            .rsplit('\n')
-                            .next()
-                            .unwrap_or_default()
-                            .chars()
-                            .count()
-                            + 1,
-                        display_edit(&file.before[a..b]),
-                        display_edit(&edit.new_text)
-                    ));
-                }
-            }
-        }
-        rows
+        reviewed_edit::rows(&self.files)
     }
 
     pub(crate) fn file_count(&self) -> usize {
@@ -64,127 +32,33 @@ impl RenamePreview {
         window: &mut Window,
         cx: &mut App,
     ) -> Task<Result<(), String>> {
+        let target = self.origin.source.target.clone();
+        let focus = self.origin.source.path.clone();
         let preview = self.clone();
-        let reader = self.clone();
-        let work = file_io::run(cx.background_executor().clone(), move |cancel| {
-            verify_disks(&reader.origin.source.target, &reader.files, cancel)
-        });
-        window.spawn(cx, async move |cx| {
-            work.await?;
-            cx.update(|window, cx| preview.apply_buffers(window, cx))
-                .map_err(|e| e.to_string())?
-        })
-    }
-
-    fn apply_buffers(&self, window: &mut Window, cx: &mut App) -> Result<(), String> {
-        if !self.origin.current(cx) {
-            return Err(STALE.into());
-        }
-        let registry = crate::app::AppState::get(cx).documents.clone();
-        apply_reviewed(
-            &self.origin.source.target,
-            &self.origin.source.path,
-            &registry,
-            &self.files,
+        reviewed_edit::apply(
+            target,
+            self.files.clone(),
+            STALE,
+            Some(focus),
+            move |cx| preview.origin.current(cx),
             window,
             cx,
         )
     }
 }
 
-fn verify_disks(
-    target: &Target,
-    changes: &[Change],
-    cancel: &hive_core::command::Cancellation,
-) -> Result<(), String> {
-    let access = files::Access::new(&target.host, cancel);
-    for change in changes {
-        let disk = access
-            .read(&target.path, &change.path)
-            .map_err(|e| e.to_string())?;
-        if disk != change.disk {
-            return Err(STALE.into());
-        }
-    }
-    Ok(())
-}
-
-fn apply_reviewed(
-    target: &Target,
-    origin: &Path,
-    registry: &Entity<Documents>,
-    changes: &[Change],
-    window: &mut Window,
-    cx: &mut App,
-) -> Result<(), String> {
-    let mut documents = Vec::new();
-    for change in changes {
-        let reg = registry.read(cx);
-        if reg.mutating_paths.iter().any(|(t, p)| {
-            t.host == target.host && t.path == target.path && change.path.starts_with(p)
-        }) {
-            return Err(STALE.into());
-        }
-        let open = reg
-            .resident_in_path(target, &change.path, cx)
-            .into_iter()
-            .find(|d| d.read(cx).path == change.path);
-        if let Some(doc) = &open {
-            let d = doc.read(cx);
-            let changed = if d.is_open() {
-                d.base.as_ref() != Some(&change.disk) || d.text(cx) != change.before
-            } else {
-                d.dirty
-            };
-            if d.path_busy || d.saving || d.save_blocker().is_some() || changed {
-                return Err(STALE.into());
-            }
-        }
-        let open = open.filter(|doc| doc.read(cx).is_open());
-        if open.is_none()
-            && (change.disk.text() != change.before
-                || reg.recovered.iter().any(|r| {
-                    r.draft.host == target.host
-                        && r.draft.root == target.path
-                        && r.draft.path == change.path
-                }))
-        {
-            return Err(STALE.into());
-        }
-        documents.push(open);
-    }
-    let mut tabs = Vec::new();
-    for (change, open) in changes.iter().zip(documents) {
-        let request = OpenFile {
-            target: target.clone(),
-            path: change.path.clone(),
-            position: None,
-            preview: false,
-            placement: Default::default(),
-        };
-        let doc = open.unwrap_or_else(|| {
-            let doc = registry.update(cx, |reg, cx| reg.get(&request, window, cx));
-            doc.update(cx, |d, cx| {
-                d.install_reviewed(change.disk.clone(), window, cx)
-            });
-            doc
-        });
-        doc.update(cx, |d, cx| {
-            d.pin(cx);
-            d.replace_preserving_view(change.after.clone(), window, cx);
-        });
-        tabs.push((request, doc));
-    }
-    tabs.sort_by_key(|(tab, _)| tab.path == origin);
-    registry.update(cx, |_, cx| cx.emit(DocumentEvent::OpenReviewed(tabs)));
-    Ok(())
-}
-
-fn display_edit(text: &str) -> String {
-    if text.is_empty() {
-        return "∅".into();
-    }
-    text.replace('\n', "↵")
+/// The edits as byte ranges of `before`; `None` when one does not address it.
+fn byte_edits(before: &str, edits: &[TextEdit]) -> Option<Vec<(std::ops::Range<usize>, String)>> {
+    let lines = position::Lines::new(before);
+    let mut ranges = edits
+        .iter()
+        .map(|edit| {
+            let range = lines.offset(edit.range.start)?..lines.offset(edit.range.end)?;
+            Some((range, edit.new_text.clone()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    ranges.sort_by_key(|(range, _)| range.start);
+    Some(ranges)
 }
 
 fn relative_uri(root: &Path, uri: &Uri) -> Option<PathBuf> {
@@ -305,12 +179,13 @@ impl Document {
                         .read(&target.path, &path)
                         .map_err(|e| e.to_string())?;
                     count += doc.edits.len();
-                    if count > CHANGED_RANGES {
+                    if count > EDIT_LIMIT {
                         return Err("Rename exceeds the preview limit.".into());
                     }
                     let before = rename_source(&disk, open.get(&path), doc.version)?;
-                    let after = edits::apply(&before, &doc.edits)
-                        .ok_or("The server returned invalid or overlapping edits.")?;
+                    let invalid = "The server returned invalid or overlapping edits.";
+                    let after = edits::apply(&before, &doc.edits).ok_or(invalid)?;
+                    let byte_edits = byte_edits(&before, &doc.edits).ok_or(invalid)?;
                     size += before.len() + after.len();
                     if size > PREVIEW_BYTES {
                         return Err("Rename exceeds the preview limit.".into());
@@ -319,12 +194,12 @@ impl Document {
                         && paths
                             .insert(
                                 path.clone(),
-                                Change {
+                                ReviewedFile {
                                     path,
                                     disk,
                                     before,
                                     after,
-                                    edits: doc.edits,
+                                    edits: byte_edits,
                                 },
                             )
                             .is_some()
@@ -341,7 +216,10 @@ impl Document {
             if !cx.update(|cx| origin.current(cx)) {
                 return Err(STALE.into());
             }
-            Ok(Arc::new(RenamePreview { origin, files }))
+            Ok(Arc::new(RenamePreview {
+                origin,
+                files: Arc::new(files),
+            }))
         })
     }
 }

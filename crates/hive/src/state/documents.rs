@@ -15,17 +15,20 @@ mod gutter;
 pub(crate) mod history;
 mod language;
 mod language_features;
+mod replace;
+mod reviewed_edit;
 mod source_preview;
 mod workspace_symbols;
 pub(crate) use document::FormatterSetup;
 pub(crate) use document::{
-    Changes, Content, Document, Indentation, PackageRow, PreviewState, SaveBlocker, SvgMode,
+    Changes, Content, Document, Indentation, PackageRow, PreviewMode, PreviewState, SaveBlocker,
 };
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
-pub(crate) use gutter::Gutter;
+pub(crate) use gutter::{Change, Gutter};
 pub(crate) use language::{InstallOutcome, LanguageStatus};
-pub(crate) use language_features::CallSignature;
 pub(crate) use language_features::rename::RenamePreview;
+pub(crate) use language_features::{CallSignature, Lookup};
+pub(crate) use replace::ReplacePreview;
 pub(crate) use source_preview::SourcePreview;
 pub(crate) use workspace_symbols::SymbolLocation;
 
@@ -69,6 +72,8 @@ pub(crate) enum DocumentEvent {
     Open(OpenFile),
     OpenReviewed(Vec<(OpenFile, Entity<Document>)>),
     AgentDraft(Target, hive_core::agent::AgentKind, String),
+    /// Follow agent: show a file an agent changed without taking the keyboard.
+    Follow(OpenFile),
     External(Target, PathBuf, Position),
     Activated(Target, PathBuf),
     /// The editor itself received keyboard focus, including an already visible split.

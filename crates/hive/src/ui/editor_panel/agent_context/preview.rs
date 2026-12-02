@@ -1,7 +1,9 @@
-//! The selected code in the agent draft dialog: its file, lines and numbered source.
+//! What the agent draft dialog sends besides the task: the selected code with its file and
+//! line numbers, or the problems on the picked lines.
 use super::*;
+use crate::ui::count::counted;
 use crate::ui::files_panel::icons;
-use hive_core::agent::draft::Selection;
+use hive_core::agent::draft::{Problems, Selection};
 use std::{ops::RangeInclusive, path::Path};
 
 /// The code preview scrolls past this height.
@@ -11,12 +13,90 @@ const PREVIEW_LINES: usize = 200;
 const TAB: &str = "    ";
 const FILE_ICON_SIZE: f32 = 0.875;
 
-/// The selected code as the agent gets it: file, lines and numbered source.
-pub(super) fn preview(path: &Path, selection: &Selection, cx: &App) -> Div {
-    let icon_mode = AppState::get(cx).store.read(cx).state.settings.files.icons;
+/// What the draft carries, as the agent gets it.
+pub(super) fn preview(path: &Path, draft: &Draft, cx: &App) -> Div {
+    match draft {
+        Draft::Selection(selection) => selection_preview(path, selection, cx),
+        Draft::Problems(problems) => problems_preview(path, problems, cx),
+    }
+}
+
+/// The selected code: file, lines and numbered source.
+fn selection_preview(path: &Path, selection: &Selection, cx: &App) -> Div {
     let theme = cx.theme();
     let lines = selection.lines();
-    let header = h_flex()
+    let header = header(path, selection.is_unsaved(), line_range(&lines), cx);
+    let width = lines.end().to_string().len();
+    let rows = numbered(selection.source(), *lines.start()).map(|(number, text)| {
+        h_flex()
+            .gap_3()
+            .px_3()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{number:>width$}")),
+            )
+            .child(div().min_w_0().truncate().child(text))
+    });
+    let hidden = selection
+        .source()
+        .lines()
+        .count()
+        .saturating_sub(PREVIEW_LINES);
+    let source = scroller("agent-draft-source")
+        .font_family(theme.mono_font_family.clone())
+        .children(rows)
+        .when(hidden > 0, |source| {
+            source.child(
+                div()
+                    .px_3()
+                    .pt_1()
+                    .italic()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{hidden} more lines go to the agent")),
+            )
+        });
+    frame(header, source, cx)
+}
+
+/// Each problem: where it is, how severe, and the server's message.
+fn problems_preview(path: &Path, problems: &Problems, cx: &App) -> Div {
+    let theme = cx.theme();
+    let list = problems.problems();
+    let header = header(
+        path,
+        problems.is_unsaved(),
+        counted(list.len(), "problem", "problems"),
+        cx,
+    );
+    let rows = list.iter().map(|problem| {
+        let color = match problem.severity {
+            "error" => theme.danger,
+            "warning" => theme.warning,
+            _ => theme.muted_foreground,
+        };
+        h_flex()
+            .gap_3()
+            .px_3()
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .font_family(theme.mono_font_family.clone())
+                    .child(format!("{}:{}", problem.line, problem.column)),
+            )
+            .child(div().flex_none().text_color(color).child(problem.severity))
+            .child(div().min_w_0().truncate().child(problem.message.clone()))
+    });
+    frame(header, scroller("agent-draft-problems").children(rows), cx)
+}
+
+/// The file, its unsaved state and what part of it the draft covers.
+fn header(path: &Path, unsaved: bool, extent: String, cx: &App) -> Div {
+    let icon_mode = AppState::get(cx).store.read(cx).state.settings.files.icons;
+    let theme = cx.theme();
+    h_flex()
         .gap_2()
         .px_3()
         .py_1p5()
@@ -41,7 +121,7 @@ pub(super) fn preview(path: &Path, selection: &Selection, cx: &App) -> Div {
                 .whitespace_nowrap()
                 .child(path.display().to_string()),
         )
-        .when(selection.is_unsaved(), |header| {
+        .when(unsaved, |header| {
             header.child(
                 div()
                     .flex_none()
@@ -55,51 +135,28 @@ pub(super) fn preview(path: &Path, selection: &Selection, cx: &App) -> Div {
                 .flex_none()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(line_range(&lines)),
-        );
-    let width = lines.end().to_string().len();
-    let rows = numbered(selection.source(), *lines.start()).map(|(number, text)| {
-        h_flex()
-            .gap_3()
-            .px_3()
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{number:>width$}")),
-            )
-            .child(div().min_w_0().truncate().child(text))
-    });
-    let hidden = selection
-        .source()
-        .lines()
-        .count()
-        .saturating_sub(PREVIEW_LINES);
-    let source = v_flex()
-        .id("agent-draft-source")
+                .child(extent),
+        )
+}
+
+fn scroller(id: &'static str) -> Stateful<Div> {
+    v_flex()
+        .id(id)
         .max_h(PREVIEW_HEIGHT)
         .overflow_y_scroll()
         .py_1p5()
-        .font_family(theme.mono_font_family.clone())
         .text_xs()
-        .children(rows)
-        .when(hidden > 0, |source| {
-            source.child(
-                div()
-                    .px_3()
-                    .pt_1()
-                    .italic()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{hidden} more lines go to the agent")),
-            )
-        });
+}
+
+fn frame(header: Div, body: impl IntoElement, cx: &App) -> Div {
+    let theme = cx.theme();
     v_flex()
         .overflow_hidden()
         .rounded(theme.radius)
         .border_1()
         .border_color(theme.border)
         .child(header)
-        .child(source)
+        .child(body)
 }
 
 /// The first `PREVIEW_LINES` lines with their numbers. Tabs become spaces and a blank line a

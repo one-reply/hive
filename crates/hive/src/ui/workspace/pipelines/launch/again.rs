@@ -1,5 +1,5 @@
 //! Starting a new run from an earlier one: the same task and repositories, a new branch;
-//! for a test run, the same task and target. Also a code run that fixes what a test run
+//! for a test run, the same task and context repositories. Also a code run that fixes what a test run
 //! found.
 use super::*;
 
@@ -32,10 +32,9 @@ impl LaunchForm {
         }
         self.task
             .update(cx, |task, cx| task.set_value(run.task(), window, cx));
-        // A test run's lane is its target, not a repository to bind again.
-        if let Some(target) = run.test_target() {
-            let context = run.context().to_vec();
-            self.restore_target(Some(target.clone()), context, window, cx);
+        // A test run's lane is its own folder, not a repository to bind again.
+        if run.is_test() {
+            self.context = run.context().to_vec();
             cx.notify();
             return;
         }

@@ -1,4 +1,5 @@
-//! Claude's session-scoped hooks. Payloads never contain prompts or tool arguments after parsing.
+//! Claude's session-scoped hooks. Payloads never contain prompts or tool arguments after parsing,
+//! except the path of a file a finished edit tool changed.
 use super::AgentStatus;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -25,12 +26,17 @@ pub struct Report {
     pub session: Option<String>,
     /// Explicit lifecycle status; unknown hook events have no effect.
     pub status: Option<AgentStatus>,
+    /// The absolute path a finished Edit, Write, MultiEdit or NotebookEdit changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Event {
     pub(crate) session: Option<String>,
     pub(crate) status: Option<AgentStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<PathBuf>,
 }
 
 impl Event {
@@ -39,6 +45,7 @@ impl Event {
             terminal,
             session: self.session,
             status: self.status,
+            path: self.path,
         }
     }
 }
@@ -50,6 +57,35 @@ struct Input {
     session_id: String,
     notification_type: String,
     tool_name: String,
+    tool_input: ToolInput,
+}
+
+/// The two tool arguments Hive keeps; serde skips the rest, a whole file's content included,
+/// without holding it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ToolInput {
+    file_path: Option<String>,
+    notebook_path: Option<String>,
+}
+
+/// Longer paths are not real files; they would only bloat the datagram.
+const MAX_PATH: usize = 4096;
+
+/// The file a finished edit tool changed. Other tools' arguments, and paths of a tool that
+/// is only about to run or failed, are dropped.
+fn edited_path(event: &Input) -> Option<PathBuf> {
+    if event.hook_event_name != "PostToolUse" {
+        return None;
+    }
+    let input = &event.tool_input;
+    let path = match event.tool_name.as_str() {
+        "Edit" | "Write" | "MultiEdit" => input.file_path.as_deref(),
+        "NotebookEdit" => input.notebook_path.as_deref(),
+        _ => None,
+    }?;
+    let path = Path::new(path);
+    (path.is_absolute() && path.as_os_str().len() <= MAX_PATH).then(|| path.to_owned())
 }
 
 /// Parse only the event fields Hive needs; ignore unknown future events and fields.
@@ -66,6 +102,7 @@ pub(crate) fn read_event(input: impl Read) -> io::Result<Event> {
 }
 
 fn event(event: Input) -> Event {
+    let path = edited_path(&event);
     let status = match event.hook_event_name.as_str() {
         "SessionStart" => Some(AgentStatus::Idle),
         "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" => Some(AgentStatus::Working),
@@ -84,7 +121,11 @@ fn event(event: Input) -> Event {
         _ => None,
     };
     let session = super::launch::valid_session_id(&event.session_id).then_some(event.session_id);
-    Event { session, status }
+    Event {
+        session,
+        status,
+        path,
+    }
 }
 
 /// Private per-process datagram endpoint, polled from the background executor.
@@ -211,6 +252,41 @@ mod tests {
         );
         assert!(parse(42, b"not json").is_err());
     }
+    #[test]
+    fn a_finished_edit_keeps_only_its_file_path() {
+        let edit = br#"{"session_id":"c90e-1234","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"/repo/src/a.rs","old_string":"secret old","new_string":"secret new"},"tool_response":{"filePath":"/repo/src/a.rs","structuredPatch":"secret"}}"#;
+        let report = parse(7, edit).unwrap();
+        assert_eq!(report.path.as_deref(), Some(Path::new("/repo/src/a.rs")));
+        assert_eq!(report.status, Some(AgentStatus::Working));
+        assert!(!serde_json::to_string(&report).unwrap().contains("secret"));
+        let notebook = br#"{"hook_event_name":"PostToolUse","tool_name":"NotebookEdit","tool_input":{"notebook_path":"/repo/n.ipynb","new_source":"x"}}"#;
+        assert_eq!(
+            parse(7, notebook).unwrap().path.as_deref(),
+            Some(Path::new("/repo/n.ipynb"))
+        );
+    }
+
+    #[test]
+    fn other_tools_pending_edits_and_relative_paths_report_no_path() {
+        for event in [
+            br#"{"hook_event_name":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"/repo/a"}}"#.as_slice(),
+            br#"{"hook_event_name":"PostToolUseFailure","tool_name":"Edit","tool_input":{"file_path":"/repo/a"}}"#,
+            br#"{"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"/repo/a"}}"#,
+            br#"{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"src/a"}}"#,
+            br#"{"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":"not an object"}"#,
+        ] {
+            let report = parse(7, event);
+            assert!(report.as_ref().map_or(true, |r| r.path.is_none()), "{report:?}");
+        }
+    }
+
+    #[test]
+    fn a_report_from_an_older_hive_without_a_path_still_parses() {
+        let report: Report =
+            serde_json::from_str(r#"{"terminal":7,"session":null,"status":"Done"}"#).unwrap();
+        assert_eq!(report.path, None);
+    }
+
     /// A `PermissionRequest` for a Write of a 300 KiB file, with the event name last.
     fn large_permission_request() -> Vec<u8> {
         let content = "x".repeat(300 * 1024);

@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::documents::SourcePreview;
+use crate::state::documents::{Lookup, SourcePreview};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use lsp_types::LocationLink;
 
@@ -8,6 +8,7 @@ const HEIGHT: Pixels = px(340.);
 const MARGIN: Pixels = px(8.);
 
 pub(super) struct Peek {
+    lookup: Lookup,
     links: Vec<LocationLink>,
     selected: usize,
     source: Entity<SourcePreview>,
@@ -17,7 +18,14 @@ pub(super) struct Peek {
 }
 
 impl EditorPanel {
-    pub(super) fn peek_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Peek shows every result; Go to opens a single one directly, as F12 does.
+    pub(super) fn look_up(
+        &mut self,
+        lookup: Lookup,
+        peek: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let anchor = {
             let editor = self.document.read(cx).editor.read(cx);
             editor
@@ -27,7 +35,7 @@ impl EditorPanel {
                 .map(|bounds| point(bounds.left(), bounds.bottom() + MARGIN))
                 .unwrap_or(editor.input_bounds().origin)
         };
-        let task = Document::definitions(&self.document, window, cx);
+        let task = Document::lookup(&self.document, lookup, window, cx);
         let origin = self.document.read(cx).editor.read(cx).text().clone();
         self._peek = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -36,46 +44,65 @@ impl EditorPanel {
                     return;
                 }
                 match result {
+                    Ok(links) if links.len() == 1 && !peek => this.open_link(&links[0], window, cx),
                     Ok(links) if !links.is_empty() => {
-                        this.install_peek(links, 0, anchor, window, cx)
+                        this.install_peek(lookup, links, 0, anchor, window, cx)
                     }
                     Ok(_) => window.push_notification(
-                        Notification::info(
-                            "No definition found. Language tools may still be starting.",
-                        ),
+                        Notification::info(format!(
+                            "No {} found. Language tools may still be starting.",
+                            lookup.noun()
+                        )),
                         cx,
                     ),
-                    Err(error) => {
-                        window.push_notification(Notification::error(error.to_string()), cx)
-                    }
+                    Err(error) => window.push_notification(Notification::error(error), cx),
                 }
             });
         }));
     }
 
+    fn source(
+        &self,
+        link: &LocationLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<SourcePreview>> {
+        let path = hive_core::language_service::position::path(&link.target_uri)?;
+        let target = self.document.read(cx).target.clone();
+        Some(
+            AppState::get(cx)
+                .documents
+                .clone()
+                .update(cx, |documents, cx| {
+                    documents.preview(target, path, link.target_selection_range.start, window, cx)
+                }),
+        )
+    }
+
+    fn open_link(&mut self, link: &LocationLink, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(source) = self.source(link, window, cx) {
+            open_source(source, window, cx);
+        }
+    }
+
     fn install_peek(
         &mut self,
+        lookup: Lookup,
         links: Vec<LocationLink>,
         selected: usize,
         anchor: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(link) = links.get(selected) else {
+        let Some(source) = links
+            .get(selected)
+            .and_then(|link| self.source(link, window, cx))
+        else {
             return;
         };
-        let Some(path) = hive_core::language_service::position::path(&link.target_uri) else {
-            return;
-        };
-        let target = self.document.read(cx).target.clone();
-        let source = AppState::get(cx)
-            .documents
-            .clone()
-            .update(cx, |documents, cx| {
-                documents.preview(target, path, link.target_selection_range.start, window, cx)
-            });
         let view = source_preview::view(source.clone(), cx);
         self.peek = Some(Peek {
+            lookup,
             links,
             selected,
             source,
@@ -119,6 +146,7 @@ impl EditorPanel {
                 .map(|id| Hover::new(id, window, cx));
         let count = peek.links.len();
         let selected = peek.selected;
+        let noun = peek.lookup.noun();
         let card = v_flex()
             .id("definition-peek")
             // Without this a click in the peek also lands on the editor underneath, which
@@ -155,18 +183,19 @@ impl EditorPanel {
                             .min_w_0()
                             .truncate()
                             .text_sm()
-                            .child(format!("{title} · definition {}/{count}", selected + 1)),
+                            .child(format!("{title} · {noun} {}/{count}", selected + 1)),
                     )
                     .child(
                         Button::new("peek-previous")
                             .small()
                             .cursor_pointer()
                             .icon(Lucide::ChevronLeft)
-                            .tooltip("Previous definition")
+                            .tooltip(format!("Previous {noun}"))
                             .disabled(selected == 0)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(peek) = &this.peek {
                                     this.install_peek(
+                                        peek.lookup,
                                         peek.links.clone(),
                                         peek.selected.saturating_sub(1),
                                         peek.anchor,
@@ -182,11 +211,12 @@ impl EditorPanel {
                             .small()
                             .cursor_pointer()
                             .icon(Lucide::ChevronRight)
-                            .tooltip("Next definition")
+                            .tooltip(format!("Next {noun}"))
                             .disabled(selected + 1 == count)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if let Some(peek) = &this.peek {
                                     this.install_peek(
+                                        peek.lookup,
                                         peek.links.clone(),
                                         peek.selected + 1,
                                         peek.anchor,
@@ -203,17 +233,8 @@ impl EditorPanel {
                             .cursor_pointer()
                             .label("Open")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(peek) = this.peek.take() else {
-                                    return;
-                                };
-                                let request = peek.source.read(cx).open_request();
-                                if let Some(request) = request {
-                                    AppState::get(cx)
-                                        .documents
-                                        .clone()
-                                        .update(cx, |documents, cx| documents.request(request, cx));
-                                } else {
-                                    source_preview::show(peek.source, window, cx);
+                                if let Some(peek) = this.peek.take() {
+                                    open_source(peek.source, window, cx);
                                 }
                                 cx.notify();
                             }))
@@ -241,5 +262,16 @@ impl EditorPanel {
             )
             .into_any_element(),
         )
+    }
+}
+
+/// A file of the worktree opens in its editor; anything else in a read-only preview tab.
+fn open_source(source: Entity<SourcePreview>, window: &mut Window, cx: &mut App) {
+    match source.read(cx).open_request() {
+        Some(request) => AppState::get(cx)
+            .documents
+            .clone()
+            .update(cx, |documents, cx| documents.request(request, cx)),
+        None => source_preview::show(source, window, cx),
     }
 }

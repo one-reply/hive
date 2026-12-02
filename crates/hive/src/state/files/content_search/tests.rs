@@ -1,6 +1,6 @@
 use super::{
     Buffers, ContentSearch, ContentStatus, Finished, Rope, SearchBuffer, SearchMode, SearchOption,
-    run,
+    replaceable_paths, run,
 };
 use gpui_kit as gpui;
 use hive_core::{
@@ -409,4 +409,30 @@ fn search_results_use_the_open_version_even_if_saved_again_during_search() {
     .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].lines[0].preview, "visible needle");
+}
+
+#[test]
+fn replace_takes_only_the_listed_files_of_a_finished_complete_search() {
+    let mut search = ContentSearch::default();
+    assert!(replaceable_paths(&search).is_err(), "nothing searched yet");
+    let generation = search.begin();
+    search.receive(generation, vec![file("a", 1), file("b", 2)]);
+    assert!(replaceable_paths(&search).is_err(), "still searching");
+    search.finish(generation, done());
+    assert_eq!(
+        replaceable_paths(&search).unwrap(),
+        [PathBuf::from("a"), "b".into()]
+    );
+    // A new run keeps the old rows on screen, but they no longer describe the query.
+    search.begin();
+    assert!(replaceable_paths(&search).is_err());
+    let generation = search.generation;
+    search.finish(
+        generation,
+        Ok(Finished {
+            truncated: true,
+            index_truncated: false,
+        }),
+    );
+    assert!(replaceable_paths(&search).unwrap_err().contains("Narrow"));
 }

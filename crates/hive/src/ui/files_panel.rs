@@ -4,7 +4,7 @@ use crate::{
     ui::hover::{ButtonLook, Hover, SmoothButton as _},
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
     button::Button,
     h_flex,
     input::InputState,
@@ -27,6 +27,7 @@ pub(crate) mod icons;
 mod motion;
 mod moving;
 mod pasting;
+mod replace;
 mod row;
 #[cfg(test)]
 mod rows_tests;
@@ -62,6 +63,7 @@ pub(crate) struct FilesPanel {
     synced_cursor: Option<SharedString>,
     name_input: Entity<InputState>,
     content_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
     content: content::Results,
     filtered_tree: bool,
     edit: Option<Edit>,
@@ -81,6 +83,7 @@ impl FilesPanel {
     pub fn new(files: Entity<Files>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (name_input, name_subscription) = search::input(SearchMode::Names, window, cx);
         let (content_input, content_subscription) = search::input(SearchMode::Content, window, cx);
+        let (replace_input, replace_subscription) = replace::input(window, cx);
         // A panel created while Hive is in the background must not poll until it returns.
         let window_active = window.is_window_active();
         files.update(cx, |files, cx| files.set_window_active(window_active, cx));
@@ -90,6 +93,7 @@ impl FilesPanel {
         let subscriptions = vec![
             name_subscription,
             content_subscription,
+            replace_subscription,
             cx.observe(&tree, |this, _, cx| this.tree_notified(cx)),
             cx.subscribe(&tree, |this, _, event, cx| {
                 let (path, expanded) = match event {
@@ -155,6 +159,7 @@ impl FilesPanel {
             synced_cursor: None,
             name_input,
             content_input,
+            replace_input,
             content: content::Results::new(cx),
             filtered_tree: false,
             edit: None,
@@ -305,6 +310,8 @@ impl Render for FilesPanel {
         let root_paste = panel.clone();
         let root_target = target.clone();
         let refresh_hover = Hover::new("files-refresh", window, cx);
+        let follow_hover = Hover::new("files-follow-agent", window, cx);
+        let following = self.files.read(cx).follows_agent();
         let mut body = v_flex()
             .key_context("FilesPanel")
             .size_full()
@@ -380,6 +387,24 @@ impl Render for FilesPanel {
                                 })
                             })
                             .child(title),
+                    )
+                    .child(
+                        Button::new("files-follow-agent")
+                            .small()
+                            .cursor_pointer()
+                            .icon(Lucide::Bot)
+                            .selected(following)
+                            .disabled(!available)
+                            .tooltip(if following {
+                                "Stop following agents"
+                            } else {
+                                "Follow agents: open the files they change"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.files
+                                    .update(cx, |files, cx| files.toggle_follow_agent(cx));
+                            }))
+                            .smooth_hover(ButtonLook::Ghost, &follow_hover, cx),
                     )
                     .child(
                         Button::new("files-refresh")
@@ -513,7 +538,10 @@ impl Render for FilesPanel {
                     ),
             )
             .when(!picker, |body| body.child(self.mode_switch(cx)))
-            .child(self.search_field(available, window, cx));
+            .child(self.search_field(available, window, cx))
+            .when(content_mode && target.is_some(), |body| {
+                body.child(self.replace_field(available, window, cx))
+            });
         if content_mode && target.is_some() {
             let hover = Hover::new("content-excerpts", window, cx);
             return body

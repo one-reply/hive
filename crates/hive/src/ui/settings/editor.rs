@@ -15,7 +15,7 @@ use crate::app::AppState;
 /// A switch that has nothing to do until another one is on reads as off.
 const UNAVAILABLE_OPACITY: f32 = 0.5;
 
-const EDITING: [FilesToggle; 5] = [
+const EDITING: [FilesToggle; 6] = [
     FilesToggle {
         item: Item::new(
             "Save on focus change",
@@ -59,6 +59,15 @@ const EDITING: [FilesToggle; 5] = [
         .keywords(&["path", "location", "header"]),
         get: |files| files.breadcrumbs,
         set: |files, on| files.breadcrumbs = on,
+    },
+    FilesToggle {
+        item: Item::new(
+            "Soft wrap",
+            "Wrap lines longer than the editor is wide instead of scrolling sideways.",
+        )
+        .keywords(&["word wrap", "line wrap"]),
+        get: |files| files.soft_wrap,
+        set: |files, on| files.soft_wrap = on,
     },
 ];
 

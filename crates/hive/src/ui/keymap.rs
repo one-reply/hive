@@ -219,6 +219,15 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         EDITOR_PANEL_CONTEXT,
         || Box::new(crate::ui::editor_panel::PreviousChange),
     ),
+    workspace_shortcut("Show changed block", "alt-f3", EDITOR_PANEL_CONTEXT, || {
+        Box::new(crate::ui::editor_panel::ShowChange)
+    }),
+    workspace_shortcut(
+        "Revert changed block",
+        "cmd-alt-z",
+        EDITOR_PANEL_CONTEXT,
+        || Box::new(crate::ui::editor_panel::RevertChange),
+    ),
     workspace_shortcut("Next diagnostic", "f8", FILE_EDITOR_INPUT_CONTEXT, || {
         Box::new(crate::ui::editor_panel::NextDiagnostic)
     }),
@@ -250,6 +259,20 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         category: Category::Workspace,
         context: EDITOR_PANEL_CONTEXT,
         action: || Box::new(crate::ui::editor_panel::ShowProblems),
+    },
+    Shortcut {
+        label: "Go to type definition",
+        default: "cmd-shift-f12",
+        category: Category::Workspace,
+        context: EDITOR_PANEL_CONTEXT,
+        action: || Box::new(crate::ui::editor_panel::GoToTypeDefinition),
+    },
+    Shortcut {
+        label: "Go to implementations",
+        default: "cmd-f12",
+        category: Category::Workspace,
+        context: EDITOR_PANEL_CONTEXT,
+        action: || Box::new(crate::ui::editor_panel::GoToImplementation),
     },
     Shortcut {
         label: "Peek definition",

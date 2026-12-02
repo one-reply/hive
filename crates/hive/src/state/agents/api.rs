@@ -223,6 +223,7 @@ impl Agents {
                 && watched.is_some_and(|watched| {
                     watched.probe.launched_agent == Some(AgentKind::ClaudeCode)
                 }),
+            idle_since: watched.and_then(|watched| watched.idle_since),
         }
     }
 

@@ -1,6 +1,6 @@
-//! The dialog that turns an editor selection into a draft for an agent: the user's task, typed
-//! or dictated, above the selected code, pasted into an agent of the worktree without being
-//! submitted.
+//! The dialog that turns an editor selection, or the problems on its lines, into a draft for
+//! an agent: the user's task, typed or dictated, above that context, pasted into an agent of
+//! the worktree without being submitted.
 use super::*;
 use crate::{
     state::{
@@ -24,6 +24,7 @@ use gpui_kit::component::{
     searchable_list::SearchableVec,
     select::{Select, SelectState},
 };
+use hive_core::agent::draft::{Problems, Selection};
 use hive_core::projects::Target;
 use preview::preview;
 use std::rc::Rc;
@@ -42,17 +43,69 @@ const MICROPHONE: Microphone = Microphone {
     tooltip: "Dictate the task",
 };
 
+/// What a draft carries besides the task.
+pub(super) enum Draft {
+    Selection(Selection),
+    Problems(Problems),
+}
+
+impl Draft {
+    fn prompt(&self, task: &str) -> String {
+        match self {
+            Self::Selection(selection) => selection.prompt(task),
+            Self::Problems(problems) => problems.prompt(task),
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Selection(_) => "Selection",
+            Self::Problems(_) => "Problems",
+        }
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self {
+            Self::Selection(_) => "What should the agent do with this code?",
+            Self::Problems(_) => "What should the agent do about these problems?",
+        }
+    }
+
+    /// Fixing is why problems are sent; the user can still rewrite it.
+    fn task(&self) -> &'static str {
+        match self {
+            Self::Selection(_) => "",
+            Self::Problems(_) => "Fix these problems.",
+        }
+    }
+}
+
+/// The selected code as a draft.
 pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut App) {
+    if let Some(selection) = document.read(cx).selection_draft(cx) {
+        open_draft(document, Draft::Selection(selection), window, cx);
+    }
+}
+
+/// The problems on the selected lines, or the caret's line, as a draft.
+pub(super) fn fix_problems(document: &Entity<Document>, window: &mut Window, cx: &mut App) {
+    match document.read(cx).problems_draft(cx) {
+        Some(problems) => open_draft(document, Draft::Problems(problems), window, cx),
+        None => {
+            window.push_notification(Notification::info("No problems on the selected lines."), cx)
+        }
+    }
+}
+
+fn open_draft(document: &Entity<Document>, draft: Draft, window: &mut Window, cx: &mut App) {
     let document = document.read(cx);
-    let Some(selection) = document.selection_draft(cx) else {
-        return;
-    };
     let (target, path) = (document.target.clone(), document.path.clone());
     let task = cx.new(|cx| {
         TextareaState::new(window, cx)
             .auto_grow(TASK_MIN_ROWS, TASK_MAX_ROWS)
             .submit_on_enter(true)
-            .placeholder("What should the agent do with this code?")
+            .placeholder(draft.placeholder())
+            .default_value(draft.task())
     });
     let app = AppState::get(cx);
     let (agents, settings) = (app.agents.clone(), &app.store.read(cx).state.settings);
@@ -90,7 +143,7 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
             dictation::insert(&dictated, &text.0, window, cx)
         })
         .detach();
-    let selection = Rc::new(selection);
+    let draft = Rc::new(draft);
     let focus_task = initial_focus(task.focus_handle(cx));
     window.open_alert_dialog(cx, move |dialog, window, cx| {
         focus_task(window, cx);
@@ -99,12 +152,8 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
             .iter()
             .find(|choice| Some(choice.destination) == destination);
         let (hint, ok) = wording(choice, target.host.is_local());
-        let (task_state, selection, target, agents) = (
-            task.clone(),
-            selection.clone(),
-            target.clone(),
-            agents.clone(),
-        );
+        let (task_state, draft, target, agents) =
+            (task.clone(), draft.clone(), target.clone(), agents.clone());
         let (sending, closing) = (dictation.clone(), dictation.clone());
         dialog
             .icon(Icon::new(Lucide::BotMessageSquare))
@@ -117,7 +166,7 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
                 task_field(&task, &dictation, ok, window, cx),
                 cx,
             ))
-            .child(field("Selection", preview(&path, &selection, cx), cx))
+            .child(field(draft.label(), preview(&path, &draft, cx), cx))
             .when(!choices.is_empty(), |dialog| {
                 dialog.child(field("Agent", Select::new(&select).w_full(), cx))
             })
@@ -128,7 +177,7 @@ pub(super) fn open(document: &Entity<Document>, window: &mut Window, cx: &mut Ap
                     .show_cancel(true)
                     .on_ok(move |_, window, cx| {
                         sending.update(cx, |dictation, cx| dictation.cancel(cx));
-                        let prompt = selection.prompt(&task_state.read(cx).value());
+                        let prompt = draft.prompt(&task_state.read(cx).value());
                         send(prompt, destination, &target, &agents, window, cx);
                         false
                     }),

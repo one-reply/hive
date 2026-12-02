@@ -268,3 +268,37 @@ fn first_load_detects_indentation_and_explicit_choice_survives_reload(cx: &mut T
         })
     });
 }
+
+#[gpui::test]
+fn reverting_a_changed_block_restores_the_commit_as_one_undo_step(cx: &mut TestAppContext) {
+    use crate::state::documents::Change;
+    use hive_core::git::gutter;
+    let committed = "keep\nold λ\nkeep\n";
+    let (d, cx) = setup(cx, committed, 5);
+    let text =
+        |cx: &mut VisualTestContext| cx.read(|cx| d.read(cx).editor.read(cx).text().to_string());
+    cx.simulate_keystrokes("shift-end n e w");
+    let edited = text(cx);
+    assert_eq!(edited, "keep\nnew\nkeep\n");
+    let marks = gutter::marks(committed, &edited);
+    let mark = gutter::at_cursor(&marks, &edited, 6).expect("the edited line is marked");
+    let change = Change {
+        range: mark.range.clone(),
+        original: committed[mark.base.clone()].to_owned(),
+        kind: mark.kind,
+    };
+    cx.update(|window, cx| {
+        d.update(cx, |d, cx| {
+            // A change that no longer fits the buffer is refused rather than sliced.
+            let stale = Change {
+                range: 0..999,
+                ..change.clone()
+            };
+            d.revert_change(&stale, window, cx);
+            d.revert_change(&change, window, cx);
+        })
+    });
+    assert_eq!(text(cx), committed);
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(cx), edited);
+}

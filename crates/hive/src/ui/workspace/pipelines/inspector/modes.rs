@@ -17,10 +17,11 @@ impl TemplateEditor {
         setting(
             Lucide::ShieldCheck,
             "Mode",
-            choice(
+            icon_choice(
                 "stage-mode",
                 &mode,
                 options,
+                |mode| Some(mode_icon(*mode)),
                 cx,
                 |s: &mut Self, mode, _, _| s.inspector.mode = Some(mode),
             ),
@@ -41,6 +42,17 @@ pub(in crate::ui::workspace::pipelines) fn mode_label(mode: PermissionMode) -> &
         PermissionMode::AcceptEdits => "Accept edits",
         PermissionMode::Auto => "Auto",
         PermissionMode::Bypass => "Bypass permissions",
+    }
+}
+
+/// "CLI default" shares its icon with the Reasoning picker's.
+fn mode_icon(mode: PermissionMode) -> Lucide {
+    match mode {
+        PermissionMode::CliDefault => Lucide::SquareTerminal,
+        PermissionMode::Plan => Lucide::Eye,
+        PermissionMode::AcceptEdits => Lucide::FilePen,
+        PermissionMode::Auto => Lucide::WandSparkles,
+        PermissionMode::Bypass => Lucide::ShieldOff,
     }
 }
 
@@ -66,7 +78,18 @@ fn mode_summary(mode: PermissionMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::{PermissionMode, mode_label, mode_summary};
+    use super::{PermissionMode, mode_icon, mode_label, mode_summary};
+
+    #[test]
+    fn each_mode_has_its_own_icon() {
+        let mut icons: Vec<_> = PermissionMode::ALL
+            .iter()
+            .map(|mode| format!("{:?}", mode_icon(*mode)))
+            .collect();
+        icons.sort();
+        icons.dedup();
+        assert_eq!(icons.len(), PermissionMode::ALL.len());
+    }
 
     #[test]
     fn each_mode_says_what_still_asks_and_bypass_warns() {

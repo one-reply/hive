@@ -1,5 +1,7 @@
-//! Review drafts stay local; copying never submits input to a CLI.
+//! Review drafts stay local until sent: a local agent gets them pasted without Enter, any
+//! other destination through the clipboard. Nothing submits input to a CLI.
 use super::*;
+use crate::state::{agents::Agents, documents::DocumentEvent};
 use crate::ui::text_field::TextField;
 use gpui_kit::component::diff::DiffLineRange;
 use gpui_kit::component::{
@@ -9,7 +11,9 @@ use gpui_kit::component::{
     searchable_list::SearchableVec,
     select::{Select, SelectState},
 };
+use hive_core::agent::AgentKind;
 use hive_core::git::review_notes::{self, Note};
+use hive_core::projects::Target;
 use std::cell::Cell;
 
 const WIDTH: Pixels = px(640.);
@@ -117,6 +121,14 @@ impl DiffPanel {
                 labels.clone(),
             );
             let (git, target) = (git.clone(), target.clone());
+            let chosen = select
+                .read(cx)
+                .selected_value()
+                .and_then(|label| labels.iter().position(|l| l == label))
+                .and_then(|index| sessions.get(index))
+                .map(|s| (s.session, s.kind));
+            let local = target.host.is_local();
+            let cleared = target.clone();
             let hover = Hover::new("clear-review", window, cx);
             dialog
                 .title("Review feedback")
@@ -133,34 +145,70 @@ impl DiffPanel {
                         .small()
                         .label("Clear review draft")
                         .on_click(move |_, window, cx| {
-                            git.update(cx, |git, cx| git.clear_notes(&target, cx));
+                            git.update(cx, |git, cx| git.clear_notes(&cleared, cx));
                             window.close_dialog(cx);
                         })
                         .smooth_hover(ButtonLook::Ghost, &hover, cx),
                 )
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text("Copy & go to agent")
+                        .ok_text(ok_text(local, chosen.is_some()))
                         .show_cancel(true)
                         .on_ok(move |_, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                input.read(cx).value().to_string(),
-                            ));
-                            let session = select
-                                .read(cx)
-                                .selected_value()
-                                .and_then(|label| labels.iter().position(|l| l == label))
-                                .and_then(|index| sessions.get(index))
-                                .map(|s| s.session);
-                            let agents = agents.clone();
-                            if let Some(session) = session {
-                                window.defer(cx, move |_, cx| {
-                                    agents.update(cx, |agents, cx| agents.reveal(session, cx))
-                                });
-                            }
+                            let prompt = input.read(cx).value().to_string();
+                            send(prompt, chosen, &target, &agents, window, cx);
                             true
                         }),
                 )
         });
+    }
+}
+
+fn ok_text(local: bool, chosen: bool) -> &'static str {
+    match (local, chosen) {
+        (true, true) => "Paste into agent",
+        (false, true) => "Copy & go to agent",
+        (_, false) => "Copy",
+    }
+}
+
+/// A local agent gets the draft pasted, not submitted; an agent on an SSH host cannot be
+/// typed into from here, so the draft is copied and its pane shown.
+fn send(
+    prompt: String,
+    chosen: Option<(EntityId, AgentKind)>,
+    target: &Target,
+    agents: &Entity<Agents>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some((_, kind)) = chosen.filter(|_| target.host.is_local()) {
+        let target = target.clone();
+        window.defer(cx, move |_, cx| {
+            AppState::get(cx).documents.clone().update(cx, |_, cx| {
+                cx.emit(DocumentEvent::AgentDraft(target, kind, prompt))
+            })
+        });
+        return;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+    if let Some((session, _)) = chosen {
+        let agents = agents.clone();
+        window.defer(cx, move |_, cx| {
+            agents.update(cx, |agents, cx| agents.reveal(session, cx))
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ok_text;
+
+    #[test]
+    fn only_a_chosen_local_agent_gets_the_draft_pasted() {
+        assert_eq!(ok_text(true, true), "Paste into agent");
+        assert_eq!(ok_text(false, true), "Copy & go to agent");
+        assert_eq!(ok_text(true, false), "Copy");
+        assert_eq!(ok_text(false, false), "Copy");
     }
 }

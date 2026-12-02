@@ -4,7 +4,7 @@ use super::*;
 use crate::state::files::{ContentStatus, SearchMode, SearchOption};
 use crate::ui::text_field::TextField;
 use gpui_kit::component::{
-    Icon, Selectable as _,
+    Icon,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
     tab::{Tab, TabBar},

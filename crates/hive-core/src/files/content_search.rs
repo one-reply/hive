@@ -140,26 +140,65 @@ pub fn contains_match(text: &str, query: &Query, range: lsp_types::Range) -> Res
 /// A query compiled once to mark every match inside text the caller already holds, such as
 /// a whole source line shown next to its search result.
 #[derive(Clone, Debug)]
-pub struct Matcher(Regex);
+pub struct Matcher {
+    regex: Regex,
+    /// `$1` and `${name}` in a replacement refer to groups only in a pattern query.
+    expand: bool,
+}
 
 impl Matcher {
     /// Compiles `query` exactly as [`search`] does, so both agree on what matches.
     pub fn new(query: &Query) -> Result<Self, Error> {
-        compile(query).map(Self)
+        Ok(Self {
+            regex: compile(query)?,
+            expand: query.regex,
+        })
     }
 
     pub(crate) fn matching_lines(&self, text: &str, limit: usize) -> Vec<LineMatch> {
-        lines::matches(text, &self.0, limit)
+        lines::matches(text, &self.regex, limit)
     }
 
     /// Sorted, non-overlapping byte ranges of the non-empty matches in `text`.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
-        self.0
+        self.regex
             .find_iter(text)
             .filter(|found| !found.is_empty())
             .map(|found| found.range())
             .collect()
     }
+
+    /// Each non-empty match in `text` with what replaces it, in order. Empty matches are
+    /// skipped as [`Self::ranges`] skips them, so a replace changes exactly what was shown.
+    /// A literal query inserts `replacement` as typed, `$` included.
+    pub fn replacements(&self, text: &str, replacement: &str) -> Vec<(Range<usize>, String)> {
+        self.regex
+            .captures_iter(text)
+            .filter_map(|captures| {
+                let found = captures.get(0).filter(|found| !found.is_empty())?;
+                let mut new = String::new();
+                if self.expand {
+                    captures.expand(replacement, &mut new);
+                } else {
+                    new.push_str(replacement);
+                }
+                Some((found.range(), new))
+            })
+            .collect()
+    }
+}
+
+/// `text` with sorted, non-overlapping byte `edits` applied.
+pub fn apply_replacements(text: &str, edits: &[(Range<usize>, String)]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (range, new) in edits {
+        out.push_str(&text[copied..range.start]);
+        out.push_str(new);
+        copied = range.end;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// Searches an immutable snapshot of open editor buffers before falling back to disk.

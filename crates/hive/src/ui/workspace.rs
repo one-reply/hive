@@ -250,6 +250,8 @@ impl Workspace {
                         cx.notify();
                     }
                 }
+                // Each worktree's Files marks the files its agents change.
+                AgentsEvent::Touched { .. } => {}
                 AgentsEvent::Spawn(request) => {
                     let project = this.project_of(&request.host, &request.worktree, cx);
                     let session = match project {

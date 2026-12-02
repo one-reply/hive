@@ -10,7 +10,9 @@ use hive_core::{
     },
 };
 
+use crate::state::documents::ReplacePreview;
 use gpui_kit::component::input::{Position, Rope};
+use std::sync::Arc;
 
 pub(in crate::state) fn match_location(start: Position, end: Option<Position>) -> FileLocation {
     end.map_or(FileLocation::Cursor(start), |end| {
@@ -294,6 +296,20 @@ impl Files {
         }));
     }
 
+    /// Replace in every file of the current results, once the search has finished with
+    /// nothing left out: a replace must not reach matches the user never saw listed.
+    pub(crate) fn replace_preview(
+        &self,
+        replacement: String,
+        cx: &App,
+    ) -> Result<Task<Result<Arc<ReplacePreview>, String>>, String> {
+        let target = self.target.clone().ok_or("Select a worktree first.")?;
+        let paths = replaceable_paths(&self.content)?;
+        let query = self.content.query.clone();
+        let documents = AppState::get(cx).documents.read(cx);
+        Ok(documents.preview_replace(target, paths, query, replacement, cx))
+    }
+
     pub(crate) fn content_query(&self) -> &Query {
         &self.content.query
     }
@@ -425,6 +441,28 @@ impl Files {
         }));
         cx.notify();
     }
+}
+
+fn replaceable_paths(search: &ContentSearch) -> Result<Vec<PathBuf>, String> {
+    match search.status {
+        ContentStatus::Done {
+            truncated: false, ..
+        } if !search.stale => {}
+        ContentStatus::Done {
+            truncated: true, ..
+        } => {
+            return Err("Too many matches to replace at once. Narrow the search first.".into());
+        }
+        _ => return Err("Wait for the search to finish, then replace.".into()),
+    }
+    if search.results.is_empty() {
+        return Err("Nothing to replace.".into());
+    }
+    Ok(search
+        .results
+        .iter()
+        .map(|file| file.path.clone())
+        .collect())
 }
 
 /// Blocking: list the worktree afresh, so files agents just created are searched too.

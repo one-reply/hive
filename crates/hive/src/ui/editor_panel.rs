@@ -1,7 +1,7 @@
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::{
     app::AppState,
-    state::documents::{Content, Document, OpenFile, SvgMode},
+    state::documents::{Content, Document, OpenFile, PreviewMode},
     state::git::{FileChanges, Git},
 };
 use gpui_kit::assets::IconName as Lucide;
@@ -16,6 +16,7 @@ use gpui_kit::*;
 mod actions;
 mod agent_context;
 mod blame;
+mod change;
 pub(crate) mod close;
 mod context_menu;
 mod editing;
@@ -25,6 +26,7 @@ mod focus_tests;
 mod image_preview;
 mod install_dialog;
 mod line;
+mod markdown_preview;
 pub(crate) use line::goto_line;
 pub(crate) mod import_menu;
 mod language_assist;
@@ -63,10 +65,15 @@ actions!(
         NavigateForward,
         FormatDocument,
         SelectionToAgent,
+        FixWithAgent,
         PeekDefinition,
+        GoToTypeDefinition,
+        GoToImplementation,
         WorkspaceSymbols,
         NextChange,
         PreviousChange,
+        ShowChange,
+        RevertChange,
         RenameSymbol,
         FindReferences,
         ShowProblems,
@@ -103,7 +110,7 @@ impl SavedTab {
 
 pub(crate) struct EditorPanel {
     pub document: Entity<Document>,
-    _gutter: Entity<crate::state::documents::Gutter>,
+    gutter: Entity<crate::state::documents::Gutter>,
     gutter_marks: GutterDecorationCollection,
     saved_tab: SavedTab,
     area: WeakEntity<DockArea>,
@@ -118,6 +125,7 @@ pub(crate) struct EditorPanel {
     package_hover: packages::LensHover,
     advisories: Option<packages::AdvisoryMenu>,
     peek: Option<peek::Peek>,
+    change_card: Option<change::ChangeCard>,
     _peek: Option<Task<()>>,
     import_scroll: ScrollHandle,
     signature: Option<crate::state::documents::CallSignature>,
@@ -256,6 +264,7 @@ impl EditorPanel {
                     }
                     this.peek = None;
                     this._peek = None;
+                    this.change_card = None;
                     this.last_position = position;
                     this.close_blame_card(cx);
                     this._position = Some(cx.spawn(async |this, cx| {
@@ -293,7 +302,7 @@ impl EditorPanel {
         };
         Self {
             document,
-            _gutter: gutter,
+            gutter,
             gutter_marks: markers,
             saved_tab,
             area,
@@ -308,6 +317,7 @@ impl EditorPanel {
             package_hover: packages::LensHover::default(),
             advisories: None,
             peek: None,
+            change_card: None,
             _peek: None,
             import_scroll: ScrollHandle::new(),
             signature: None,
@@ -384,7 +394,7 @@ impl EditorPanel {
 impl EventEmitter<PanelEvent> for EditorPanel {}
 impl Focusable for EditorPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        if self.document.read(cx).content.shows_image() {
+        if self.document.read(cx).content.shows_preview() {
             return self.image_focus.clone();
         }
         self.document.read(cx).editor.read(cx).focus_handle(cx)
