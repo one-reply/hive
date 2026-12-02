@@ -249,6 +249,24 @@ impl Run {
         Some(task)
     }
 
+    /// How many scenarios a tester or the user saw pass, out of all of them. An accepted
+    /// exception is a scenario nobody confirmed.
+    pub fn confirmed_scenarios(&self) -> (usize, usize) {
+        use super::{CriterionDecision, EvidenceSource};
+        let mut confirmed = 0;
+        let mut total = 0;
+        for (lane, line) in self.criteria() {
+            total += 1;
+            if matches!(
+                self.criterion_source(lane, line),
+                EvidenceSource::Reviewer(..) | EvidenceSource::User(CriterionDecision::Manual(_))
+            ) {
+                confirmed += 1;
+            }
+        }
+        (confirmed, total)
+    }
+
     /// Whether the kind of the run agrees with its recipe and lanes.
     pub(super) fn kind_is_consistent(&self) -> bool {
         match &self.kind {

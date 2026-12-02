@@ -242,7 +242,7 @@ impl Pipelines {
                 let status = self
                     .error(run.id())
                     .or(self.agent_request(run, cx))
-                    .or(status::Gate::at(run.phase()).map(status::Gate::action))?;
+                    .or(status::Gate::of(run).map(status::Gate::action))?;
                 Some((
                     run.id(),
                     (run.host().clone(), run.owner().to_path_buf()),

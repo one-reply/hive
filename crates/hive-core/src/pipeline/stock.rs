@@ -106,16 +106,26 @@ pub enum ReviewKind {
     Performance,
     /// The approved acceptance criteria, as a starting point for a custom review.
     Acceptance,
+    /// A tester of a test recipe, exercising the running target.
+    Testing,
 }
 
 impl ReviewKind {
-    /// Every kind, in menu order.
+    /// Every kind a code recipe's menu offers, in menu order.
     pub const ALL: [Self; 4] = [
         Self::Code,
         Self::Security,
         Self::Performance,
         Self::Acceptance,
     ];
+
+    /// What a recipe of `kind` may add: reviews of a change, or testers of a running app.
+    pub fn offered(kind: super::RecipeKind) -> &'static [Self] {
+        match kind {
+            super::RecipeKind::Change => &Self::ALL,
+            super::RecipeKind::Test => &[Self::Testing],
+        }
+    }
 
     /// Name a newly added stage of this kind starts with.
     pub fn stage_name(self) -> &'static str {
@@ -124,6 +134,7 @@ impl ReviewKind {
             Self::Security => "Security review",
             Self::Performance => "Performance review",
             Self::Acceptance => "Custom review",
+            Self::Testing => "Testing",
         }
     }
 }
@@ -137,6 +148,8 @@ impl Library {
             ReviewKind::Security => (12, &SECURITY_AND_PERFORMANCE_REVIEWER),
             ReviewKind::Performance => (13, &SECURITY_AND_PERFORMANCE_REVIEWER),
             ReviewKind::Acceptance => (14, &QA_REVIEWER),
+            // No dedicated prompt ever preceded it: the legacy id is its own.
+            ReviewKind::Testing => (TESTER.id, &TESTER),
         };
         let mut step = match self.prompt(legacy_id).or_else(|| self.prompt(stock.id)) {
             Some(prompt) => Step::linked(kind.stage_name(), prompt),

@@ -233,11 +233,23 @@ impl Recipe {
             bits = audio.bits,
             seconds = audio.seconds,
             peak = audio.peak,
+            speech_seconds = audio.speech_seconds,
             "transcribing a dictation"
         );
         let text =
             llm::transcribe_in_language(provider, model, &self.prompt, self.language_hint(), wav)?;
-        Ok(text.trim().to_owned())
+        let text = text.trim();
+        if !audio.holds(text) {
+            tracing::warn!(
+                characters = text.chars().count(),
+                seconds = audio.seconds,
+                "dictation reply is longer than the recording could hold"
+            );
+            return Err(Error::Invalid(
+                "The model returned text that was not said in the recording. Record again.",
+            ));
+        }
+        Ok(text.to_owned())
     }
 }
 

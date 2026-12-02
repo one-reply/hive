@@ -25,6 +25,11 @@ impl RunView {
                     |v, _, cx| v.approve(cx),
                 ));
                 let contract = run.shared_contract().to_owned();
+                let (task_hint, criteria_hint) = if run.is_test() {
+                    ("Test plan", "Scenarios, one per line")
+                } else {
+                    ("Assignment", "Acceptance criteria")
+                };
                 let plan = run
                     .lanes()
                     .iter()
@@ -55,8 +60,8 @@ impl RunView {
                                 .iter()
                                 .map(|(task, criteria)| {
                                     (
-                                        area(task, "Assignment", w, cx),
-                                        area(criteria, "Acceptance criteria", w, cx),
+                                        area(task, task_hint, w, cx),
+                                        area(criteria, criteria_hint, w, cx),
                                     )
                                 })
                                 .collect();
@@ -64,6 +69,9 @@ impl RunView {
                         cx.notify();
                     },
                 ));
+            }
+            Phase::Acceptance if run.is_test() => {
+                row = self.test_result_actions(run, w, cx);
             }
             Phase::Acceptance => {
                 let p = AppState::get(cx).pipelines.read(cx);
@@ -245,7 +253,13 @@ impl RunView {
                 }
             }
         }
-        if matches!(run.phase(), Phase::ApprovePlan | Phase::Acceptance) {
+        // Test results have no developer to send changes to; Fix in a new run takes that role.
+        let feedback = match run.phase() {
+            Phase::ApprovePlan => true,
+            Phase::Acceptance => !run.is_test(),
+            _ => false,
+        };
+        if feedback {
             row = row.child(button_with_icon(
                 "request-feedback",
                 if self.giving_feedback {

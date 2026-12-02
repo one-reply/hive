@@ -318,3 +318,62 @@ fn a_fix_task_carries_the_findings_and_open_scenarios_but_no_run_folder() {
     assert!(!task.contains(&run.lanes()[0].worktree.display().to_string()));
     assert!(run_with(&["/api"], 1).fix_task().is_none());
 }
+
+#[test]
+fn a_test_runs_timeline_has_no_development_and_counts_its_progress() {
+    let run = at_results();
+    let stages = Stage::recipe(&run);
+    assert_eq!(
+        stages,
+        [
+            Stage::Planner,
+            Stage::Approval,
+            Stage::Review(0),
+            Stage::Accept
+        ]
+    );
+    assert_eq!(run.progress().total, 4);
+    assert_eq!(Stage::Accept.title(&run), "Results");
+}
+
+#[test]
+fn a_test_run_delivers_nothing_and_counts_what_was_confirmed() {
+    let mut run = at_results();
+    assert!(run.delivery_lanes().is_empty());
+    assert_eq!(run.confirmed_scenarios(), (1, 2));
+    let round = run.review_revision().unwrap().to_owned();
+    run.decide_criterion(
+        0,
+        "Empty cart is refused",
+        &round,
+        CriterionDecision::Exception("Known issue".into()),
+    )
+    .unwrap();
+    assert_eq!(run.confirmed_scenarios(), (1, 2));
+    run.accept().unwrap();
+    assert!(run.delivery_lanes().is_empty());
+}
+
+#[test]
+fn switching_a_recipe_to_test_drops_what_testers_cannot_use_and_keeps_development() {
+    let mut recipe = Template::presets().swap_remove(2);
+    recipe.reviews[0].only_paths = vec!["src/".into()];
+    recipe.reviews[1].return_lane = Some("API".into());
+    let lanes = recipe.lanes.clone();
+    recipe.set_kind(RecipeKind::Test);
+    assert!(!recipe.shared_contract);
+    assert!(recipe.reviews.iter().all(|r| r.return_lane.is_none() && r.only_paths.is_empty()));
+    assert_eq!(recipe.lanes, lanes);
+    recipe.validate_structure().unwrap();
+    recipe.set_kind(RecipeKind::Change);
+    recipe.validate_structure().unwrap();
+}
+
+#[test]
+fn a_test_recipe_offers_testers_and_a_tester_follows_the_tester_prompt() {
+    assert_eq!(ReviewKind::offered(RecipeKind::Test), [ReviewKind::Testing]);
+    assert_eq!(ReviewKind::offered(RecipeKind::Change), ReviewKind::ALL);
+    let step = Library::default().review_step(ReviewKind::Testing);
+    assert_eq!(step.name, "Testing");
+    assert_eq!(step.prompt, Some(17));
+}

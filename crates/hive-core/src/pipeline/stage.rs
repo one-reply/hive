@@ -116,7 +116,10 @@ impl Stage {
         if run.regression().is_some() {
             stages.push(Self::Regression);
         }
-        stages.extend((0..run.lanes.len()).map(Self::Develop));
+        // A test run's lane is its target: nothing develops there.
+        if !run.is_test() {
+            stages.extend((0..run.lanes.len()).map(Self::Develop));
+        }
         if run.lanes.iter().any(|lane| run.shows_check(lane)) {
             stages.push(Self::Commands(0));
         }
@@ -164,6 +167,7 @@ impl Stage {
                 .unwrap_or_default(),
             Self::Commands(_) => "Required checks".into(),
             Self::Decision(_) => "Repair decision".into(),
+            Self::Accept if run.is_test() => "Results".into(),
             Self::Accept => "Acceptance".into(),
         }
     }

@@ -54,10 +54,21 @@ pub(crate) enum Gate {
     Plan,
     Decision,
     Acceptance,
+    /// A test run's results, which the user reads and closes.
+    Results,
     Regression,
 }
 
 impl Gate {
+    /// The gate `run` waits at: the results of a test run, where a code change waits for
+    /// acceptance.
+    pub(crate) fn of(run: &Run) -> Option<Self> {
+        match Self::at(run.phase()) {
+            Some(Self::Acceptance) if run.is_test() => Some(Self::Results),
+            gate => gate,
+        }
+    }
+
     pub(crate) fn at(phase: Phase) -> Option<Self> {
         match phase {
             Phase::Regression(step) if step.needs_user() => Some(Self::Regression),
@@ -75,6 +86,7 @@ impl Gate {
             Self::Plan => "Approve plan",
             Self::Decision => "Review findings",
             Self::Acceptance => "Accept changes",
+            Self::Results => "Read test results",
         }
     }
 
@@ -84,6 +96,7 @@ impl Gate {
             Self::Plan => "Plan ready for approval",
             Self::Decision => "Review needs your decision",
             Self::Acceptance => "Changes ready to accept",
+            Self::Results => "Test results ready",
         }
     }
 }
@@ -151,7 +164,7 @@ impl Pipelines {
         if run.phase() == before {
             return;
         }
-        let reason = match Gate::at(run.phase()) {
+        let reason = match Gate::of(run) {
             Some(gate) => Waiting::Gate(gate),
             None if before == Phase::Planning && run.plan_auto_approved() => {
                 Waiting::PlanAutoApproved

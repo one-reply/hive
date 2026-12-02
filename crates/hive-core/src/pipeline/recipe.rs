@@ -1,5 +1,7 @@
 //! Editing rules shared by every template editor: names stay unique, routes follow renames.
-use super::{Error, LanePreset, Library, PlanApproval, Profile, ReviewRole, Step, Template};
+use super::{
+    Error, LanePreset, Library, PlanApproval, Profile, RecipeKind, ReviewRole, Step, Template,
+};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -95,6 +97,20 @@ impl Template {
             PlanApproval::Ask if !self.shared_contract => PlanApproval::Auto,
             PlanApproval::Ask | PlanApproval::Auto => PlanApproval::Ask,
         };
+    }
+
+    /// Makes this a code or a test recipe. A test recipe keeps development and its lanes for
+    /// a switch back, but drops what its testers cannot use: the shared contract, return
+    /// lanes and path conditions.
+    pub fn set_kind(&mut self, kind: RecipeKind) {
+        self.kind = kind;
+        if kind == RecipeKind::Test {
+            self.set_shared_contract(false);
+            for review in &mut self.reviews {
+                review.return_lane = None;
+                review.only_paths.clear();
+            }
+        }
     }
 
     /// Turns the shared contract on or off. Turning it on returns the plan to the user.

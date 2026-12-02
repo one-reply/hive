@@ -3,9 +3,20 @@
 
 /// Shortest recording worth sending; less holds no word.
 const MIN_SECONDS: f32 = 0.3;
-/// Loudest sample below which a recording is room noise: -50 dBFS, the floor of the app's
-/// level meter, well under the quietest speech.
-const SILENCE_PEAK: f32 = 0.003;
+/// Loudness is measured in windows this long: a key click or a pop fills one or two of them,
+/// a spoken syllable several.
+const WINDOW_SECONDS: f32 = 0.02;
+/// RMS level of a window that holds speech: -42 dBFS. Room noise on a laptop microphone sits
+/// near -60 dBFS, and speech at arm's length well above -35 dBFS.
+const SPEECH_LEVEL: f32 = 0.008;
+/// Least speech worth sending, about one short word. A key click, a pop or a breath is louder
+/// than speech, but for a few windows only.
+const MIN_SPEECH_SECONDS: f32 = 0.2;
+/// Most characters a transcription holds per second of recording: fast speech is about 20,
+/// and the markup a model adds (punctuation, backticks) stays under 30.
+const MAX_CHARACTERS_PER_SECOND: f32 = 30.;
+/// Characters allowed on top of the rate, so a short phrase with a long identifier passes.
+const CHARACTER_ALLOWANCE: f32 = 40.;
 /// `WAVE_FORMAT_PCM`: integer samples, the only format whose loudness is read here.
 const PCM: u16 = 1;
 
@@ -18,6 +29,17 @@ pub(super) struct Audio {
     pub(super) seconds: f32,
     /// Loudest sample, from 0 to 1; `None` for a sample format this reader does not decode.
     pub(super) peak: Option<f32>,
+    /// Seconds of windows loud enough to be speech; `None` like `peak`.
+    pub(super) speech_seconds: Option<f32>,
+}
+
+impl Audio {
+    /// Whether this recording could have held `text`. A model given little or no speech does
+    /// not stay silent: it writes paragraphs nobody said, far more than the recording lasts.
+    pub(super) fn holds(&self, text: &str) -> bool {
+        let limit = self.seconds * MAX_CHARACTERS_PER_SECOND + CHARACTER_ALLOWANCE;
+        text.chars().count() as f32 <= limit
+    }
 }
 
 /// Reads the format and the samples of a WAV file, skipping the chunks around them: Apple's
@@ -69,23 +91,38 @@ fn audio(format: Format, samples: &[u8]) -> Option<Audio> {
     if frame == 0 || format.sample_rate == 0 {
         return None;
     }
-    let peak = (format.tag == PCM && format.bits == 16).then(|| {
-        let loudest = samples
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|sample| i16::from_le_bytes(*sample).unsigned_abs())
-            .max()
-            .unwrap_or_default();
-        f32::from(loudest) / f32::from(i16::MAX)
-    });
+    let loudness = (format.tag == PCM && format.bits == 16).then(|| loudness(format, samples));
     Some(Audio {
         sample_rate: format.sample_rate,
         channels: format.channels,
         bits: format.bits,
         seconds: (samples.len() / frame) as f32 / format.sample_rate as f32,
-        peak,
+        peak: loudness.map(|(peak, _)| peak),
+        speech_seconds: loudness.map(|(_, speech)| speech),
     })
+}
+
+/// The loudest sample, from 0 to 1 of full scale, and the seconds of speech in 16-bit
+/// samples. A window is speech when its RMS reaches [`SPEECH_LEVEL`]; the peak alone cannot
+/// tell a word from a key click.
+fn loudness(format: Format, samples: &[u8]) -> (f32, f32) {
+    let channels = usize::from(format.channels);
+    let window = (format.sample_rate as f32 * WINDOW_SECONDS) as usize * channels;
+    let mut peak = 0_f32;
+    let mut spoken = 0;
+    for window in samples.as_chunks::<2>().0.chunks(window.max(1)) {
+        let mut sum_of_squares = 0_f32;
+        for sample in window {
+            let sample = f32::from(i16::from_le_bytes(*sample)) / f32::from(i16::MAX);
+            peak = peak.max(sample.abs());
+            sum_of_squares += sample * sample;
+        }
+        if sum_of_squares / window.len() as f32 >= SPEECH_LEVEL * SPEECH_LEVEL {
+            spoken += window.len();
+        }
+    }
+    let rate = format.sample_rate as f32 * f32::from(format.channels);
+    (peak, spoken as f32 / rate)
 }
 
 /// The audio of a recording a model can transcribe, or why it must not be sent, worded for
@@ -95,7 +132,10 @@ pub(super) fn usable(wav: &[u8]) -> Result<Audio, &'static str> {
     if audio.seconds < MIN_SECONDS {
         return Err("The recording is too short. Record again.");
     }
-    if audio.peak.is_some_and(|peak| peak < SILENCE_PEAK) {
+    if audio
+        .speech_seconds
+        .is_some_and(|speech| speech < MIN_SPEECH_SECONDS)
+    {
         return Err(
             "No speech was heard in the recording. Check the input device in System Settings → Sound.",
         );
@@ -177,10 +217,53 @@ pub(super) mod tests {
                 .unwrap_err()
                 .contains("too short")
         );
-        // A dead input records exact zeros; a quiet room stays under the speech floor.
-        for quiet in [0, 40] {
+        // A dead input records exact zeros; a quiet room and a steady hum at -45 dBFS stay
+        // under the speech level.
+        for quiet in [0, 40, 184] {
             let message = usable(&wav(&[quiet; 16_000])).unwrap_err();
             assert!(message.contains("No speech"), "{quiet}: {message}");
         }
+    }
+
+    /// One second of room noise with `loud` samples of speech-level sound in the middle.
+    fn noise_with(loud: usize) -> Vec<u8> {
+        let mut samples = [40_i16, -40].repeat(8_000);
+        for sample in &mut samples[4_000..4_000 + loud] {
+            *sample = if *sample > 0 { 8_000 } else { -8_000 };
+        }
+        wav(&samples)
+    }
+
+    #[test]
+    fn a_click_or_a_breath_in_silence_is_not_speech() {
+        // 10 ms and 150 ms: louder than any speech, but too brief to be a word.
+        for loud in [160, 2_400] {
+            let audio = inspect(&noise_with(loud)).unwrap();
+            assert!(audio.peak.unwrap() > 0.2, "{loud}");
+            let message = usable(&noise_with(loud)).unwrap_err();
+            assert!(message.contains("No speech"), "{loud}: {message}");
+        }
+        // A quarter of a second is a short word.
+        let word = usable(&noise_with(4_000)).unwrap();
+        let speech = word.speech_seconds.unwrap();
+        assert!((speech - 0.25).abs() < 0.03, "{speech}");
+    }
+
+    #[test]
+    fn a_recording_holds_text_in_proportion_to_its_length() {
+        let audio =
+            |seconds: f32| inspect(&wav(&vec![8_000; (seconds * 16_000.) as usize])).unwrap();
+        // What a model invented for a second and a half of near silence.
+        let invented = "Також не забудь прогнати `npm test`, щоб переконатися, що всі тести проходять. \
+            Це важливо перед тим, як робити коміт.\n\nНу і, звісно, якщо щось буде не так, \
+            краще створити додатковий коміт із виправленнями, щоб усе було чисто.\n\n\
+            Думаю, це все. Якщо з'являться питання — пиши.";
+        assert!(!audio(1.4).holds(invented));
+        assert!(!audio(3.8).holds(invented));
+        assert!(
+            audio(15.).holds(invented),
+            "said slowly, it is a plausible transcription"
+        );
+        assert!(audio(0.5).holds("Запусти `cargo test --workspace`."));
     }
 }

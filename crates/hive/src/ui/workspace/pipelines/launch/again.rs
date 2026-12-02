@@ -1,5 +1,6 @@
 //! Starting a new run from an earlier one: the same task and repositories, a new branch;
-//! for a test run, the same task and target.
+//! for a test run, the same task and target. Also a code run that fixes what a test run
+//! found.
 use super::*;
 
 impl LaunchForm {
@@ -80,6 +81,22 @@ impl LaunchForm {
         for binding in &self.bindings {
             binding.read(cx);
         }
+        cx.notify();
+    }
+
+    /// Fills the task in with what the test run `run` found. The recipe and repositories
+    /// are the user's to choose: a test run names no repository to change.
+    pub(in crate::ui::workspace::pipelines) fn fix(
+        &mut self,
+        run: &Run,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = run.fix_task() else {
+            return;
+        };
+        self.task
+            .update(cx, |input, cx| input.set_value(task, window, cx));
         cx.notify();
     }
 }

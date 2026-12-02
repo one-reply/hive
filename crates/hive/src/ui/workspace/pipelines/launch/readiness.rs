@@ -169,7 +169,7 @@ pub(super) fn test_blocker(
 mod tests {
     use super::{
         Blocker, Branch, BranchProblem, Failure, LaneState, Preview, WorkBranch, blocker,
-        branch_problem, lane_state, read_failure,
+        branch_problem, lane_state, read_failure, test_blocker,
     };
     use hive_core::pipeline::workspace::BasePreview;
 
@@ -364,5 +364,13 @@ mod tests {
             blocker(false, &[LaneState::Ready], true),
             Some(Blocker::Task)
         );
+    }
+
+    #[test]
+    fn a_test_run_waits_for_its_task_then_its_target_then_quick_start_scenarios() {
+        assert_eq!(test_blocker(false, false, true), Some(Blocker::Task));
+        assert_eq!(test_blocker(true, false, true), Some(Blocker::Target));
+        assert_eq!(test_blocker(true, true, true), Some(Blocker::Criteria));
+        assert_eq!(test_blocker(true, true, false), None);
     }
 }

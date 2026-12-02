@@ -26,6 +26,7 @@ pub(super) use header::task_title;
 mod interaction;
 use interaction::{actionable, toggle};
 mod reason;
+mod results;
 mod sessions;
 use sessions::LiveSession;
 mod stage;
@@ -54,6 +55,17 @@ enum RunTab {
 }
 impl RunTab {
     const ALL: [Self; 4] = [Self::Timeline, Self::Changes, Self::Checks, Self::Activity];
+    /// A test run changes no file and runs no check, so it has neither tab.
+    const TEST: [Self; 2] = [Self::Timeline, Self::Activity];
+
+    /// The tabs `run` shows, in order.
+    fn shown(run: Option<&Run>) -> &'static [Self] {
+        if run.is_some_and(Run::is_test) {
+            &Self::TEST
+        } else {
+            &Self::ALL
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Self::Timeline => "Timeline",
@@ -74,6 +86,8 @@ impl RunTab {
 
 pub(super) struct RunView {
     id: u64,
+    /// The panel, which opens the launch form a test run's results lead to.
+    parent: WeakEntity<PipelinePanel>,
     run: Option<Rc<Run>>,
     note: Entity<TextareaState>,
     contract: Entity<TextareaState>,
@@ -103,7 +117,12 @@ pub(super) struct RunView {
     _subscriptions: Vec<Subscription>,
 }
 impl RunView {
-    pub(super) fn new(id: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        id: u64,
+        parent: WeakEntity<PipelinePanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let app = AppState::get(cx);
         let store = app.store.clone();
         let pipelines = app.pipelines.clone();
@@ -150,6 +169,7 @@ impl RunView {
         ];
         Self {
             id,
+            parent,
             run,
             note: area("", "Feedback or decision rationale", window, cx),
             contract: area("", "Shared contract", window, cx),
@@ -329,6 +349,9 @@ impl Render for RunView {
         self.tick_while(recording, cx);
         let top = self.header(&run, &sessions, range, stopped, w, cx);
         let navigation = self.navigation(&sessions, stopped, w, cx);
+        if !RunTab::shown(Some(&run)).contains(&self.tab) {
+            self.tab = RunTab::Timeline;
+        }
         let content = match self.tab {
             RunTab::Timeline => {
                 let scale = range.map(|range| elapsed::chart_range(range, recording));

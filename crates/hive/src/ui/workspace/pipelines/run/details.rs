@@ -159,6 +159,8 @@ impl RunView {
                     },
                 )))
             }
+            // A test run's results are its criteria and findings, shown at the gate.
+            Stage::Accept if r.is_test() => {}
             Stage::Accept => {
                 detail = detail.child(h_flex().child(button(
                     "inspect-stage-changes",

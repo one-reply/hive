@@ -18,6 +18,16 @@ fn check_outcome(tally: CheckTally) -> String {
     }
 }
 
+/// Scenarios confirmed and findings left, the outcome of a test run.
+fn test_outcome(run: &Run) -> String {
+    let (confirmed, total) = run.confirmed_scenarios();
+    let findings = run.notes().len();
+    format!(
+        "{confirmed}/{total} scenarios confirmed   ·   {}",
+        count(findings, "finding", "findings")
+    )
+}
+
 fn reveal_progress(phase: Phase, window: &mut Window, cx: &mut App) -> Option<f32> {
     let accepted = phase == Phase::Accepted;
     let progress = transition(
@@ -64,19 +74,24 @@ impl RunView {
                 cx.notify();
             },
         );
-        let header = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(Icon::new(Lucide::CircleCheck).text_color(success))
-            .child(heading("Run complete"))
-            .child(subtle(
+        let (title, outcome) = if run.is_test() {
+            ("Testing complete", test_outcome(run))
+        } else {
+            (
+                "Run complete",
                 format!(
                     "{}   ·   {repairs} automatic repair {}",
                     check_outcome(run.check_tally()),
                     if repairs == 1 { "round" } else { "rounds" }
                 ),
-                cx,
-            ))
+            )
+        };
+        let header = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(Icon::new(Lucide::CircleCheck).text_color(success))
+            .child(heading(title))
+            .child(subtle(outcome, cx))
             .child(div().flex_1())
             .child(toggle);
         // No card gap: the spacing above the reports unfolds with them instead of jumping.
@@ -119,7 +134,9 @@ impl RunView {
 
 fn reports(run: &Run, cx: &App) -> Div {
     let mut body = v_flex().gap_3();
-    for stage in (0..run.lanes().len())
+    // A test run's lane is its target, which has no development report.
+    let developed = if run.is_test() { 0 } else { run.lanes().len() };
+    for stage in (0..developed)
         .map(Stage::Develop)
         .chain((0..run.template().reviews.len()).map(Stage::Review))
     {
