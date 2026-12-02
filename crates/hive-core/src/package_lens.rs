@@ -197,28 +197,6 @@ impl Manifest {
         }
         Ok(Self { entries })
     }
-
-    /// Sort complete pairs within each dependency group, preserving separators and other bytes.
-    pub fn sorted(text: &str) -> Result<String, Error> {
-        let manifest = Self::parse(text)?;
-        let mut result = String::with_capacity(text.len());
-        let mut offset = 0;
-        for group in manifest.entries.chunk_by(|a, b| a.group == b.group) {
-            // Yarn Classic applies the first matching resolution.
-            if group[0].group == RESOLUTIONS {
-                continue;
-            }
-            let mut ordered = group.iter().collect::<Vec<_>>();
-            ordered.sort_by(|a, b| a.name.cmp(&b.name));
-            for (old, new) in group.iter().zip(ordered) {
-                result.push_str(&text[offset..old.pair.start]);
-                result.push_str(&text[new.pair.clone()]);
-                offset = old.pair.end;
-            }
-        }
-        result.push_str(&text[offset..]);
-        Ok(result)
-    }
 }
 
 fn resolution_name(mut selector: &str) -> Option<&str> {
@@ -391,13 +369,8 @@ mod tests {
     }
 
     #[test]
-    fn sorts_only_dependency_pairs_and_preserves_unicode_crlf_and_spacing() {
+    fn entries_keep_their_bytes_and_lines_after_unicode_and_crlf() {
         let source = "{\r\n  \"name\":\"тест\", \"dependencies\": { \"z\" : \"~2.0.0\",\r\n \"a\":\"^1.0.0\" }, \"scripts\":{\"z\":1,\"a\":2}, \"devDependencies\":{\"x\":\"1\"}\r\n}";
-        let expected = source.replace(
-            "\"z\" : \"~2.0.0\",\r\n \"a\":\"^1.0.0\"",
-            "\"a\":\"^1.0.0\",\r\n \"z\" : \"~2.0.0\"",
-        );
-        assert_eq!(Manifest::sorted(source).unwrap(), expected);
         let manifest = Manifest::parse(source).unwrap();
         assert_eq!(&source[manifest.entries[1].value.clone()], "\"^1.0.0\"");
         assert_eq!(manifest.entries[1].line, 2);
@@ -440,10 +413,6 @@ mod tests {
                 "@scope/pkg",
                 "@other/pkg"
             ]
-        );
-        assert_eq!(
-            Manifest::sorted(source).unwrap(),
-            source.replace(r#""z": "1", "a": "2""#, r#""a": "2", "z": "1""#)
         );
     }
 
@@ -565,19 +534,5 @@ mod tests {
         assert_eq!(Change::between(&v("2.5.0"), &v("1.9.0")), None);
         assert_eq!(Change::between(&v("1.2.3"), &v("1.2.3")), None);
         assert_eq!(Change::between(&v("1.2.3-beta.1"), &v("1.2.3")), None);
-    }
-
-    #[test]
-    fn old_and_malformed_project_settings_never_opt_in_to_install() {
-        for text in [
-            r#"{"path":"/repo"}"#,
-            r#"{"path":"/repo","install_on_save":"yes","future":true}"#,
-        ] {
-            assert!(
-                !serde_json::from_str::<crate::state::ProjectRef>(text)
-                    .unwrap()
-                    .install_on_save
-            );
-        }
     }
 }

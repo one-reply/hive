@@ -59,6 +59,8 @@ pub(crate) struct Document {
     pub(super) _language_subscription: Option<Subscription>,
     pub(super) _language_sync: Option<Task<()>>,
     blame: LineBlame,
+    /// The breadcrumbs switch the header was last drawn under, so only its changes redraw it.
+    breadcrumbs: bool,
     pub(crate) packages: packages::PackageLens,
     pub content: Content,
     pub base: Option<Snapshot>,
@@ -161,10 +163,12 @@ impl Document {
         let editor_focus = editor.read(cx).focus_handle(cx);
         let selection_highlights = selection_highlights::SelectionHighlights::new(&editor, cx);
         let blame = LineBlame::new(store.read(cx).state.settings.files.inline_blame);
+        let breadcrumbs = store.read(cx).state.settings.files.breadcrumbs;
         let subscriptions = vec![
             cx.on_release(|this, cx| this.close_language(cx)),
             cx.observe(&store, |this, _, cx| {
                 this.apply_blame_setting(cx);
+                this.apply_breadcrumbs_setting(cx);
                 this.apply_package_setting(cx);
             }),
             cx.subscribe(&editor, |this, _, event: &InputEditsEvent, _| {
@@ -251,6 +255,7 @@ impl Document {
             _language_subscription: None,
             _language_sync: None,
             blame,
+            breadcrumbs,
             packages: Default::default(),
             content,
             base: None,

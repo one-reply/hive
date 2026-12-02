@@ -1,5 +1,5 @@
-//! The editor header bar: compact file/symbol breadcrumbs, then the controls of what kind of
-//! file this is (the package actions of a `package.json`, Preview and Code of an SVG).
+//! The editor header bar: compact file/symbol breadcrumbs, when Settings → Editor shows them,
+//! then the controls of what kind of file this is (Preview and Code of an SVG).
 //! Everything about the file's tools (problems, language server, dependency versions, Format,
 //! Git changes) is in the status bar (`status`); Prepare agent draft is in the editor's
 //! context menu.
@@ -8,61 +8,63 @@ use super::*;
 const SEGMENT_GAP: Pixels = px(2.);
 const SEGMENT_TRACK_PADDING: Pixels = px(2.);
 
+/// `None` when there is nothing to put in the bar: the breadcrumbs are off and the file has
+/// no controls of its own.
 pub(super) fn render(
     panel: &EditorPanel,
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
-) -> impl IntoElement + use<> {
+) -> Option<impl IntoElement + use<>> {
     let document = panel.document.read(cx);
-    let breadcrumbs = navigation::breadcrumbs(document, cx);
+    let breadcrumbs = document
+        .shows_breadcrumbs()
+        .then(|| navigation::breadcrumbs(document, cx));
     let ready = document.base.is_some() && !document.path_busy;
     let controls = file_controls(&panel.document, ready, window, cx);
-
-    h_flex()
-        .id("file-toolbar")
-        .role(Role::Toolbar)
-        .aria_label("File actions")
-        .w_full()
-        .min_w_0()
-        .flex_wrap()
-        .flex_none()
-        .px_2p5()
-        .py_1()
-        .gap_x_2()
-        .gap_y_1()
-        .items_center()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(breadcrumbs)
-        .children(controls)
+    if breadcrumbs.is_none() && controls.is_none() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .id("file-toolbar")
+            .debug_selector(|| "editor-toolbar".into())
+            .role(Role::Toolbar)
+            .aria_label("File actions")
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .flex_none()
+            .px_2p5()
+            .py_1()
+            .gap_x_2()
+            .gap_y_1()
+            .items_center()
+            // The breadcrumbs grow to push the controls to the end; without them the controls
+            // stay there.
+            .when(breadcrumbs.is_none(), |bar| bar.justify_end())
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(breadcrumbs)
+            .children(controls),
+    )
 }
 
-/// `None` for a file that is not a manifest or an SVG.
+/// `None` for a file that is not an SVG.
 fn file_controls(
     document: &Entity<Document>,
     ready: bool,
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
 ) -> Option<Div> {
-    let d = document.read(cx);
-    let packages = d.is_package_manifest();
-    let svg_mode = match d.content {
-        Content::Svg { mode, .. } => Some(mode),
-        _ => None,
-    };
-    if !packages && svg_mode.is_none() {
+    let Content::Svg { mode, .. } = document.read(cx).content else {
         return None;
-    }
+    };
     Some(
         h_flex()
             .debug_selector(|| "editor-toolbar-actions".into())
             .flex_none()
-            .gap_1()
             .items_center()
-            .when(packages, |row| row.child(packages::actions(document, cx)))
-            .when_some(svg_mode, |row, mode| {
-                row.child(svg_mode_switch(mode, ready, window, cx))
-            }),
+            .child(svg_mode_switch(mode, ready, window, cx)),
     )
 }
 
@@ -141,16 +143,21 @@ mod tests {
     impl Render for ToolbarHost {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let toolbar = self.panel.update(cx, |panel, cx| render(panel, window, cx));
-            div().w(self.width).child(toolbar)
+            div().w(self.width).children(toolbar)
         }
     }
 
     fn open<'a>(
         path: &'static str,
+        breadcrumbs: bool,
         cx: &'a mut TestAppContext,
     ) -> (Entity<ToolbarHost>, &'a mut gpui::VisualTestContext) {
         cx.update(gpui::init);
-        let store = cx.new(Store::with_held_recovery);
+        let store = cx.new(|cx| {
+            let mut store = Store::with_held_recovery(cx);
+            store.state.settings.files.breadcrumbs = breadcrumbs;
+            store
+        });
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let git = cx.new(|cx| Git::new(projects, cx));
         let documents = cx.new(|cx| Documents::new(store, Default::default(), cx));
@@ -180,17 +187,53 @@ mod tests {
         })
     }
 
-    #[gpui::test]
-    fn a_source_file_shows_only_its_path(cx: &mut TestAppContext) {
-        let (_, cx) = open("src/reporting/usage.js", cx);
+    fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn a_source_file_has_no_bar_while_breadcrumbs_are_off(cx: &mut TestAppContext) {
+        let (_, cx) = open("src/reporting/usage.js", false, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("editor-toolbar").is_none());
+    }
+
+    #[gpui::test]
+    fn breadcrumbs_turned_on_show_only_the_path_of_a_source_file(cx: &mut TestAppContext) {
+        let (_, cx) = open("src/reporting/usage.js", true, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("editor-toolbar").is_some());
         assert!(cx.debug_bounds("editor-toolbar-actions").is_none());
     }
 
     #[gpui::test]
-    fn manifest_controls_stay_visible_when_a_long_path_wraps_above_them(cx: &mut TestAppContext) {
-        let (host, cx) = open("packages/analytics/src/reporting/helpers/package.json", cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+    fn a_manifest_has_no_controls_of_its_own(cx: &mut TestAppContext) {
+        let (_, cx) = open("package.json", false, cx);
+        draw(cx);
+        assert!(cx.debug_bounds("editor-toolbar").is_none());
+    }
+
+    #[gpui::test]
+    fn svg_controls_keep_the_end_of_the_bar_without_breadcrumbs(cx: &mut TestAppContext) {
+        let (_, cx) = open("assets/logo.svg", false, cx);
+        draw(cx);
+        let bar = cx.debug_bounds("editor-toolbar").unwrap();
+        let controls = cx.debug_bounds("editor-toolbar-actions").unwrap();
+        assert!(
+            controls.left() > bar.center().x,
+            "at the end, not the start"
+        );
+        assert!(controls.right() <= bar.right());
+    }
+
+    #[gpui::test]
+    fn svg_controls_stay_visible_when_a_long_path_wraps_above_them(cx: &mut TestAppContext) {
+        let (host, cx) = open(
+            "packages/analytics/src/reporting/helpers/logo.svg",
+            true,
+            cx,
+        );
+        draw(cx);
         let wide = cx.debug_bounds("editor-toolbar-actions").unwrap();
         assert!(wide.left() > px(192.), "beside the breadcrumbs");
         assert!(wide.right() <= px(1000.));
@@ -199,7 +242,7 @@ mod tests {
             host.width = px(240.);
             cx.notify();
         });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        draw(cx);
         let narrow = cx.debug_bounds("editor-toolbar-actions").unwrap();
         assert!(narrow.top() > wide.top(), "below the wrapped path");
         assert!(

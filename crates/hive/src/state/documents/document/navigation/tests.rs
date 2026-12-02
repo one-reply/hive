@@ -10,7 +10,7 @@ use gpui::{
 use gpui_kit as gpui;
 use gpui_kit::component::input::{Editor, Position};
 use hive_core::{host::Host, projects::Target};
-use std::path::Path;
+use std::{cell::Cell, path::Path, rc::Rc};
 
 struct Harness(Entity<Document>);
 impl Render for Harness {
@@ -224,6 +224,39 @@ fn choosing_another_match_in_an_open_file_replaces_the_pending_selection(cx: &mu
         let viewport = editor.input_bounds();
         assert!(hit.top() >= viewport.top() && hit.bottom() <= viewport.bottom());
     });
+}
+
+#[gpui::test]
+fn the_breadcrumbs_switch_redraws_the_header_only_when_it_changes(cx: &mut TestAppContext) {
+    let (document, cx) = empty_editor(cx, false, None);
+    let redraws = Rc::new(Cell::new(0));
+    cx.update(|_, cx| {
+        let redraws = redraws.clone();
+        cx.observe(&document, move |_, _| redraws.set(redraws.get() + 1))
+            .detach();
+    });
+    let shown = |cx: &mut VisualTestContext| document.read_with(cx, |d, _| d.shows_breadcrumbs());
+    let settings_changed = |breadcrumbs: bool, cx: &mut VisualTestContext| {
+        document.update(cx, |document, cx| {
+            document.store.update(cx, |store, _| {
+                store.state.settings.files.breadcrumbs = breadcrumbs;
+            });
+            document.apply_breadcrumbs_setting(cx);
+        });
+        cx.run_until_parked();
+    };
+    assert!(!shown(cx), "off until Settings turns them on");
+
+    settings_changed(true, cx);
+    assert!(shown(cx));
+    assert_eq!(redraws.get(), 1);
+
+    settings_changed(true, cx);
+    assert_eq!(redraws.get(), 1, "another setting changed, not this one");
+
+    settings_changed(false, cx);
+    assert!(!shown(cx));
+    assert_eq!(redraws.get(), 2);
 }
 
 #[test]

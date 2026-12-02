@@ -39,9 +39,8 @@ pub(crate) struct PackageLens {
     /// In source order. Every position is valid for the editor's current text: edits move
     /// them, and an edit inside an entry drops its row until the next lookup.
     rows: Vec<PackageRow>,
-    /// Why versions are missing, or why a package action failed.
+    /// Why versions are missing.
     status: Option<String>,
-    pub(crate) install_status: Option<String>,
     /// The switch the rows were last refreshed under, so only its changes refresh them.
     enabled: bool,
     cache: Arc<Cache>,
@@ -138,19 +137,6 @@ impl Document {
     /// The switch for version lookups (Settings → Editor), the same for every manifest.
     pub(crate) fn shows_package_versions(&self, cx: &App) -> bool {
         self.store.read(cx).state.settings.files.package_versions
-    }
-
-    pub(crate) fn install_on_save(&self, cx: &App) -> bool {
-        self.store.read(cx).state.projects.iter().any(|p| {
-            p.path == self.target.project && p.host == self.target.host && p.install_on_save
-        })
-    }
-
-    pub(crate) fn toggle_package_install(&self, cx: &mut Context<Self>) {
-        self.store.update(cx, |s, cx| {
-            s.toggle_install_on_save(&self.target.host, &self.target.project, cx)
-        });
-        cx.notify();
     }
 
     /// Keep the version rows on their entries while the text changes.
@@ -254,12 +240,6 @@ impl Document {
         }));
     }
 
-    pub(crate) fn recheck_packages(&mut self, cx: &mut Context<Self>) {
-        self.packages.cache = Arc::default();
-        self.refresh_packages(cx);
-        cx.notify()
-    }
-
     /// Replace an entry's requirement with one of the upgrades offered for it, as one
     /// undoable edit. Nothing happens when the row no longer stands for that entry.
     pub(crate) fn apply_upgrade(
@@ -300,49 +280,6 @@ impl Document {
             e.set_selected_range(range, cx);
             e.replace(value, window, cx)
         });
-    }
-
-    pub(crate) fn sort_packages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.path_busy || self.base.is_none() || !self.is_package_manifest() {
-            return;
-        }
-        let source = self.text(cx);
-        match Manifest::sorted(&source) {
-            Ok(sorted) if sorted != source => self.replace_preserving_view(sorted, window, cx),
-            Err(e) => {
-                self.packages.status = Some(e.to_string());
-                cx.notify()
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn queue_package_install(&self, text: String, cx: &mut Context<Self>) {
-        let Some(registry) = self.registry.upgrade() else {
-            return;
-        };
-        let (target, path) = (self.target.clone(), self.path.clone());
-        cx.spawn(async move |_, cx| {
-            let work = target.clone();
-            let document_path = target.path.join(&path);
-            let result =
-                crate::state::file_io::run(cx.background_executor().clone(), move |cancel| {
-                    Manifest::parse(&text)?;
-                    Workspace::discover(&work.host, &work.path, &path, cancel)
-                })
-                .await;
-            registry.update(cx, |docs, cx| match result {
-                Ok(ws) => docs.install_packages(target, ws, cx),
-                Err(e) => docs.install_status(
-                    &target,
-                    &document_path,
-                    format!("Install skipped · {e}"),
-                    false,
-                    cx,
-                ),
-            })
-        })
-        .detach();
     }
 }
 

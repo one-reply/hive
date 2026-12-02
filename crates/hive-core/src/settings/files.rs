@@ -66,6 +66,8 @@ pub struct FilesSettings {
     pub inline_blame: bool,
     /// Keep up to two enclosing declarations visible while scrolling source code.
     pub sticky_scroll: bool,
+    /// Show the open file's path and the symbol under the caret above the editor.
+    pub breadcrumbs: bool,
     /// Start language servers and formatters for open files. They run programs the
     /// worktree controls (`node_modules/.bin`, build scripts, proc macros), so turning
     /// this off is the only way to open untrusted code without executing any of it.
@@ -91,6 +93,7 @@ impl Default for FilesSettings {
             code_completion: true,
             inline_blame: true,
             sticky_scroll: true,
+            breadcrumbs: false,
             language_tools: true,
             package_versions: true,
             font_size: FILES_FONT_SIZE_DEFAULT,
@@ -141,6 +144,7 @@ impl FilesSettings {
         self.code_completion = defaults.code_completion;
         self.inline_blame = defaults.inline_blame;
         self.sticky_scroll = defaults.sticky_scroll;
+        self.breadcrumbs = defaults.breadcrumbs;
         self.language_tools = defaults.language_tools;
         self.package_versions = defaults.package_versions;
     }
@@ -190,6 +194,7 @@ mod tests {
             code_completion: false,
             inline_blame: false,
             sticky_scroll: false,
+            breadcrumbs: true,
             language_tools: false,
             package_versions: false,
             font_size: 18.,
@@ -293,6 +298,16 @@ mod tests {
             !serde_json::from_str::<FilesSettings>(&serde_json::to_string(&hidden).unwrap())
                 .unwrap()
                 .package_versions
+        );
+        assert!(
+            !future.breadcrumbs,
+            "settings saved before the switch keep the editor without breadcrumbs"
+        );
+        let crumbs: FilesSettings = serde_json::from_str(r#"{"breadcrumbs":true}"#).unwrap();
+        assert!(
+            serde_json::from_str::<FilesSettings>(&serde_json::to_string(&crumbs).unwrap())
+                .unwrap()
+                .breadcrumbs
         );
         let no_tools: FilesSettings = serde_json::from_str(r#"{"language_tools":false}"#).unwrap();
         assert!(!no_tools.language_tools);

@@ -15,22 +15,121 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const METADATA_LIMIT: usize = 32 * 1024 * 1024;
 /// Enough for a formatter's first diagnostic; the rest of stderr may quote the unsaved buffer.
 const STDERR_LIMIT: usize = 2048;
+/// POSIX's "command not found": `sh` exits with it when it cannot find the formatter, `env`
+/// when a `node` script finds no `node`, and ssh relays it from the remote shell.
+const COMMAND_NOT_FOUND: i32 = 127;
+
+/// A formatter Hive runs for a source file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Formatter {
+    /// Prettier, for JavaScript and TypeScript.
+    Prettier,
+    /// rustfmt, with the worktree's Rust toolchain.
+    Rustfmt,
+}
+
+impl Formatter {
+    /// The formatter for this source file, if Hive has one.
+    pub fn for_path(path: &Path) -> Option<Self> {
+        match crate::files::lowercase_extension(path)?.as_str() {
+            "js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" => Some(Self::Prettier),
+            "rs" => Some(Self::Rustfmt),
+            _ => None,
+        }
+    }
+
+    /// Its name as the user knows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Prettier => "Prettier",
+            Self::Rustfmt => "rustfmt",
+        }
+    }
+
+    /// Where Hive looks for it.
+    pub fn lookup(self) -> &'static str {
+        match self {
+            Self::Prettier => {
+                "Hive looks in node_modules/.bin from the file's folder up to the worktree, then \
+                 on PATH."
+            }
+            Self::Rustfmt => "Hive runs it from PATH with the worktree's Rust toolchain.",
+        }
+    }
+
+    /// The shell command that installs it where [`Self::lookup`] finds it, for every project
+    /// on the host: a project's own dependencies are not Hive's to change.
+    pub fn install_command(self) -> &'static str {
+        match self {
+            Self::Prettier => "npm install --global prettier",
+            Self::Rustfmt => "rustup component add rustfmt",
+        }
+    }
+}
 
 /// A formatter failure, with the source file and host retained for diagnosis.
 #[derive(Debug, thiserror::Error)]
-#[error("Format {path} on {host:?}: {message}")]
+#[error("Format {path} on {host:?}: {failure}")]
 pub struct Error {
     path: PathBuf,
     host: Host,
-    message: String,
+    failure: Failure,
+}
+
+impl Error {
+    /// Why formatting failed.
+    pub fn failure(&self) -> &Failure {
+        &self.failure
+    }
+}
+
+/// Why formatting failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Failure {
+    /// The shell found no formatter to run; formatting fails the same way until it is
+    /// installed.
+    #[error("{} is not installed: {output}", .formatter.name())]
+    NotInstalled {
+        /// The formatter that was asked for.
+        formatter: Formatter,
+        /// What the shell said it could not find.
+        output: String,
+    },
+    /// Any other failure; the message says why.
+    #[error("{0}")]
+    Other(String),
+}
+
+/// How one step of formatting failed.
+#[derive(Debug)]
+enum RunError {
+    /// The shell found no program to run; what it said.
+    NotFound(String),
+    Failed(String),
+}
+
+impl RunError {
+    fn into_message(self) -> String {
+        match self {
+            Self::NotFound(message) | Self::Failed(message) => message,
+        }
+    }
 }
 
 /// Whether an installed formatter is supported for this source file.
 pub fn supported(path: &Path) -> bool {
-    matches!(
-        crate::files::lowercase_extension(path).as_deref(),
-        Some("js" | "mjs" | "cjs" | "jsx" | "ts" | "mts" | "cts" | "tsx" | "rs")
-    )
+    Formatter::for_path(path).is_some()
+}
+
+/// Installs `formatter` with [`Formatter::install_command`] from `root` in the login
+/// environment of `host`, for the user who asked to. Blocking; `cancel` stops it.
+pub fn install(
+    host: &Host,
+    root: &Path,
+    formatter: Formatter,
+    cancel: &Cancellation,
+) -> Result<(), String> {
+    crate::installer::run(host, root, formatter.install_command(), cancel)
 }
 
 /// Formats an in-memory source without writing the source file or installing tools.
@@ -44,7 +143,7 @@ pub fn format(
     let fail = |message: String| Error {
         path: relative.into(),
         host: host.clone(),
-        message,
+        failure: Failure::Other(message),
     };
     if !root.is_absolute()
         || relative.as_os_str().is_empty()
@@ -54,9 +153,9 @@ pub fn format(
     {
         return Err(fail("File must stay inside its worktree".into()));
     }
-    if !supported(relative) {
+    let Some(formatter) = Formatter::for_path(relative) else {
         return Err(fail("No formatter for this language".into()));
-    }
+    };
     if text.len() > LIMIT {
         return Err(fail("Source exceeds 1 MiB".into()));
     }
@@ -67,10 +166,11 @@ pub fn format(
     let filename = path
         .to_str()
         .ok_or_else(|| fail("Formatter requires a UTF-8 path".into()))?;
-    let script = if crate::files::lowercase_extension(relative).as_deref() == Some("rs") {
-        let metadata = run(host, directory, "d=$PWD; while [ ! -f \"$d/Cargo.toml\" ]; do [ \"$d\" = / ] && { printf '{}'; exit; }; d=${d%/*}; [ -n \"$d\" ] || d=/; done; exec cargo metadata --no-deps --offline --locked --format-version 1", "", METADATA_LIMIT, cancellation).map_err(fail)?;
+    let step = |error: RunError| fail(error.into_message());
+    let script = if formatter == Formatter::Rustfmt {
+        let metadata = run(host, directory, "d=$PWD; while [ ! -f \"$d/Cargo.toml\" ]; do [ \"$d\" = / ] && { printf '{}'; exit; }; d=${d%/*}; [ -n \"$d\" ] || d=/; done; exec cargo metadata --no-deps --offline --locked --format-version 1", "", METADATA_LIMIT, cancellation).map_err(step)?;
         // Cargo reports physical manifest paths, including when the worktree was opened via an alias.
-        let physical = run(host, directory, "pwd -P", "", LIMIT, cancellation).map_err(fail)?;
+        let physical = run(host, directory, "pwd -P", "", LIMIT, cancellation).map_err(step)?;
         let physical = Path::new(physical.strip_suffix('\n').unwrap_or(&physical));
         if !physical.is_absolute() {
             return Err(fail(
@@ -92,7 +192,21 @@ pub fn format(
             .ok_or_else(|| fail("Formatter requires a UTF-8 path".into()))?;
         prettier_script(root, filename).map_err(fail)?
     };
-    run(host, directory, &script, text, LIMIT, cancellation).map_err(fail)
+    run(host, directory, &script, text, LIMIT, cancellation).map_err(|error| match error {
+        RunError::NotFound(output) => Error {
+            path: relative.into(),
+            host: host.clone(),
+            failure: Failure::NotInstalled {
+                formatter,
+                output: if output.is_empty() {
+                    format!("{} was not found", formatter.name())
+                } else {
+                    output
+                },
+            },
+        },
+        RunError::Failed(message) => fail(message),
+    })
 }
 
 fn quote_args(args: &[String]) -> Result<String, String> {
@@ -106,7 +220,7 @@ fn prettier_script(root: &str, path: &str) -> Result<String, String> {
     let path = shlex::try_quote(path).map_err(|e| e.to_string())?;
     // Physical paths on both sides: `$PWD` is physical when the worktree was opened via an alias.
     Ok(format!(
-        "root=$(cd {root} && pwd -P) || exit 127; d=$(pwd -P); tool=prettier; while :; do case \"$d/\" in \"$root/\"*) ;; *) break ;; esac; if [ -x \"$d/node_modules/.bin/prettier\" ]; then tool=\"$d/node_modules/.bin/prettier\"; break; fi; [ \"$d\" = \"$root\" ] && break; d=${{d%/*}}; done; exec \"$tool\" --stdin-filepath {path}"
+        "root=$(cd {root} && pwd -P) || exit 1; d=$(pwd -P); tool=prettier; while :; do case \"$d/\" in \"$root/\"*) ;; *) break ;; esac; if [ -x \"$d/node_modules/.bin/prettier\" ]; then tool=\"$d/node_modules/.bin/prettier\"; break; fi; [ \"$d\" = \"$root\" ] && break; d=${{d%/*}}; done; exec \"$tool\" --stdin-filepath {path}"
     ))
 }
 
@@ -117,7 +231,7 @@ fn run(
     input: &str,
     limit: usize,
     cancellation: &Cancellation,
-) -> Result<String, String> {
+) -> Result<String, RunError> {
     let output = command::run(
         command(host, directory, script),
         input.as_bytes(),
@@ -126,7 +240,7 @@ fn run(
         // Startup files may print before the formatter does; `decode` drops that.
         limit + preamble::OVERHEAD,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| RunError::Failed(e.to_string()))?;
     decode(output)
 }
 
@@ -139,7 +253,7 @@ fn command(host: &Host, directory: &Path, script: &str) -> std::process::Command
     )
 }
 
-fn decode(output: command::Output) -> Result<String, String> {
+fn decode(output: command::Output) -> Result<String, RunError> {
     if output.code != Some(0) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr.trim();
@@ -147,19 +261,23 @@ fn decode(output: command::Output) -> Result<String, String> {
             .char_indices()
             .nth(STDERR_LIMIT)
             .map_or(stderr.len(), |(offset, _)| offset);
-        return Err(format!(
-            "Installed formatter failed (exit {:?}): {}",
-            output.code,
-            &stderr[..end]
-        ));
+        let stderr = &stderr[..end];
+        return Err(match output.code {
+            Some(COMMAND_NOT_FOUND) => RunError::NotFound(stderr.to_owned()),
+            Some(code) => {
+                RunError::Failed(format!("Formatter failed (exit status {code}): {stderr}"))
+            }
+            None => RunError::Failed(format!("Formatter was stopped by a signal: {stderr}")),
+        });
     }
+    let failed = |message: &str| RunError::Failed(message.to_owned());
     // A banner from `.zprofile` must never become part of the buffer.
     let stdout = preamble::strip(&output.stdout)
-        .map_err(|error| format!("Formatter did not start: {error}"))?;
+        .map_err(|error| RunError::Failed(format!("Formatter did not start: {error}")))?;
     let text =
-        std::str::from_utf8(stdout).map_err(|_| "Formatter returned invalid UTF-8".to_owned())?;
+        std::str::from_utf8(stdout).map_err(|_| failed("Formatter returned invalid UTF-8"))?;
     if text.contains('\0') {
-        return Err("Formatter returned binary data".into());
+        return Err(failed("Formatter returned binary data"));
     }
     Ok(text.to_owned())
 }
@@ -276,9 +394,77 @@ mod tests {
             root.join(path).to_str().unwrap()
         );
         fs::write(&tool, "#!/bin/sh\nprintf 'bad output'; exit 1\n").unwrap();
-        assert!(format(&Host::Local, &root, path, text, &Cancellation::default()).is_err());
+        let failed = format(&Host::Local, &root, path, text, &Cancellation::default()).unwrap_err();
+        assert_eq!(
+            failed.failure(),
+            &Failure::Other("Formatter failed (exit status 1): ".into()),
+            "a formatter that ran and failed is not a missing one"
+        );
+        assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "saved");
+
+        // What the shell says when the project's `prettier` is a node script and there is no
+        // node, as with the program missing altogether: status 127.
+        let node = format!("hive-test-missing-node-{}", std::process::id());
+        fs::write(&tool, format!("#!/usr/bin/env {node}\n")).unwrap();
+        let missing =
+            format(&Host::Local, &root, path, text, &Cancellation::default()).unwrap_err();
+        let Failure::NotInstalled { formatter, output } = missing.failure() else {
+            panic!("{missing}");
+        };
+        assert_eq!(*formatter, Formatter::Prettier);
+        assert!(output.contains(&node), "{output}");
         assert_eq!(fs::read_to_string(root.join(path)).unwrap(), "saved");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_formatter_reports_its_status_without_debug_noise() {
+        let failure = |code| {
+            decode(command::Output {
+                code,
+                stdout: vec![],
+                stderr: b" error: unexpected token \n".to_vec(),
+            })
+            .unwrap_err()
+        };
+        assert!(matches!(
+            failure(Some(2)),
+            RunError::Failed(message) if message == "Formatter failed (exit status 2): error: unexpected token"
+        ));
+        assert!(matches!(
+            failure(None),
+            RunError::Failed(message) if message == "Formatter was stopped by a signal: error: unexpected token"
+        ));
+        assert!(matches!(
+            failure(Some(127)),
+            RunError::NotFound(message) if message == "error: unexpected token"
+        ));
+    }
+
+    #[test]
+    fn each_source_language_has_one_formatter_and_its_install_command() {
+        for (path, formatter, command) in [
+            (
+                "a.tsx",
+                Some(Formatter::Prettier),
+                "npm install --global prettier",
+            ),
+            (
+                "b.MJS",
+                Some(Formatter::Prettier),
+                "npm install --global prettier",
+            ),
+            (
+                "c.rs",
+                Some(Formatter::Rustfmt),
+                "rustup component add rustfmt",
+            ),
+        ] {
+            assert_eq!(Formatter::for_path(Path::new(path)), formatter);
+            assert_eq!(formatter.map(Formatter::install_command), Some(command));
+        }
+        assert_eq!(Formatter::for_path(Path::new("notes.md")), None);
+        assert!(!supported(Path::new("notes.md")));
     }
     #[test]
     fn formatter_above_the_worktree_is_never_executed() {
@@ -374,7 +560,8 @@ mod tests {
             stdout: vec![],
             stderr: "é".repeat(STDERR_LIMIT * 4).into_bytes(),
         })
-        .unwrap_err();
+        .unwrap_err()
+        .into_message();
         assert_eq!(long.matches('é').count(), STDERR_LIMIT);
     }
     #[test]
