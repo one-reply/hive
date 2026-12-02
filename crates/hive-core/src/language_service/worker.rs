@@ -155,7 +155,8 @@ fn initialize(root: &Path, uri: &lsp_types::Uri) -> Value {
                 "signatureHelp":{"signatureInformation":{"parameterInformation":{"labelOffsetSupport":true},"activeParameterSupport":true}},
                 "codeAction":{"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["quickfix"]}},"dataSupport":true,"resolveSupport":{"properties":["edit"]}},
                 "hover":{"contentFormat":["markdown","plaintext"]},
-                "definition":{"linkSupport":true},"references":{},
+                "definition":{"linkSupport":true},"typeDefinition":{"linkSupport":true},
+                "implementation":{"linkSupport":true},"references":{},
                 "publishDiagnostics":{"versionSupport":true,"relatedInformation":true}
             }
         }

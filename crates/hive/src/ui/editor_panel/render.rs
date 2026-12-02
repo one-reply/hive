@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::documents::Lookup;
 use crate::ui::code_reference::{self, CopyCodeReference};
 
 impl Render for EditorPanel {
@@ -115,11 +116,15 @@ impl Render for EditorPanel {
                     cx,
                 );
             }))
-            .on_action(
-                cx.listener(|this, _: &PeekDefinition, window, cx| {
-                    this.peek_definition(window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &PeekDefinition, window, cx| {
+                this.look_up(Lookup::Definition, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToTypeDefinition, window, cx| {
+                this.look_up(Lookup::TypeDefinition, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GoToImplementation, window, cx| {
+                this.look_up(Lookup::Implementation, false, window, cx)
+            }))
             // Only an image has no editor to hold the keyboard. Tracked for text too, a click on
             // the toolbar's empty space would take the keyboard from the editor.
             .when(shows_preview, |panel| panel.track_focus(&self.image_focus))
@@ -267,9 +272,14 @@ impl Render for EditorPanel {
                             .readonly(!ready)
                             .bordered(false)
                             .capable_context_menu(move |menu, offers, _, cx| {
-                                let changed = gutter.read(cx).change_at_cursor(cx).is_some();
-                                let problems = menu_document.read(cx).problems_draft(cx).is_some();
-                                context_menu::build(menu, offers, changed, problems)
+                                let document = menu_document.read(cx);
+                                let extras = context_menu::Extras {
+                                    changed: gutter.read(cx).change_at_cursor(cx).is_some(),
+                                    problems: document.problems_draft(cx).is_some(),
+                                    type_definition: document.supports(Lookup::TypeDefinition, cx),
+                                    implementation: document.supports(Lookup::Implementation, cx),
+                                };
+                                context_menu::build(menu, offers, extras)
                             })
                             .size_full(),
                     )

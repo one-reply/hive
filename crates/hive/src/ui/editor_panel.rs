@@ -67,6 +67,8 @@ actions!(
         SelectionToAgent,
         FixWithAgent,
         PeekDefinition,
+        GoToTypeDefinition,
+        GoToImplementation,
         WorkspaceSymbols,
         NextChange,
         PreviousChange,

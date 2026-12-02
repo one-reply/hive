@@ -2,7 +2,10 @@ use super::*;
 use gpui_kit::component::input::{DefinitionProvider, HoverProvider, Rope};
 use hive_core::language_service::{self, position};
 use lsp_types::{
-    request::{Completion, GotoDefinition, HoverRequest},
+    request::{
+        Completion, GotoDefinition, GotoImplementation, GotoTypeDefinition, HoverRequest,
+        Request as LspRequest,
+    },
     *,
 };
 use std::{path::Path, rc::Rc};
@@ -15,7 +18,66 @@ pub(super) mod rename;
 mod signature;
 pub(crate) use signature::CallSignature;
 
+/// What Go to / Peek looks up for the symbol at the caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Definition,
+    TypeDefinition,
+    Implementation,
+}
+
+impl Lookup {
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Definition => "definition",
+            Self::TypeDefinition => "type definition",
+            Self::Implementation => "implementation",
+        }
+    }
+
+    fn offered(self, caps: &ServerCapabilities) -> bool {
+        match self {
+            Self::Definition => caps
+                .definition_provider
+                .as_ref()
+                .is_some_and(|value| !matches!(value, OneOf::Left(false))),
+            Self::TypeDefinition => caps.type_definition_provider.as_ref().is_some_and(|value| {
+                !matches!(value, TypeDefinitionProviderCapability::Simple(false))
+            }),
+            Self::Implementation => caps.implementation_provider.as_ref().is_some_and(|value| {
+                !matches!(value, ImplementationProviderCapability::Simple(false))
+            }),
+        }
+    }
+}
+
 impl Document {
+    /// Whether this file's language server answers `lookup`.
+    pub(crate) fn supports(&self, lookup: Lookup, cx: &App) -> bool {
+        self.language
+            .as_ref()
+            .and_then(|language| language.read(cx).capabilities.as_ref())
+            .is_some_and(|caps| lookup.offered(caps))
+    }
+
+    /// Where the symbol at the caret is defined, typed or implemented, in editor ranges.
+    pub(crate) fn lookup(
+        document: &Entity<Self>,
+        lookup: Lookup,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<LocationLink>, String>> {
+        match lookup {
+            Lookup::Definition => {
+                let task = Self::definitions(document, window, cx);
+                cx.background_executor()
+                    .spawn(async move { task.await.map_err(|e| e.to_string()) })
+            }
+            Lookup::TypeDefinition => goto::<GotoTypeDefinition>(document, lookup, cx),
+            Lookup::Implementation => goto::<GotoImplementation>(document, lookup, cx),
+        }
+    }
+
     pub(crate) fn references(
         document: &Entity<Self>,
         cx: &mut App,
@@ -77,6 +139,53 @@ impl Document {
             .map(|provider| provider.definitions(&text, offset, window, cx))
             .unwrap_or_else(|| Task::ready(Ok(Vec::new())))
     }
+}
+
+/// A `textDocument/typeDefinition`-shaped request: the definition's params and answer.
+fn goto<R>(
+    document: &Entity<Document>,
+    lookup: Lookup,
+    cx: &mut App,
+) -> Task<Result<Vec<LocationLink>, String>>
+where
+    R: LspRequest<Params = GotoDefinitionParams, Result = Option<GotoDefinitionResponse>> + 'static,
+{
+    let editor = document.read(cx).editor.read(cx);
+    let (text, offset) = (editor.text().clone(), editor.cursor());
+    let unavailable = || {
+        format!(
+            "Go to {} is unavailable. Start or retry the language tools.",
+            lookup.noun()
+        )
+    };
+    let captured = Snapshot::capture(
+        &document.downgrade(),
+        &text,
+        offset,
+        |caps| lookup.offered(caps),
+        cx,
+    );
+    let Some((snapshot, client, position)) = captured else {
+        return Task::ready(Err(unavailable()));
+    };
+    let request = client.request::<R>(GotoDefinitionParams {
+        text_document_position_params: position,
+        work_done_progress_params: Default::default(),
+        partial_result_params: Default::default(),
+    });
+    let Ok(request) = request else {
+        return Task::ready(Err(unavailable()));
+    };
+    cx.spawn(async move |cx| {
+        let response = request.receive().await.map_err(|e| e.to_string())?;
+        if !cx.update(|cx| snapshot.current(cx)) {
+            return Ok(Vec::new());
+        }
+        let Some(response) = response else {
+            return Ok(Vec::new());
+        };
+        Ok(resolve_links(snapshot, links(response), cx).await)
+    })
 }
 
 #[derive(Clone)]
@@ -408,80 +517,93 @@ impl DefinitionProvider for Features {
                     return fallback.await;
                 }
             };
-            let links = match response {
-                GotoDefinitionResponse::Link(links) => links,
-                GotoDefinitionResponse::Scalar(location) => vec![location_link(location)],
-                GotoDefinitionResponse::Array(locations) => {
-                    locations.into_iter().map(location_link).collect()
-                }
-            };
-            let (host, root, source_path, source) = (
-                snapshot.source.target.host.clone(),
-                snapshot.source.target.path.clone(),
-                snapshot.source.path.clone(),
-                snapshot.text.to_string(),
-            );
-            let buffers: std::collections::HashMap<_, _> = cx.update(|cx| {
-                let documents = crate::app::AppState::get(cx).documents.read(cx);
-                links
-                    .iter()
-                    .take(32)
-                    .filter_map(|link| {
-                        let path = position::path(&link.target_uri)?;
-                        Some((path.clone(), documents.buffer(&host, &path, cx)?))
-                    })
-                    .collect()
-            });
-            let result =
-                crate::state::file_io::run(cx.background_executor().clone(), move |cancellation| {
-                    links
-                        .into_iter()
-                        .take(32)
-                        .filter_map(|mut link| {
-                            let path = position::path(&link.target_uri)?;
-                            let target = if path == root.join(&source_path) {
-                                source.clone()
-                            } else if let Some(buffer) = buffers.get(&path) {
-                                buffer.clone()
-                            } else {
-                                if !path.starts_with(&root)
-                                    && language_service::Family::for_path(&path).is_none()
-                                {
-                                    return None;
-                                }
-                                let (read_root, relative) =
-                                    if let Ok(relative) = path.strip_prefix(&root) {
-                                        (root.as_path(), relative)
-                                    } else {
-                                        (path.parent()?, Path::new(path.file_name()?))
-                                    };
-                                match hive_core::files::Access::new(&host, cancellation)
-                                    .read(read_root, relative)
-                                {
-                                    Ok(snapshot) => snapshot.text(),
-                                    Err(error) => {
-                                        tracing::debug!(%error,"definition source unavailable");
-                                        return None;
-                                    }
-                                }
-                            };
-                            link.origin_selection_range = link
-                                .origin_selection_range
-                                .and_then(|range| position::editor_range(&source, range));
-                            link.target_range = position::editor_range(&target, link.target_range)?;
-                            link.target_selection_range =
-                                position::editor_range(&target, link.target_selection_range)?;
-                            Some(link)
-                        })
-                        .collect()
-                })
-                .await;
-            if !cx.update(|cx| snapshot.current(cx)) {
-                return Ok(Vec::new());
-            }
-            Ok(result)
+            Ok(resolve_links(snapshot, links(response), cx).await)
         })
     }
+}
+
+/// The server's answer as links, each location a link of its own range.
+fn links(response: GotoDefinitionResponse) -> Vec<LocationLink> {
+    match response {
+        GotoDefinitionResponse::Link(links) => links,
+        GotoDefinitionResponse::Scalar(location) => vec![location_link(location)],
+        GotoDefinitionResponse::Array(locations) => {
+            locations.into_iter().map(location_link).collect()
+        }
+    }
+}
+
+/// Converts the server's UTF-16 ranges to editor ranges, reading each target from its open
+/// buffer or, off the main thread, from disk. Empty when the source changed meanwhile.
+async fn resolve_links(
+    snapshot: Snapshot,
+    links: Vec<LocationLink>,
+    cx: &mut AsyncApp,
+) -> Vec<LocationLink> {
+    let (host, root, source_path, source) = (
+        snapshot.source.target.host.clone(),
+        snapshot.source.target.path.clone(),
+        snapshot.source.path.clone(),
+        snapshot.text.to_string(),
+    );
+    let buffers: std::collections::HashMap<_, _> = cx.update(|cx| {
+        let documents = crate::app::AppState::get(cx).documents.read(cx);
+        links
+            .iter()
+            .take(32)
+            .filter_map(|link| {
+                let path = position::path(&link.target_uri)?;
+                Some((path.clone(), documents.buffer(&host, &path, cx)?))
+            })
+            .collect()
+    });
+    let result =
+        crate::state::file_io::run(cx.background_executor().clone(), move |cancellation| {
+            links
+                .into_iter()
+                .take(32)
+                .filter_map(|mut link| {
+                    let path = position::path(&link.target_uri)?;
+                    let target = if path == root.join(&source_path) {
+                        source.clone()
+                    } else if let Some(buffer) = buffers.get(&path) {
+                        buffer.clone()
+                    } else {
+                        if !path.starts_with(&root)
+                            && language_service::Family::for_path(&path).is_none()
+                        {
+                            return None;
+                        }
+                        let (read_root, relative) = if let Ok(relative) = path.strip_prefix(&root) {
+                            (root.as_path(), relative)
+                        } else {
+                            (path.parent()?, Path::new(path.file_name()?))
+                        };
+                        match hive_core::files::Access::new(&host, cancellation)
+                            .read(read_root, relative)
+                        {
+                            Ok(snapshot) => snapshot.text(),
+                            Err(error) => {
+                                tracing::debug!(%error,"definition source unavailable");
+                                return None;
+                            }
+                        }
+                    };
+                    link.origin_selection_range = link
+                        .origin_selection_range
+                        .and_then(|range| position::editor_range(&source, range));
+                    link.target_range = position::editor_range(&target, link.target_range)?;
+                    link.target_selection_range =
+                        position::editor_range(&target, link.target_selection_range)?;
+                    Some(link)
+                })
+                .collect()
+        })
+        .await;
+    if !cx.update(|cx| snapshot.current(cx)) {
+        return Vec::new();
+    }
+    result
 }
 
 fn location_link(location: Location) -> LocationLink {
@@ -490,5 +612,40 @@ fn location_link(location: Location) -> LocationLink {
         target_uri: location.uri,
         target_range: location.range,
         target_selection_range: location.range,
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::Lookup;
+    use lsp_types::{
+        ImplementationProviderCapability, OneOf, ServerCapabilities,
+        TypeDefinitionProviderCapability,
+    };
+
+    #[test]
+    fn a_lookup_is_offered_only_when_the_server_declares_it() {
+        let none = ServerCapabilities::default();
+        let declared = ServerCapabilities {
+            definition_provider: Some(OneOf::Left(true)),
+            type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(true)),
+            implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
+            ..ServerCapabilities::default()
+        };
+        let refused = ServerCapabilities {
+            definition_provider: Some(OneOf::Left(false)),
+            type_definition_provider: Some(TypeDefinitionProviderCapability::Simple(false)),
+            implementation_provider: Some(ImplementationProviderCapability::Simple(false)),
+            ..ServerCapabilities::default()
+        };
+        for lookup in [
+            Lookup::Definition,
+            Lookup::TypeDefinition,
+            Lookup::Implementation,
+        ] {
+            assert!(!lookup.offered(&none), "{lookup:?}");
+            assert!(lookup.offered(&declared), "{lookup:?}");
+            assert!(!lookup.offered(&refused), "{lookup:?}");
+        }
     }
 }

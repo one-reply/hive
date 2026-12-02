@@ -261,6 +261,20 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         action: || Box::new(crate::ui::editor_panel::ShowProblems),
     },
     Shortcut {
+        label: "Go to type definition",
+        default: "cmd-shift-f12",
+        category: Category::Workspace,
+        context: EDITOR_PANEL_CONTEXT,
+        action: || Box::new(crate::ui::editor_panel::GoToTypeDefinition),
+    },
+    Shortcut {
+        label: "Go to implementations",
+        default: "cmd-f12",
+        category: Category::Workspace,
+        context: EDITOR_PANEL_CONTEXT,
+        action: || Box::new(crate::ui::editor_panel::GoToImplementation),
+    },
+    Shortcut {
         label: "Peek definition",
         default: "alt-f12",
         category: Category::Workspace,

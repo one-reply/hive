@@ -9,6 +9,8 @@ enum Item {
     AgentDraft,
     FixWithAgent,
     Definition,
+    TypeDefinition,
+    Implementation,
     CodeActions,
     ShowChange,
     RevertChange,
@@ -25,6 +27,8 @@ impl Item {
             Self::AgentDraft => "Prepare Agent Draft…",
             Self::FixWithAgent => "Fix with Agent…",
             Self::Definition => "Go to Definition",
+            Self::TypeDefinition => "Go to Type Definition",
+            Self::Implementation => "Go to Implementations",
             Self::CodeActions => "Show Code Actions",
             Self::ShowChange => "Show Changed Lines",
             Self::RevertChange => "Revert Changed Lines",
@@ -40,6 +44,8 @@ impl Item {
             Self::AgentDraft => Lucide::BotMessageSquare,
             Self::FixWithAgent => Lucide::Wrench,
             Self::Definition => Lucide::SquareArrowOutUpRight,
+            Self::TypeDefinition => Lucide::Shapes,
+            Self::Implementation => Lucide::ListTree,
             Self::CodeActions => Lucide::Lightbulb,
             Self::ShowChange => Lucide::FileDiff,
             Self::RevertChange => Lucide::Undo2,
@@ -55,6 +61,8 @@ impl Item {
             Self::AgentDraft => Box::new(SelectionToAgent),
             Self::FixWithAgent => Box::new(FixWithAgent),
             Self::Definition => Box::new(base_input::GoToDefinition),
+            Self::TypeDefinition => Box::new(GoToTypeDefinition),
+            Self::Implementation => Box::new(GoToImplementation),
             Self::CodeActions => Box::new(base_input::ToggleCodeActions),
             Self::ShowChange => Box::new(ShowChange),
             Self::RevertChange => Box::new(RevertChange),
@@ -66,31 +74,44 @@ impl Item {
     }
 }
 
+/// What the editor's surroundings add to the menu.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Extras {
+    /// The caret is on a block that differs from the last commit.
+    pub changed: bool,
+    /// The language server reports problems on the selected lines; Fix with Agent appears
+    /// only then.
+    pub problems: bool,
+    /// The language server answers these lookups; their items appear only then.
+    pub type_definition: bool,
+    pub implementation: bool,
+}
+
 /// The menu for what the editor offers now, in order: `None` is a separator, the flag says
-/// whether the item is available. `changed` says the caret is on a block that differs from
-/// the last commit, `problems` that the language server reports problems on the selected
-/// lines; Fix with Agent appears only then.
-fn entries(
-    offers: &InputContextMenuCapabilities,
-    changed: bool,
-    problems: bool,
-) -> Vec<Option<(Item, bool)>> {
+/// whether the item is available.
+fn entries(offers: &InputContextMenuCapabilities, extras: Extras) -> Vec<Option<(Item, bool)>> {
     let enabled = !offers.is_disabled();
     // A read-only editor still navigates the code; it only refuses to change the text.
     let editable = enabled && !offers.is_readonly();
     let copyable = offers.is_copyable();
     let mut entries = vec![Some((Item::AgentDraft, offers.has_selection()))];
-    if problems {
+    if extras.problems {
         entries.push(Some((Item::FixWithAgent, true)));
     }
     entries.push(None);
     if offers.is_code_editor() {
+        entries.push(Some((Item::Definition, enabled && offers.has_definition())));
+        if extras.type_definition {
+            entries.push(Some((Item::TypeDefinition, enabled)));
+        }
+        if extras.implementation {
+            entries.push(Some((Item::Implementation, enabled)));
+        }
         entries.extend([
-            Some((Item::Definition, enabled && offers.has_definition())),
             Some((Item::CodeActions, editable && offers.has_code_actions())),
             None,
-            Some((Item::ShowChange, changed)),
-            Some((Item::RevertChange, editable && changed)),
+            Some((Item::ShowChange, extras.changed)),
+            Some((Item::RevertChange, editable && extras.changed)),
             None,
         ]);
     }
@@ -108,10 +129,9 @@ fn entries(
 pub(super) fn build(
     menu: NativeMenu,
     offers: &InputContextMenuCapabilities,
-    changed: bool,
-    problems: bool,
+    extras: Extras,
 ) -> NativeMenu {
-    entries(offers, changed, problems)
+    entries(offers, extras)
         .into_iter()
         .fold(menu, |menu, entry| match entry {
             None => menu.separator(),
@@ -123,10 +143,10 @@ pub(super) fn build(
 
 #[cfg(test)]
 mod tests {
-    use super::{InputContextMenuCapabilities, Item, entries};
+    use super::{Extras, InputContextMenuCapabilities, Item, entries};
 
     fn available(offers: InputContextMenuCapabilities) -> Vec<Item> {
-        entries(&offers, false, false)
+        entries(&offers, Extras::default())
             .into_iter()
             .flatten()
             .filter_map(|(item, enabled)| enabled.then_some(item))
@@ -136,7 +156,7 @@ mod tests {
     #[test]
     fn the_agent_draft_comes_first_and_needs_a_selection() {
         let editor = InputContextMenuCapabilities::new().code_editor(true);
-        let order: Vec<_> = entries(&editor, false, false)
+        let order: Vec<_> = entries(&editor, Extras::default())
             .into_iter()
             .map(|entry| entry.map(|(item, _)| item))
             .collect();
@@ -182,7 +202,11 @@ mod tests {
     fn a_changed_block_can_be_shown_anywhere_but_reverted_only_in_an_editable_editor() {
         use Item::*;
         let changed = |offers| {
-            entries(&offers, true, false)
+            let extras = Extras {
+                changed: true,
+                ..Extras::default()
+            };
+            entries(&offers, extras)
                 .into_iter()
                 .flatten()
                 .filter(|(item, _)| matches!(item, ShowChange | RevertChange))
@@ -202,7 +226,11 @@ mod tests {
         use Item::*;
         let editor = InputContextMenuCapabilities::new().code_editor(true);
         let first = |problems| {
-            entries(&editor, false, problems)
+            let extras = Extras {
+                problems,
+                ..Extras::default()
+            };
+            entries(&editor, extras)
                 .into_iter()
                 .take(3)
                 .collect::<Vec<_>>()
@@ -212,5 +240,37 @@ mod tests {
             [Some((AgentDraft, false)), Some((FixWithAgent, true)), None]
         );
         assert_eq!(first(false)[..2], [Some((AgentDraft, false)), None]);
+    }
+
+    #[test]
+    fn lookups_the_server_answers_follow_go_to_definition() {
+        use Item::*;
+        let offers = InputContextMenuCapabilities::new()
+            .code_editor(true)
+            .go_to_definition(true);
+        let extras = Extras {
+            type_definition: true,
+            implementation: true,
+            ..Extras::default()
+        };
+        assert_eq!(
+            available(offers)[..1],
+            [Definition],
+            "nothing more without a server answering them"
+        );
+        let navigation: Vec<_> = entries(&offers, extras)
+            .into_iter()
+            .flatten()
+            .take(4)
+            .collect();
+        assert_eq!(
+            navigation,
+            [
+                (AgentDraft, false),
+                (Definition, true),
+                (TypeDefinition, true),
+                (Implementation, true)
+            ]
+        );
     }
 }

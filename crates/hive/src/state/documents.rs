@@ -26,8 +26,8 @@ pub(crate) use document::{
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
 pub(crate) use gutter::{Change, Gutter};
 pub(crate) use language::{InstallOutcome, LanguageStatus};
-pub(crate) use language_features::CallSignature;
 pub(crate) use language_features::rename::RenamePreview;
+pub(crate) use language_features::{CallSignature, Lookup};
 pub(crate) use replace::ReplacePreview;
 pub(crate) use source_preview::SourcePreview;
 pub(crate) use workspace_symbols::SymbolLocation;
