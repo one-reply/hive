@@ -100,7 +100,7 @@ pub(crate) fn render(
     )
 }
 
-/// Format, for a file a formatter handles; disabled while the file loads or formats, and while
+/// Format, for a file an installed formatter or its language server handles; disabled while the file loads or formats, and while
 /// language tools are off, since formatters run code the worktree controls too. A formatter
 /// the shell could not find offers its install instead, and shows it while it runs.
 fn format_control(
@@ -110,7 +110,7 @@ fn format_control(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let d = document.read(cx);
-    if !hive_core::formatting::supported(&d.path) {
+    if !d.can_format(cx) {
         return None;
     }
     match &d.formatter_setup {
