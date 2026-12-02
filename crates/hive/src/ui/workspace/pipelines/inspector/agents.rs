@@ -120,10 +120,11 @@ impl TemplateEditor {
         let reasoning = setting(
             Lucide::Brain,
             "Reasoning",
-            choice(
+            icon_choice(
                 "stage-effort",
                 &form.effort,
                 efforts,
+                |effort: &String| effort_icon(effort),
                 cx,
                 |s: &mut Self, e, _, _| s.inspector.effort = e,
             ),
@@ -138,5 +139,43 @@ impl TemplateEditor {
                     .child(self.mode_setting(cx).flex_1().min_w_0()),
             )
             .child(self.mode_note(cx))
+    }
+}
+
+/// Signal bars climb with the effort; the two levels past `xhigh` get their own marks.
+/// `None` for a level a CLI adds later, which still lists without an icon.
+fn effort_icon(effort: &str) -> Option<Lucide> {
+    Some(match effort {
+        "" => Lucide::SquareTerminal,
+        "minimal" => Lucide::SignalZero,
+        "low" => Lucide::SignalLow,
+        "medium" => Lucide::SignalMedium,
+        "high" => Lucide::SignalHigh,
+        "xhigh" => Lucide::Signal,
+        "max" => Lucide::Flame,
+        "ultra" => Lucide::Rocket,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effort_icon;
+    use hive_core::agent::AgentKind;
+    use hive_core::agent::launch::pipeline_efforts;
+
+    #[test]
+    fn every_offered_effort_has_its_own_icon() {
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+            let efforts = pipeline_efforts(agent);
+            let mut icons: Vec<_> = efforts
+                .iter()
+                .map(|e| format!("{:?}", effort_icon(e).expect("offered effort has an icon")))
+                .collect();
+            icons.sort();
+            icons.dedup();
+            assert_eq!(icons.len(), efforts.len(), "{agent:?}");
+        }
+        assert!(effort_icon("unheard-of").is_none());
     }
 }

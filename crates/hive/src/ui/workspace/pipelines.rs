@@ -3,7 +3,7 @@ use super::*;
 use crate::state::pipelines::RunStatus;
 use crate::ui::text_field::TextField;
 use gpui_kit::component::{
-    Size as ButtonSize,
+    Side, Size as ButtonSize,
     input::{Input, InputState, Textarea, TextareaState},
     menu::{DropdownMenu as _, PopupMenuItem},
 };
@@ -568,28 +568,37 @@ fn choice<V: 'static, T: Clone + PartialEq + 'static>(
     cx: &mut Context<V>,
     select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
 ) -> AnyElement {
+    icon_choice(id, current, options, |_| None, cx, select)
+}
+
+/// A [`choice`] whose options show `icon` of each value. The trigger keeps the bare label:
+/// these pickers share a row, and an icon there would cut the label short.
+fn icon_choice<V: 'static, T: Clone + PartialEq + 'static>(
+    id: impl Into<ElementId>,
+    current: &T,
+    options: Vec<(T, String)>,
+    icon: impl Fn(&T) -> Option<Lucide> + 'static,
+    cx: &mut Context<V>,
+    select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
     let label = options
         .iter()
         .find(|(v, _)| v == current)
         .map(|(_, s)| s.clone())
         .unwrap_or_else(|| "Select…".into());
+    // Full width and outlined, so it lines up with the model picker as one form.
+    let trigger = Button::new(id)
+        .small()
+        .outline()
+        .w_full()
+        .cursor_pointer()
+        .dropdown_caret(true)
+        .label(label);
     let options = options
         .into_iter()
         .map(|(v, label)| (label, &v == current, v))
         .collect();
-    // Full width and outlined, so it lines up with the model picker as one form.
-    options_menu(
-        Button::new(id)
-            .small()
-            .outline()
-            .w_full()
-            .cursor_pointer()
-            .dropdown_caret(true)
-            .label(label),
-        options,
-        cx,
-        select,
-    )
+    icon_options_menu(trigger, options, icon, cx, select)
 }
 
 fn options_menu<V: 'static, T: Clone + 'static>(
@@ -598,24 +607,38 @@ fn options_menu<V: 'static, T: Clone + 'static>(
     cx: &mut Context<V>,
     select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
 ) -> AnyElement {
+    icon_options_menu(trigger, options, |_| None, cx, select)
+}
+
+fn icon_options_menu<V: 'static, T: Clone + 'static>(
+    trigger: Button,
+    options: Vec<(String, bool, T)>,
+    icon: impl Fn(&T) -> Option<Lucide> + 'static,
+    cx: &mut Context<V>,
+    select: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+) -> AnyElement {
     let view = cx.weak_entity();
     let select = Rc::new(select);
     trigger
         .dropdown_menu(move |mut menu, _, _| {
+            // With icons the check moves right, so the left column stays free for them.
+            if options.iter().any(|(_, _, value)| icon(value).is_some()) {
+                menu = menu.check_side(Side::Right);
+            }
             for (label, checked, item) in &options {
                 let view = view.clone();
                 let select = select.clone();
                 let value = item.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(*checked)
-                        .on_click(move |_, w, cx| {
-                            let _ = view.update(cx, |this, cx| {
-                                select(this, value.clone(), w, cx);
-                                cx.notify();
-                            });
-                        }),
-                );
+                let mut entry = PopupMenuItem::new(label.clone()).checked(*checked);
+                if let Some(icon) = icon(item) {
+                    entry = entry.icon(icon);
+                }
+                menu = menu.item(entry.on_click(move |_, w, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        select(this, value.clone(), w, cx);
+                        cx.notify();
+                    });
+                }));
             }
             menu
         })
