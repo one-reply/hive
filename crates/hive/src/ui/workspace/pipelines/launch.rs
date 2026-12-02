@@ -327,30 +327,35 @@ impl LaunchForm {
                 this.apply_template(t, w, cx)
             },
         );
-        v_flex()
+        let title = h_flex()
+            .w_full()
+            .flex_wrap()
+            .justify_between()
             .gap_3()
             .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("New run"),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_3()
-                            .children(self.kind_switch(window, cx))
-                            .child(h_flex().gap_2().child(subtle("Workflow", cx)).child(recipe)),
-                    ),
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("New run"),
             )
+            .children(self.kind_switch(window, cx));
+        // The picker and the stages it implies sit in one card, read as one choice.
+        let workflow = card(cx)
+            .w_full()
+            .gap_3()
+            .child(h_flex().child(recipe))
             .child(self.route(cx))
-            .children(self.recipe_version(window, cx))
+            .children(self.recipe_version(window, cx));
+        v_flex().gap_6().child(title).child(
+            v_flex()
+                .gap_2()
+                .child(section(
+                    heading("Workflow"),
+                    "The stages the run goes through, in order. It waits for you at the highlighted ones.",
+                    cx,
+                ))
+                .child(workflow),
+        )
     }
 
     fn repositories(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {

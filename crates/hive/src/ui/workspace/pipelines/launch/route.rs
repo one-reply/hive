@@ -77,7 +77,7 @@ impl LaunchForm {
             .collect::<Vec<_>>()
             .join(", ");
         let regression = self.regression && self.can_start_direct();
-        let mut route = h_flex().flex_wrap().items_center().gap_1p5();
+        let mut route = h_flex().flex_wrap().items_center().gap_x_2().gap_y_1p5();
         let stops = stops(&self.template, !self.is_direct(), regression, &checks);
         for (i, (performer, name)) in stops.into_iter().enumerate() {
             // The arrow travels with the stage it leads to, so a wrapped row never ends in one.
@@ -89,7 +89,7 @@ impl LaunchForm {
             route = route.child(
                 h_flex()
                     .flex_none()
-                    .gap_1p5()
+                    .gap_2()
                     .children(arrow)
                     .child(stage_chip(performer, name, cx)),
             );
@@ -98,8 +98,9 @@ impl LaunchForm {
     }
 }
 
-/// Every stage carries its role's icon and color; the user's own decisions are tinted as a
-/// whole, so the two places the run waits for them stand out from the agents' work.
+/// Every stage carries its role's icon and color. Only the user's own decisions are framed,
+/// as tinted pills, so the places the run waits for them stand out from the agents' work;
+/// the rest stays plain text, which also keeps the stages from reading as buttons.
 fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     let (icon, color) = match performer {
         Performer::Role(role) => (role.icon(), role.color(cx)),
@@ -110,21 +111,21 @@ fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     h_flex()
         .flex_none()
         .gap_1p5()
-        .px_2()
         .py_0p5()
-        .rounded_full()
-        .border_1()
         .text_xs()
         .map(|chip| {
             if human {
-                chip.border_color(color.opacity(TINT_OPACITY))
+                chip.px_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(color.opacity(TINT_OPACITY))
                     .bg(color.opacity(TINT_OPACITY))
+                    .font_weight(FontWeight::MEDIUM)
             } else {
-                chip.border_color(cx.theme().border)
-                    .bg(cx.theme().background)
+                chip.text_color(cx.theme().foreground)
             }
         })
-        .child(Icon::new(icon).size_3().text_color(color))
+        .child(Icon::new(icon).size_3p5().text_color(color))
         .child(name)
 }
 
