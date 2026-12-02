@@ -28,6 +28,7 @@ mod runtime;
 mod sessions;
 mod status;
 mod templates;
+mod testing;
 mod watch;
 
 pub(crate) use delivery::Delivery;
@@ -35,6 +36,7 @@ pub(crate) use images::save_task_image;
 pub(crate) use overview::{Entry, Group, ListedRun, Overview};
 pub(crate) use previews::{Failure, Preview, PreviewKey};
 pub(crate) use status::{RunStatus, Waiting};
+pub(crate) use testing::TestLaunch;
 pub(crate) use workspace::ReviewRepo;
 
 #[derive(Default)]
@@ -240,7 +242,7 @@ impl Pipelines {
                 let status = self
                     .error(run.id())
                     .or(self.agent_request(run, cx))
-                    .or(status::Gate::at(run.phase()).map(status::Gate::action))?;
+                    .or(status::Gate::of(run).map(status::Gate::action))?;
                 Some((
                     run.id(),
                     (run.host().clone(), run.owner().to_path_buf()),
@@ -272,28 +274,7 @@ impl Pipelines {
         options: LaunchOptions,
         cx: &mut Context<Self>,
     ) -> Result<u64, String> {
-        // Every stage waits for a checkpoint, so an unsaved run could only fail.
-        if !self.store.read(cx).can_save() {
-            return Err(
-                "Workspace state cannot be saved. Restart Hive before starting pipelines.".into(),
-            );
-        }
-        if !self.registered_on(&options.host, &owner, cx) {
-            return Err("Choose a registered project.".into());
-        }
-        if options.host.is_local()
-            && AppState::get(cx)
-                .agents
-                .read(cx)
-                .endpoint()
-                .and_then(|end| end.api)
-                .is_none()
-        {
-            return Err(
-                "The Hive agent endpoint is unavailable. Restart Hive before starting pipelines."
-                    .into(),
-            );
-        }
+        self.check_can_start(&options.host, &owner, cx)?;
         let mut repository_bases = HashMap::new();
         let mut repositories = Vec::with_capacity(lanes.len());
         for lane in &mut lanes {
@@ -326,16 +307,8 @@ impl Pipelines {
             lane.worktree.clear();
         }
         check_branches(repositories.iter().map(PathBuf::as_path).zip(&lanes))?;
-        // JavaScript MCP clients preserve integer identities only within 53 bits.
-        let id = RandomState::new().hash_one((&owner, &task)) & ((1_u64 << 53) - 1);
-        if id == 0 || self.run(id, cx).is_ok() {
-            return Err("Run ID collision. Start again.".into());
-        }
-        // The launch form holds its own copy of the recipe, taken before any later prompt edit.
-        let mut template = template;
-        if !options.frozen {
-            template.sync_prompts(self.store.read(cx).state.pipelines.prompts());
-        }
+        let id = self.new_run_id(&owner, &task, cx)?;
+        let template = self.launch_recipe(template, options.frozen, cx);
         let setups: Vec<_> = lanes
             .iter()
             .map(|lane| (lane.project.clone(), lane.setup.clone()))
@@ -364,19 +337,70 @@ impl Pipelines {
                 store.set_project_setup(&options.host, project, setup, cx);
             }
         });
-        let saved = self.store.update(cx, |s, cx| {
-            s.checkpoint_pipelines(cx, |l| {
-                l.drafts
-                    .retain(|d| d.host != *run.host() || d.owner != run.owner());
-                l.runs.push(run);
-            })
-        });
+        let saved = self.save_new_run(run, cx);
         if !options.host.is_local() {
             self.submit_remote(id, saved, cx)?;
         } else {
             self.schedule(id, saved, cx);
         }
         Ok(id)
+    }
+
+    /// What every new run needs: a state file it can checkpoint to, a registered owner and,
+    /// on this Mac, the endpoint its agents report to.
+    fn check_can_start(&self, host: &Host, owner: &Path, cx: &App) -> Result<(), String> {
+        // Every stage waits for a checkpoint, so an unsaved run could only fail.
+        if !self.store.read(cx).can_save() {
+            return Err(
+                "Workspace state cannot be saved. Restart Hive before starting pipelines.".into(),
+            );
+        }
+        if !self.registered_on(host, owner, cx) {
+            return Err("Choose a registered project.".into());
+        }
+        if host.is_local()
+            && AppState::get(cx)
+                .agents
+                .read(cx)
+                .endpoint()
+                .and_then(|end| end.api)
+                .is_none()
+        {
+            return Err(
+                "The Hive agent endpoint is unavailable. Restart Hive before starting pipelines."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn new_run_id(&self, owner: &Path, task: &str, cx: &App) -> Result<u64, String> {
+        // JavaScript MCP clients preserve integer identities only within 53 bits.
+        let id = RandomState::new().hash_one((owner, task)) & ((1_u64 << 53) - 1);
+        if id == 0 || self.run(id, cx).is_ok() {
+            return Err("Run ID collision. Start again.".into());
+        }
+        Ok(id)
+    }
+
+    /// The launch form holds its own copy of the recipe, taken before any later prompt edit;
+    /// unless the user froze the earlier run's wording, it follows the library's prompts.
+    fn launch_recipe(&self, mut template: Template, frozen: bool, cx: &App) -> Template {
+        if !frozen {
+            template.sync_prompts(self.store.read(cx).state.pipelines.prompts());
+        }
+        template
+    }
+
+    /// Saves a new run in place of its owner's launch form.
+    fn save_new_run(&mut self, run: Run, cx: &mut Context<Self>) -> Checkpoint {
+        self.store.update(cx, |s, cx| {
+            s.checkpoint_pipelines(cx, |l| {
+                l.drafts
+                    .retain(|d| d.host != *run.host() || d.owner != run.owner());
+                l.runs.push(run);
+            })
+        })
     }
 
     /// Apply a user decision atomically; an invalid edit cannot leave half its fields changed.

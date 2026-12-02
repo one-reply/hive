@@ -197,6 +197,7 @@ fn command(host: &Host, root: &Path, family: Family) -> Command {
     let script = match family {
         // A rustup proxy must report a missing toolchain, never download one.
         Family::Rust => format!("export RUSTUP_AUTO_INSTALL=0; exec {server}"),
+        Family::Php => format!("exec {server} --stdio"),
         // Only the worktree's own install or PATH: a parent directory is outside the project.
         Family::TypeScript => format!(
             "if [ -x node_modules/.bin/{server} ]; then exec node_modules/.bin/{server} --stdio; fi; exec {server} --stdio"

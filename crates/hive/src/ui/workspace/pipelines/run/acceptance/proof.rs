@@ -84,6 +84,23 @@ impl<'a> From<&EvidenceSource<'a>> for Proof<'a> {
     }
 }
 
+impl<'a> Proof<'a> {
+    /// The proof of a criterion `resolved` says is settled or not. A tester's observation
+    /// settles a test run's scenario: there it reads as seen, not as an assessment.
+    pub(super) fn of(source: &EvidenceSource<'a>, resolved: bool) -> Self {
+        let proof = Self::from(source);
+        match source {
+            EvidenceSource::Reviewer(..) if resolved => Self {
+                standing: Standing::Verified,
+                icon: Lucide::Eye,
+                label: "Tester observed",
+                ..proof
+            },
+            _ => proof,
+        }
+    }
+}
+
 /// One criterion: what was promised, what proves it and the user's ways to close it.
 pub(super) fn criterion_card(
     criterion: &str,
@@ -185,6 +202,24 @@ mod tests {
             Standing::Open
         );
         assert_eq!(standing(EvidenceSource::Missing), Standing::Open);
+    }
+
+    #[test]
+    fn a_testers_observation_reads_as_seen_only_where_it_settles_the_scenario() {
+        let claim = EvidenceSource::Reviewer("Testing", "Saw the receipt");
+        let seen = Proof::of(&claim, true);
+        assert_eq!(
+            (seen.standing, seen.label, seen.by, seen.detail),
+            (
+                Standing::Verified,
+                "Tester observed",
+                Some("Testing"),
+                Some("Saw the receipt")
+            )
+        );
+        assert_eq!(Proof::of(&claim, false), Proof::from(&claim));
+        let missing = EvidenceSource::Missing;
+        assert_eq!(Proof::of(&missing, false), Proof::from(&missing));
     }
 
     #[test]

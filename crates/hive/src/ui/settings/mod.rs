@@ -13,7 +13,6 @@ mod pipelines;
 mod project;
 mod search;
 mod section;
-mod segmented;
 mod shortcuts;
 mod stepper;
 mod terminal;

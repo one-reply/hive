@@ -1,4 +1,6 @@
-//! Starting a new run from an earlier one: the same task and repositories, a new branch.
+//! Starting a new run from an earlier one: the same task and repositories, a new branch;
+//! for a test run, the same task and target. Also a code run that fixes what a test run
+//! found.
 use super::*;
 
 impl LaunchForm {
@@ -30,6 +32,13 @@ impl LaunchForm {
         }
         self.task
             .update(cx, |task, cx| task.set_value(run.task(), window, cx));
+        // A test run's lane is its target, not a repository to bind again.
+        if let Some(target) = run.test_target() {
+            let context = run.context().to_vec();
+            self.restore_target(Some(target.clone()), context, window, cx);
+            cx.notify();
+            return;
+        }
         let registered = repositories(&self.host, cx);
         let recipe_lanes = self.template.lanes.len();
         // A recipe lane the earlier run left out stays out; the user can bind it again.
@@ -72,6 +81,22 @@ impl LaunchForm {
         for binding in &self.bindings {
             binding.read(cx);
         }
+        cx.notify();
+    }
+
+    /// Fills the task in with what the test run `run` found. The recipe and repositories
+    /// are the user's to choose: a test run names no repository to change.
+    pub(in crate::ui::workspace::pipelines) fn fix(
+        &mut self,
+        run: &Run,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(task) = run.fix_task() else {
+            return;
+        };
+        self.task
+            .update(cx, |input, cx| input.set_value(task, window, cx));
         cx.notify();
     }
 }

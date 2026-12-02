@@ -4,7 +4,7 @@ use super::drag::{Ghost, Load};
 use super::nodes::{Detail, Face};
 use super::*;
 use gpui_kit::component::button::ButtonVariants as _;
-use hive_core::pipeline::ReviewKind;
+use hive_core::pipeline::{RecipeKind, ReviewKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum StageChoice {
@@ -12,9 +12,12 @@ pub(super) enum StageChoice {
     Review(ReviewKind),
 }
 impl StageChoice {
-    /// Every stage the palette offers, lanes first.
-    fn all() -> impl Iterator<Item = Self> {
-        std::iter::once(Self::Lane).chain(ReviewKind::ALL.map(Self::Review))
+    /// Every stage the palette offers a recipe of `kind`, lanes first. A test recipe has no
+    /// development, so it adds testers only.
+    fn all(kind: RecipeKind) -> impl Iterator<Item = Self> {
+        let lane = (kind == RecipeKind::Change).then_some(Self::Lane);
+        lane.into_iter()
+            .chain(ReviewKind::offered(kind).iter().copied().map(Self::Review))
     }
 
     /// Palette label, which is also the name the new stage starts with.
@@ -31,7 +34,15 @@ impl StageChoice {
             Self::Review(ReviewKind::Code) => RoleKind::CodeReview,
             Self::Review(ReviewKind::Security) => RoleKind::Security,
             Self::Review(ReviewKind::Performance) => RoleKind::Performance,
-            Self::Review(ReviewKind::Acceptance) => RoleKind::Review,
+            Self::Review(
+                ReviewKind::Acceptance
+                | ReviewKind::Testing
+                | ReviewKind::EdgeCases
+                | ReviewKind::Accessibility
+                | ReviewKind::Layout
+                | ReviewKind::MobileApp,
+            ) => RoleKind::Review,
+            Self::Review(ReviewKind::BugReport) => RoleKind::Report,
         }
     }
 }
@@ -101,7 +112,7 @@ impl TemplateEditor {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(subtle("Add stage", cx));
-        for stage in StageChoice::all() {
+        for stage in StageChoice::all(self.template.kind) {
             let role = stage.role();
             let dragged = Dragged {
                 editor,
@@ -169,7 +180,9 @@ impl TemplateEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Item, ReviewKind, RoleKind, StageAction, StageChoice, Template, stage_actions};
+    use super::{
+        Item, RecipeKind, ReviewKind, RoleKind, StageAction, StageChoice, Template, stage_actions,
+    };
     use hive_core::pipeline::Library;
 
     #[test]
@@ -184,7 +197,14 @@ mod tests {
                 RoleKind::review(&template, i)
             );
         }
-        assert_eq!(StageChoice::all().count(), 1 + ReviewKind::ALL.len());
+        assert_eq!(
+            StageChoice::all(RecipeKind::Change).count(),
+            1 + ReviewKind::ALL.len()
+        );
+        let testers: Vec<_> = StageChoice::all(RecipeKind::Test).collect();
+        let offered = ReviewKind::offered(RecipeKind::Test);
+        assert_eq!(testers.len(), offered.len());
+        assert!(!testers.contains(&StageChoice::Lane));
     }
 
     /// The menu of `item` as labels with what each does.

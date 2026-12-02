@@ -50,10 +50,7 @@ impl Pipelines {
                 .and_then(|r| r.error.as_ref())
                 .map(|_| self.store.read(cx).pipeline_checkpoint())
         } else {
-            let failed = matches!(
-                &report,
-                Report::Review { findings, .. } if findings.iter().any(|f| f.severity.blocks())
-            );
+            let failed = self.run(id, cx).is_ok_and(|run| run.report_fails(&report));
             let before = self.run(id, cx).map(|run| run.phase());
             match self.apply_change(id, cx, |run| {
                 run.report(&ticket, report)?;

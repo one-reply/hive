@@ -26,6 +26,8 @@ mod run;
 mod stage;
 mod stock;
 mod test_output;
+mod testing;
+pub use testing::{RunKind, Surface, TestTarget, run_folder};
 mod timing;
 mod transitions;
 pub mod workspace;
@@ -79,9 +81,10 @@ impl From<Error> for String {
 }
 
 /// Version of the starter catalog: 1 added the extra starter recipes, 2 rewrote their stock
-/// instructions, 3 added the shared contract, 4 introduced code review before QA, and 5
-/// updated the code reviewer's instructions.
-pub(crate) const CATALOG_VERSION: u64 = 5;
+/// instructions, 3 added the shared contract, 4 introduced code review before QA, 5 updated
+/// the code reviewer's instructions, 6 added the test planner, the tester and Exploratory
+/// test, 7 the specialist testers and Release QA, and 8 the bug reporter.
+pub(crate) const CATALOG_VERSION: u64 = 8;
 
 /// Shared templates and independently resumable task runs on this installation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -196,6 +199,9 @@ pub enum ReviewRole {
     Code,
     /// The required stage that handles targeted acceptance checks.
     Qa,
+    /// The last stage of a test recipe: turns the testers' findings into a bug list and
+    /// exports it. It tests nothing itself.
+    Report,
     /// An unmarked stage, including those saved before roles were introduced.
     #[default]
     #[serde(other)]
@@ -304,10 +310,34 @@ impl PlanApproval {
     }
 }
 
+/// What a recipe's runs do.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipeKind {
+    /// A planner and testers exercise a running app; no repository is changed. Development
+    /// and lanes are ignored and kept, so switching the kind back restores them.
+    Test,
+    /// Plan, develop in worktrees, review and deliver. Also what a kind from a newer Hive
+    /// reads as: such a recipe then fails validation for want of a lane instead of running
+    /// as something it is not.
+    #[default]
+    #[serde(other)]
+    Change,
+}
+
+impl RecipeKind {
+    fn is_change(&self) -> bool {
+        *self == Self::Change
+    }
+}
+
 /// Ordered stage recipe shared between projects.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Template {
+    /// Whether runs of this recipe change code or test a running app.
+    #[serde(skip_serializing_if = "RecipeKind::is_change")]
+    pub kind: RecipeKind,
     /// Require one shared, human-approved interface contract for all stages.
     pub shared_contract: bool,
     /// Who approves the plan; see [`Template::auto_approves_plan`] for when it applies.
@@ -341,9 +371,21 @@ impl Template {
     /// a saved recipe stays loadable after an agent or effort level is retired, and its launch
     /// reports the unsupported profile instead.
     pub fn validate_structure(&self) -> Result<(), Error> {
+        if self.kind == RecipeKind::Test {
+            return self.validate_test_structure();
+        }
         if self.name.trim().is_empty() || self.lanes.is_empty() || self.reviews.is_empty() {
             return Err(Error::InvalidInput(
                 "Give the template a name, a development lane and a QA review",
+            ));
+        }
+        if self
+            .reviews
+            .iter()
+            .any(|step| step.review_role == ReviewRole::Report)
+        {
+            return Err(Error::InvalidInput(
+                "A bug report stage belongs to a test recipe.",
             ));
         }
         // Reviews stand in any order: QA is the marked one, or the first of an unmarked recipe.
@@ -371,6 +413,39 @@ impl Template {
                 && !names.contains(name.trim())
             {
                 return Err(Error::MissingLane(name.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// A test recipe needs a name and a tester. Its testers send nothing back and see no
+    /// diff, so a return lane or a path condition would be a setting that never applies.
+    fn validate_test_structure(&self) -> Result<(), Error> {
+        let reporting = |step: &Step| step.review_role == ReviewRole::Report;
+        if self.name.trim().is_empty() || self.reviews.iter().all(reporting) {
+            return Err(Error::InvalidInput(
+                "Give the template a name and a testing stage",
+            ));
+        }
+        // The report reads what every tester found, so it runs alone after all of them.
+        let reports = self.reviews.iter().filter(|step| reporting(step)).count();
+        let last = self.reviews.last().filter(|step| reporting(step));
+        if reports > 1 || (reports == 1 && last.is_none_or(|step| step.with_previous)) {
+            return Err(Error::InvalidInput(
+                "A test recipe has at most one bug report stage, last and on its own row.",
+            ));
+        }
+        if self.shared_contract {
+            return Err(Error::InvalidInput("A test recipe has no shared contract."));
+        }
+        for step in [&self.planner].into_iter().chain(&self.reviews) {
+            if step.name.trim().is_empty() {
+                return Err(Error::InvalidInput("Give every stage a name"));
+            }
+            if step.return_lane.is_some() || !step.only_paths.is_empty() {
+                return Err(Error::InvalidInput(
+                    "A testing stage has no return lane or path condition.",
+                ));
             }
         }
         Ok(())

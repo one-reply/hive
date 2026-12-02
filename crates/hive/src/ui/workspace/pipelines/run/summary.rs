@@ -4,11 +4,13 @@ use gpui_kit::base::{
     MotionReveal,
     motion::{Transition, transition},
 };
-use hive_core::pipeline::CheckTally;
+use hive_core::pipeline::{CheckTally, Report};
 
 const REVEAL_DURATION: Duration = Duration::from_millis(260);
 const REPORTS_UNFOLD_DURATION: Duration = Duration::from_millis(220);
 const REPORTS_MAX_HEIGHT: f32 = 12.;
+/// How long the copy button says the reports are on the clipboard.
+const COPIED_DURATION: Duration = Duration::from_millis(1500);
 
 fn check_outcome(tally: CheckTally) -> String {
     match tally.required {
@@ -16,6 +18,16 @@ fn check_outcome(tally: CheckTally) -> String {
         1 => format!("{}/1 required check passed", tally.passed),
         n => format!("{}/{n} required checks passed", tally.passed),
     }
+}
+
+/// Scenarios confirmed and findings left, the outcome of a test run.
+fn test_outcome(run: &Run) -> String {
+    let (confirmed, total) = run.confirmed_scenarios();
+    let findings = run.notes().len();
+    format!(
+        "{confirmed}/{total} scenarios confirmed   ·   {}",
+        count(findings, "finding", "findings")
+    )
 }
 
 fn reveal_progress(phase: Phase, window: &mut Window, cx: &mut App) -> Option<f32> {
@@ -64,20 +76,43 @@ impl RunView {
                 cx.notify();
             },
         );
-        let header = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(Icon::new(Lucide::CircleCheck).text_color(success))
-            .child(heading("Run complete"))
-            .child(subtle(
+        let copy = button_with_icon(
+            "copy-completion-reports",
+            if self.reports_copied.is_some() {
+                "Copied"
+            } else {
+                "Copy reports"
+            },
+            if self.reports_copied.is_some() {
+                Lucide::Check
+            } else {
+                Lucide::Copy
+            },
+            ButtonLook::Outline,
+            w,
+            cx,
+            |view, _, cx| view.copy_reports(cx),
+        );
+        let (title, outcome) = if run.is_test() {
+            ("Testing complete", test_outcome(run))
+        } else {
+            (
+                "Run complete",
                 format!(
                     "{}   ·   {repairs} automatic repair {}",
                     check_outcome(run.check_tally()),
                     if repairs == 1 { "round" } else { "rounds" }
                 ),
-                cx,
-            ))
+            )
+        };
+        let header = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(Icon::new(Lucide::CircleCheck).text_color(success))
+            .child(heading(title))
+            .child(subtle(outcome, cx))
             .child(div().flex_1())
+            .child(copy)
             .child(toggle);
         // No card gap: the spacing above the reports unfolds with them instead of jumping.
         let card = card(cx)
@@ -115,15 +150,105 @@ impl RunView {
             block
         })
     }
+
+    /// Puts every listed report on the clipboard as Markdown and says so on the button.
+    fn copy_reports(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &self.run else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(reports_text(run)));
+        self.reports_copied = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(COPIED_DURATION).await;
+            let _ = view.update(cx, |view, cx| {
+                view.reports_copied = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+}
+
+/// The stages whose latest report the card lists, in order, with that report: every lane
+/// that was given work, then every review.
+fn listed_reports(run: &Run) -> impl Iterator<Item = (Stage, Option<(Ticket, &Report)>)> {
+    // A test run's lane is its target, which has no development report.
+    let developed = if run.is_test() { 0 } else { run.lanes().len() };
+    (0..developed)
+        .map(Stage::Develop)
+        .chain((0..run.template().reviews.len()).map(Stage::Review))
+        .map(|stage| (stage, run.stage_reports(stage).next_back()))
+        .filter(|(stage, report)| match stage {
+            Stage::Develop(i) => run.lanes()[*i].is_assigned() || report.is_some(),
+            _ => true,
+        })
+}
+
+/// The listed reports as Markdown, one section per stage, as the card shows them.
+fn reports_text(run: &Run) -> String {
+    let mut sections = Vec::new();
+    for (stage, report) in listed_reports(run) {
+        let mut section = format!("## {}", stage.title(run));
+        if let Stage::Develop(i) = stage
+            && !run.lanes()[i].worktree.as_os_str().is_empty()
+        {
+            section += &format!("\n\n{}", run.lanes()[i].worktree.display());
+        }
+        let body = report.map_or_else(
+            || "No report saved for this stage.".to_owned(),
+            |(_, report)| report_text(report, run),
+        );
+        section += &format!("\n\n{body}");
+        sections.push(section);
+    }
+    sections.join("\n\n")
+}
+
+fn report_text(report: &Report, run: &Run) -> String {
+    let lane_name = |lane: usize| run.lanes().get(lane).map_or("", |l| l.name.as_str());
+    match report {
+        Report::Regression { test } => format!("{} · {}", test.path, test.name),
+        Report::Plan {
+            assignments,
+            contract,
+        } => {
+            let mut parts = Vec::new();
+            if !contract.is_empty() {
+                parts.push(format!("### Shared contract\n\n{contract}"));
+            }
+            for assignment in assignments {
+                parts.push(format!(
+                    "### {}\n\n{}\n\nAcceptance criteria:\n\n{}",
+                    lane_name(assignment.lane),
+                    assignment.task,
+                    assignment.criteria
+                ));
+            }
+            parts.join("\n\n")
+        }
+        Report::Developed { summary } => summary.clone(),
+        Report::Review {
+            summary, findings, ..
+        } => {
+            let mut text = summary.clone();
+            if findings.is_empty() {
+                text += "\n\nNo findings reported.";
+            }
+            for finding in findings {
+                text += &format!(
+                    "\n\n### {} · {}\n\n{}",
+                    lane_name(finding.lane),
+                    finding.severity.label(),
+                    finding.description
+                );
+            }
+            text
+        }
+    }
 }
 
 fn reports(run: &Run, cx: &App) -> Div {
     let mut body = v_flex().gap_3();
-    for stage in (0..run.lanes().len())
-        .map(Stage::Develop)
-        .chain((0..run.template().reviews.len()).map(Stage::Review))
-    {
-        let report = run.stage_reports(stage).next_back();
+    for (stage, report) in listed_reports(run) {
         let mut section = v_flex()
             .gap_1()
             .pt_2()
@@ -132,9 +257,6 @@ fn reports(run: &Run, cx: &App) -> Div {
             .child(heading(stage.title(run)));
         if let Stage::Develop(i) = stage {
             let lane = &run.lanes()[i];
-            if !lane.is_assigned() && report.is_none() {
-                continue;
-            }
             if !lane.worktree.as_os_str().is_empty() {
                 section = section.child(
                     div()
@@ -161,8 +283,9 @@ fn reports(run: &Run, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{CheckTally, check_outcome};
+    use super::{CheckTally, check_outcome, reports_text};
     use gpui_kit as gpui;
+    use hive_core::pipeline::{Assignment, Finding, Lane, Report, Run, Severity, Template};
 
     #[gpui::test]
     fn accepting_reveals_the_block_once(cx: &mut gpui::TestAppContext) {
@@ -195,6 +318,71 @@ mod tests {
         cx.background_executor.advance_clock(REVEAL_DURATION);
         cx.update(|w, cx| w.draw(cx).clear(cx));
         assert_eq!(notice.read_with(cx, |n, _| n.1), Some(1.));
+    }
+
+    fn run_with_default_reviews() -> Run {
+        let lane = Lane {
+            name: "Web".into(),
+            project: "/unused-pipeline-test-project".into(),
+            base: "HEAD".into(),
+            ..Lane::default()
+        };
+        let owner = lane.project.clone();
+        Run::new(7, owner, "Task".into(), Template::default(), vec![lane]).unwrap()
+    }
+
+    fn report(run: &mut Run, report: Report) {
+        let ticket = run.pending()[0];
+        run.report(&ticket, report).unwrap();
+    }
+
+    #[test]
+    fn copied_reports_list_each_stage_with_its_findings() {
+        let mut run = run_with_default_reviews();
+        let assignments = vec![Assignment {
+            lane: 0,
+            task: "Implement".into(),
+            criteria: "Tests pass".into(),
+        }];
+        let plan = Report::Plan {
+            assignments,
+            contract: String::new(),
+        };
+        report(&mut run, plan);
+        run.approve().unwrap();
+        let developed = Report::Developed {
+            summary: "Added the cart.".into(),
+        };
+        report(&mut run, developed);
+        let finding = Finding {
+            lane: 0,
+            severity: Severity::Minor,
+            description: "Rename `total`.".into(),
+        };
+        let review = Report::Review {
+            summary: "Checked the diff.".into(),
+            evidence: vec![],
+            findings: vec![finding],
+        };
+        report(&mut run, review);
+        assert_eq!(
+            reports_text(&run),
+            "## Web\n\nAdded the cart.\n\n\
+             ## Code review\n\nChecked the diff.\n\n### Web · minor\n\nRename `total`.\n\n\
+             ## QA\n\nNo report saved for this stage.\n\n\
+             ## Security & performance\n\nNo report saved for this stage."
+        );
+    }
+
+    #[test]
+    fn copied_reports_skip_idle_lanes_and_name_missing_reports() {
+        let run = run_with_default_reviews();
+        assert_eq!(
+            reports_text(&run),
+            "## Code review\n\nNo report saved for this stage.\n\n\
+             ## QA\n\nNo report saved for this stage.\n\n\
+             ## Security & performance\n\nNo report saved for this stage."
+        );
     }
 
     #[test]

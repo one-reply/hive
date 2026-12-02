@@ -6,6 +6,9 @@ use hive_core::{git::status::Change, pipeline::workspace::ReviewFile};
 use std::ops::Range;
 
 const FILE_HEIGHT: f32 = 32.;
+/// The diff scrolls on its own, so it fills what the run page leaves below the header and,
+/// under a header taller than the window, keeps this much room while the page scrolls.
+const PATCH_MIN_HEIGHT: f32 = 24.;
 
 impl RunView {
     pub(super) fn changes(
@@ -134,7 +137,7 @@ impl RunView {
                 }
             }
         }
-        scroll("pipeline-changes", page)
+        tab_body(page)
     }
     fn file_rows(
         &self,
@@ -298,7 +301,7 @@ impl RunView {
         };
         v_flex()
             .flex_1()
-            .min_h_0()
+            .min_h(rems(PATCH_MIN_HEIGHT))
             .child(header)
             .when(
                 run.phase() == Phase::Acceptance && !run.comments().is_empty(),

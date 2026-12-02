@@ -27,6 +27,10 @@ impl Run {
 
     /// Representative lane for each checkout containing assigned work.
     pub fn delivery_lanes(&self) -> Vec<usize> {
+        // A test run changes no repository: there is nothing to deliver.
+        if self.is_test() {
+            return Vec::new();
+        }
         let mut seen = std::collections::HashSet::new();
         self.lanes
             .iter()

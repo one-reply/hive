@@ -88,23 +88,13 @@ impl RunView {
                     .child(SelectableText::new("full-task", run.task().to_owned())),
             );
         }
-        let repos = run
-            .lanes()
-            .iter()
-            .map(|l| &l.project)
-            .collect::<HashSet<_>>()
-            .len();
         let mut meta = h_flex()
             .gap_x_4()
             .gap_y_1()
             .flex_wrap()
             .child(status_pill(phase, status_color(status, cx)))
             .child(meta_fact(Lucide::Workflow, run.template().name.clone(), cx))
-            .child(meta_fact(
-                Lucide::FolderGit2,
-                count(repos, "repository", "repositories"),
-                cx,
-            ));
+            .children(Self::scope_facts(run, cx));
         if let Some((start, end)) = range {
             meta = meta.child(meta_fact(
                 Lucide::Timer,
@@ -163,6 +153,41 @@ impl RunView {
         top
     }
 
+    /// What the run works on: the repositories it changes, or the target it tests and the
+    /// repositories its testers may read.
+    fn scope_facts(run: &Run, cx: &App) -> Vec<Div> {
+        let Some(target) = run.test_target() else {
+            let repos = run
+                .lanes()
+                .iter()
+                .map(|l| &l.project)
+                .collect::<HashSet<_>>()
+                .len();
+            return vec![meta_fact(
+                Lucide::FolderGit2,
+                count(repos, "repository", "repositories"),
+                cx,
+            )];
+        };
+        let mut facts = vec![meta_fact(
+            Lucide::Target,
+            format!("{} · {}", target.surface.label(), target.entry.trim()),
+            cx,
+        )];
+        if !run.context().is_empty() {
+            facts.push(meta_fact(
+                Lucide::FolderGit2,
+                count(
+                    run.context().len(),
+                    "context repository",
+                    "context repositories",
+                ),
+                cx,
+            ));
+        }
+        facts
+    }
+
     pub(super) fn navigation(
         &self,
         sessions: &[LiveSession],
@@ -170,15 +195,16 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let shown = RunTab::shown(self.run.as_deref());
         let tabs = TabBar::new("pipeline-run-tabs")
             .segmented()
             .selected_index(
-                RunTab::ALL
+                shown
                     .iter()
                     .position(|t| *t == self.tab)
                     .unwrap_or_default(),
             )
-            .children(RunTab::ALL.iter().map(|tab| {
+            .children(shown.iter().map(|tab| {
                 // `Tab::icon` would drop the label, so the icon goes in as content.
                 // Without its own color it follows the tab's selected and idle text.
                 Tab::new().aria_label(tab.label()).cursor_pointer().child(
@@ -188,8 +214,8 @@ impl RunView {
                         .child(tab.label()),
                 )
             }))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                if let Some(tab) = RunTab::ALL.get(*ix) {
+            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                if let Some(tab) = shown.get(*ix) {
                     this.tab = *tab;
                 }
                 if this.tab == RunTab::Changes

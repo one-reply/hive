@@ -27,13 +27,24 @@ impl RunView {
             return None;
         }
         let named = names_lanes(run);
-        let title = section_title(Lucide::MessageSquareText, "Reviewer notes", cx).child(subtle(
-            format!(
-                "{} did not block acceptance",
-                count(notes.len(), "note", "notes")
-            ),
-            cx,
-        ));
+        // A tester's findings are the result itself, where a reviewer's notes are what did
+        // not hold the change back.
+        let (heading, summary) = if run.is_test() {
+            (
+                "Findings",
+                count(notes.len(), "defect found", "defects found"),
+            )
+        } else {
+            (
+                "Reviewer notes",
+                format!(
+                    "{} did not block acceptance",
+                    count(notes.len(), "note", "notes")
+                ),
+            )
+        };
+        let title =
+            section_title(Lucide::MessageSquareText, heading, cx).child(subtle(summary, cx));
         let mut rows = v_flex()
             .p_1()
             .border_1()

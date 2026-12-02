@@ -78,7 +78,7 @@ impl TemplateEditor {
             .pt_0()
             .child(section_title(Lucide::Bot, "Agent", cx))
             .child(provider)
-            .child(setting("Model", form.picker.render(), cx));
+            .child(setting(Lucide::Cpu, "Model", form.picker.render(), cx));
         if form.custom_model {
             config = config.child(TextField::input(Input::new(&form.model), &form.model, cx));
         }
@@ -118,6 +118,7 @@ impl TemplateEditor {
             })
             .collect();
         let reasoning = setting(
+            Lucide::Brain,
             "Reasoning",
             choice(
                 "stage-effort",

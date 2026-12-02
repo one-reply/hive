@@ -26,6 +26,7 @@ pub(super) use header::task_title;
 mod interaction;
 use interaction::{actionable, toggle};
 mod reason;
+mod results;
 mod sessions;
 use sessions::LiveSession;
 mod stage;
@@ -54,6 +55,17 @@ enum RunTab {
 }
 impl RunTab {
     const ALL: [Self; 4] = [Self::Timeline, Self::Changes, Self::Checks, Self::Activity];
+    /// A test run changes no file and runs no check, so it has neither tab.
+    const TEST: [Self; 2] = [Self::Timeline, Self::Activity];
+
+    /// The tabs `run` shows, in order.
+    fn shown(run: Option<&Run>) -> &'static [Self] {
+        if run.is_some_and(Run::is_test) {
+            &Self::TEST
+        } else {
+            &Self::ALL
+        }
+    }
     fn label(self) -> &'static str {
         match self {
             Self::Timeline => "Timeline",
@@ -74,6 +86,8 @@ impl RunTab {
 
 pub(super) struct RunView {
     id: u64,
+    /// The panel, which opens the launch form a test run's results lead to.
+    parent: WeakEntity<PipelinePanel>,
     run: Option<Rc<Run>>,
     note: Entity<TextareaState>,
     contract: Entity<TextareaState>,
@@ -100,10 +114,17 @@ pub(super) struct RunView {
     description_open: bool,
     criteria_expanded: bool,
     summary_expanded: bool,
+    /// Set while the completion card's copy button says the reports were copied.
+    reports_copied: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 impl RunView {
-    pub(super) fn new(id: u64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        id: u64,
+        parent: WeakEntity<PipelinePanel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let app = AppState::get(cx);
         let store = app.store.clone();
         let pipelines = app.pipelines.clone();
@@ -150,6 +171,7 @@ impl RunView {
         ];
         Self {
             id,
+            parent,
             run,
             note: area("", "Feedback or decision rationale", window, cx),
             contract: area("", "Shared contract", window, cx),
@@ -175,6 +197,7 @@ impl RunView {
             description_open: false,
             criteria_expanded: false,
             summary_expanded: false,
+            reports_copied: None,
             _subscriptions: subscriptions,
         }
     }
@@ -329,6 +352,9 @@ impl Render for RunView {
         self.tick_while(recording, cx);
         let top = self.header(&run, &sessions, range, stopped, w, cx);
         let navigation = self.navigation(&sessions, stopped, w, cx);
+        if !RunTab::shown(Some(&run)).contains(&self.tab) {
+            self.tab = RunTab::Timeline;
+        }
         let content = match self.tab {
             RunTab::Timeline => {
                 let scale = range.map(|range| elapsed::chart_range(range, recording));
@@ -338,17 +364,39 @@ impl Render for RunView {
             RunTab::Checks => self.checks(&run, w, cx),
             RunTab::Activity => self.activity(&run, w, cx),
         };
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .track_focus(&self.focus)
+        // The page scrolls as one: a header taller than the window would otherwise crush the
+        // tab below it to nothing. The page is at least the window's height so a diff can fill
+        // what the header leaves, and never shrinks below its content (see
+        // wiki/gotchas/gpui-scroll-content-shrink.md).
+        let page = v_flex()
+            .flex_shrink_0()
+            .min_h_full()
             .child(top)
             .child(navigation)
             .children(self.completion_summary(&run, w, cx))
-            .child(content)
+            .child(content);
+        v_flex()
+            .id("run-page")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_focus(&self.focus)
+            .child(page)
             .into_any_element()
     }
+}
+
+/// A tab's body at its full height. It does not scroll on its own inside the scrolling page:
+/// GPUI scrolls every container under the pointer at once.
+fn tab_body(body: impl IntoElement) -> AnyElement {
+    v_flex()
+        .flex_none()
+        .min_w_0()
+        .p_4()
+        .gap_3()
+        .child(body)
+        .into_any_element()
 }
 
 fn saved_run(store: &crate::state::store::Store, id: u64) -> Option<&Run> {

@@ -107,7 +107,8 @@ impl PipelinePanel {
         }
         match destination {
             Destination::Run { id, .. } => {
-                self.screen = Screen::Run(cx.new(|cx| run::RunView::new(id, window, cx)));
+                let parent = cx.weak_entity();
+                self.screen = Screen::Run(cx.new(|cx| run::RunView::new(id, parent, window, cx)));
                 self.show_attempt(destination, window, cx);
             }
             Destination::Draft | Destination::Library => {

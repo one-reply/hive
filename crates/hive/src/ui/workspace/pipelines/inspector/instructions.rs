@@ -255,17 +255,19 @@ impl TemplateEditor {
         let actions = h_flex()
             .gap_2()
             .flex_wrap()
-            .child(button(
+            .child(button_with_icon(
                 "edit-library-prompt",
                 "Edit in Settings",
+                Lucide::Settings,
                 ButtonLook::Outline,
                 w,
                 cx,
                 move |_, _, cx| crate::ui::settings::open_prompt(id, cx),
             ))
-            .child(button(
+            .child(button_with_icon(
                 "customize-stage-prompt",
                 "Customize",
+                Lucide::SquarePen,
                 ButtonLook::Ghost,
                 w,
                 cx,

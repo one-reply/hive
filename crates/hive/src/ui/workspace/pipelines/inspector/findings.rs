@@ -44,6 +44,7 @@ impl TemplateEditor {
             .child(section_title(Lucide::CornerUpLeft, "Findings", cx))
             .child(subtle(findings_summary(&target, form.limit), cx))
             .child(setting(
+                Lucide::Route,
                 "Send findings to",
                 choice(
                     "stage-route",
@@ -59,6 +60,7 @@ impl TemplateEditor {
                 cx,
             ))
             .child(setting(
+                Lucide::Repeat,
                 "Ask me after",
                 choice(
                     "stage-limit",

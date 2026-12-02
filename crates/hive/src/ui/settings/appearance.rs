@@ -14,10 +14,10 @@ use hive_core::settings::{
 use super::page::Page;
 use super::search::{Destination, Findable};
 use super::section::{Item, Section, row};
-use super::segmented::segmented;
 use super::stepper::stepper;
 use crate::app::AppState;
 use crate::state::store::Store;
+use crate::ui::segmented::segmented;
 
 /// The picker entry that clears the stored family.
 const DEFAULT_FONT: &str = "Default";

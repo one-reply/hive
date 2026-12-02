@@ -90,6 +90,7 @@ pub(super) fn read_failure(repository: &str, failure: &Failure) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Blocker {
     Task,
+    Target,
     Criteria,
     Repository,
     Branch,
@@ -105,6 +106,7 @@ impl Blocker {
         match self {
             Self::Criteria => "Enter acceptance criteria for quick start.",
             Self::Task => "Describe the task to start the run.",
+            Self::Target => "Enter what to test: a URL or an app, on one line.",
             Self::Repository => "Add at least one repository.",
             Self::Branch => "Choose or create a branch for each repository.",
             Self::BranchUnavailable => {
@@ -147,11 +149,27 @@ pub(super) fn blocker(
         .then_some(Blocker::Reading))
 }
 
+/// The first thing that keeps a test run from starting. Nothing is read first, so there is
+/// no wait: the task, then the target, then the scenarios a quick start needs.
+pub(super) fn test_blocker(
+    has_task: bool,
+    has_target: bool,
+    missing_criteria: bool,
+) -> Option<Blocker> {
+    if !has_task {
+        return Some(Blocker::Task);
+    }
+    if !has_target {
+        return Some(Blocker::Target);
+    }
+    missing_criteria.then_some(Blocker::Criteria)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         Blocker, Branch, BranchProblem, Failure, LaneState, Preview, WorkBranch, blocker,
-        branch_problem, lane_state, read_failure,
+        branch_problem, lane_state, read_failure, test_blocker,
     };
     use hive_core::pipeline::workspace::BasePreview;
 
@@ -346,5 +364,13 @@ mod tests {
             blocker(false, &[LaneState::Ready], true),
             Some(Blocker::Task)
         );
+    }
+
+    #[test]
+    fn a_test_run_waits_for_its_task_then_its_target_then_quick_start_scenarios() {
+        assert_eq!(test_blocker(false, false, true), Some(Blocker::Task));
+        assert_eq!(test_blocker(true, false, true), Some(Blocker::Target));
+        assert_eq!(test_blocker(true, true, true), Some(Blocker::Criteria));
+        assert_eq!(test_blocker(true, true, false), None);
     }
 }

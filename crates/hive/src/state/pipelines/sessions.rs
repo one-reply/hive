@@ -162,6 +162,8 @@ impl Pipelines {
                     }
                 }
             }
+            // A tester reads these as they are; nothing in the run changes them.
+            directories.extend(run.context().iter().cloned());
             let (resume, prompt) = match self.resumes.remove(&ticket) {
                 // The user's own Resume reopens the conversation as it was left.
                 Some(session) => (Some(session), String::new()),

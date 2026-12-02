@@ -17,6 +17,7 @@ pub(crate) enum RoleKind {
     Security,
     Performance,
     Review,
+    Report,
     Human,
 }
 
@@ -29,6 +30,9 @@ impl RoleKind {
         };
         if step.review_role == ReviewRole::Code {
             return Self::CodeReview;
+        }
+        if step.review_role == ReviewRole::Report {
+            return Self::Report;
         }
         if index == template.qa_index() {
             return Self::Qa;
@@ -62,6 +66,8 @@ impl RoleKind {
         // kinds are checked before the general words.
         if mentions(&["plan"]) {
             Some(Self::Plan)
+        } else if mentions(&["report"]) {
+            Some(Self::Report)
         } else if mentions(&["security"]) {
             Some(Self::Security)
         } else if mentions(&["performance"]) {
@@ -88,6 +94,7 @@ impl RoleKind {
             Self::Security => Lucide::ShieldCheck,
             Self::Performance => Lucide::Activity,
             Self::Review => Lucide::ScanEye,
+            Self::Report => Lucide::FileSpreadsheet,
             Self::Human => Lucide::UserRoundCheck,
         }
     }
@@ -95,7 +102,8 @@ impl RoleKind {
     pub(crate) fn color(self, cx: &App) -> Hsla {
         match self {
             Self::Plan => cx.theme().magenta,
-            Self::Build => cx.theme().blue,
+            // A test recipe has no development, so the report takes its color there.
+            Self::Build | Self::Report => cx.theme().blue,
             Self::Qa => cx.theme().cyan,
             Self::CodeReview | Self::Review | Self::Security | Self::Performance => {
                 cx.theme().yellow
@@ -113,6 +121,7 @@ impl RoleKind {
             Self::Security => "Security review",
             Self::Performance => "Performance review",
             Self::Review => "Review agent",
+            Self::Report => "Bug report",
             Self::Human => "Human decision",
         }
     }

@@ -26,6 +26,10 @@ impl LaunchForm {
     }
 
     pub(super) fn can_start_direct(&self) -> bool {
+        // A test run has one target, which receives every tester's findings.
+        if self.is_test() {
+            return true;
+        }
         let bound: Vec<_> = self
             .bindings
             .iter()
@@ -101,9 +105,14 @@ impl LaunchForm {
             window,
             cx,
         );
+        let test = self.is_test();
         let quick_start = option_row(
             "Quick start",
-            "Skip the planner: you write the acceptance criteria and development starts right away.",
+            if test {
+                "Skip the planner: you write the scenarios and testing starts right away."
+            } else {
+                "Skip the planner: you write the acceptance criteria and development starts right away."
+            },
             Switch::new("quick-start-mode")
                 .accessibility_label("Quick start")
                 .checked(direct)
@@ -143,7 +152,14 @@ impl LaunchForm {
                 .child(
                     h_flex()
                         .gap_0p5()
-                        .child(subtle("Acceptance criteria", cx))
+                        .child(subtle(
+                            if test {
+                                "Scenarios, one per line"
+                            } else {
+                                "Acceptance criteria"
+                            },
+                            cx,
+                        ))
                         .child(required_mark(cx)),
                 )
                 .child(TextField::textarea(
@@ -162,16 +178,19 @@ impl LaunchForm {
                 unfolded,
                 criteria.into_any_element(),
             )));
-        Some(
-            v_flex().gap_2().child(heading("Options")).child(
-                card(cx).w_full().gap_3().child(quick_start).child(
-                    regression
-                        .pt_3()
-                        .border_t_1()
-                        .border_color(cx.theme().border),
-                ),
-            ),
-        )
+        // A test run changes no code, so there is no regression test to write first.
+        let options = card(cx).w_full().gap_3().child(quick_start);
+        let options = if test {
+            options
+        } else {
+            options.child(
+                regression
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border),
+            )
+        };
+        Some(v_flex().gap_2().child(heading("Options")).child(options))
     }
 }
 

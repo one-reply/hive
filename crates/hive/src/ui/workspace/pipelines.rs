@@ -134,6 +134,23 @@ impl PipelinePanel {
     }
     /// Start from the task, recipe and repositories saved in this run.
     fn launch_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch_from_run(id, FromRun::Again, window, cx);
+    }
+
+    /// A code run whose task is what the test run `id` found.
+    fn fix_in_new_run(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch_from_run(id, FromRun::Fix, window, cx);
+    }
+
+    /// Opens the launch form filled in from run `id`, after asking before it replaces a
+    /// draft the user is working on.
+    fn launch_from_run(
+        &mut self,
+        id: u64,
+        from: FromRun,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.draft_template(cx).is_some() {
             let panel = cx.weak_entity();
             window.open_alert_dialog(cx, move |alert, _, _| {
@@ -146,7 +163,7 @@ impl PipelinePanel {
                             form.update(cx, |form, _| form.abandon());
                         }
                         p.discard_draft(cx);
-                        p.launch_again(id, w, cx);
+                        p.launch_from_run(id, from, w, cx);
                     });
                     true
                 })
@@ -157,14 +174,26 @@ impl PipelinePanel {
         let Some(run) = library.runs.iter().find(|run| run.id() == id).cloned() else {
             return;
         };
-        let template = run.template().clone();
+        let template = match from {
+            FromRun::Again => run.template().clone(),
+            // The library's first code recipe; one the user deleted leaves the stock one.
+            FromRun::Fix => library
+                .templates
+                .iter()
+                .find(|t| t.kind == hive_core::pipeline::RecipeKind::Change)
+                .cloned()
+                .unwrap_or_default(),
+        };
         let parent = cx.weak_entity();
         let project = self.project.clone();
         // An untouched form may still be open; the repeated run takes its place.
         let draft = cx.new(|cx| {
             let mut form =
                 launch::LaunchForm::new(self.host.clone(), project, template, parent, window, cx);
-            form.repeat(&run, window, cx);
+            match from {
+                FromRun::Again => form.repeat(&run, window, cx),
+                FromRun::Fix => form.fix(&run, window, cx),
+            }
             form
         });
         self.screen = Screen::Launch(draft.clone());
@@ -258,6 +287,15 @@ impl Render for PipelinePanel {
     }
 }
 
+/// What a launch form filled in from an earlier run starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FromRun {
+    /// The same run again.
+    Again,
+    /// A code run that fixes what a test run found.
+    Fix,
+}
+
 fn phase_label(run: &Run) -> String {
     use hive_core::pipeline::Phase::*;
     if matches!(run.phase(), Planning | Development)
@@ -287,7 +325,9 @@ fn phase_label(run: &Run) -> String {
         Review(i) => reviews_at_work(run, i),
         Commands(_) => "Required checks".into(),
         Decision(_) => "Decision needed".into(),
+        Acceptance if run.is_test() => "Results ready".into(),
         Acceptance => "Ready to accept".into(),
+        Accepted if run.is_test() => "Done".into(),
         Accepted => "Accepted".into(),
         Cancelled => "Cancelled".into(),
     }

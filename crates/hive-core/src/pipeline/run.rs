@@ -85,7 +85,10 @@ pub struct Run {
     pub(super) task: String,
     /// Recipe frozen at launch.
     pub(super) template: Template,
-    /// Approved repository bindings.
+    /// Code change or test of a running app. Runs saved before test runs change code.
+    #[serde(default, skip_serializing_if = "RunKind::is_change")]
+    pub(super) kind: RunKind,
+    /// Approved repository bindings; the target alone in a test run.
     pub(super) lanes: Vec<Lane>,
     #[serde(default)]
     pub(super) contract: String,
@@ -164,8 +167,12 @@ impl Run {
         template: Template,
         lanes: Vec<Lane>,
     ) -> Result<Self, Error> {
-        template.validate()?;
-        if !owner.is_absolute() || task.trim().is_empty() || id == 0 || lanes.is_empty() {
+        if template.kind != RecipeKind::Change {
+            return Err(Error::InvalidInput(
+                "Choose a code recipe to change repositories.",
+            ));
+        }
+        if lanes.is_empty() {
             return Err(Error::InvalidInput(
                 "Choose a local project, enter a task and bind at least one lane",
             ));
@@ -190,6 +197,24 @@ impl Run {
                 return Err(Error::MissingLane(lane.clone()));
             }
         }
+        Self::assemble(id, owner, task, template, lanes, RunKind::Change)
+    }
+
+    /// The run of either kind, scheduled for its planner, once its lanes are checked.
+    pub(super) fn assemble(
+        id: u64,
+        owner: PathBuf,
+        task: String,
+        template: Template,
+        lanes: Vec<Lane>,
+        kind: RunKind,
+    ) -> Result<Self, Error> {
+        template.validate()?;
+        if !owner.is_absolute() || task.trim().is_empty() || id == 0 {
+            return Err(Error::InvalidInput(
+                "Choose a local project, enter a task and bind at least one lane",
+            ));
+        }
         let reviews = template.reviews.len();
         let mut run = Self {
             id,
@@ -198,6 +223,7 @@ impl Run {
             owner,
             task,
             template,
+            kind,
             lanes,
             phase: Phase::Planning,
             contract: String::new(),
@@ -360,6 +386,9 @@ impl Run {
                 let _ = writeln!(prompt, "\nShared contract:\n{}", self.contract);
             }
         }
+        if self.is_test() {
+            return self.test_prompt(ticket, prompt);
+        }
         let reviewing = matches!(self.phase, Phase::Review(_));
         for (i, lane) in self.lanes.iter().enumerate() {
             // A reviewer may only file findings against lanes that have work to review.
@@ -405,6 +434,22 @@ impl Run {
         Ok(prompt)
     }
 
+    /// The rest of a test stage's prompt after its instructions and the task: the target,
+    /// the replanning note, a criterion to recheck and the report contract.
+    fn test_prompt(&self, ticket: &Ticket, mut prompt: String) -> Result<String, Error> {
+        self.write_test_target(&mut prompt);
+        let handoff = self.handoff(ticket);
+        if self.phase == Phase::Planning && !handoff.is_empty() {
+            let _ = writeln!(prompt, "\nHandoff:\n{handoff}");
+        }
+        if let Phase::Review(review) = self.ticket_phase(ticket) {
+            self.write_review_context(review, &mut prompt);
+            self.write_round_so_far(&mut prompt);
+        }
+        let _ = writeln!(prompt, "\n{}", self.test_contract(ticket)?);
+        Ok(prompt)
+    }
+
     /// Invalidate a disconnected invocation and issue a fresh ticket for the same work.
     pub fn restart_attempt(&mut self, ticket: &Ticket) -> Result<Ticket, Error> {
         if !self.pending().contains(ticket) {
@@ -438,6 +483,7 @@ impl Run {
             || (self.pending_launch.is_some() && (self.host.is_local() || self.phase != Phase::Planning || !self.timings.is_empty() || !self.history.is_empty()))
             || !self.owner.is_absolute()
             || self.lanes.is_empty()
+            || !self.kind_is_consistent()
             || [self.review_trees(), self.feedback_trees()]
                 .iter()
                 .any(|trees| {

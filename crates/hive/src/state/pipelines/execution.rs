@@ -51,9 +51,7 @@ impl Pipelines {
                 if !has_work(run) {
                     return;
                 }
-                if !p.registered(run.owner(), cx)
-                    || run.lanes().iter().any(|l| !p.registered(&l.project, cx))
-                {
+                if run.projects().any(|project| !p.registered(project, cx)) {
                     p.fail(
                         id,
                         "A participating project is no longer registered locally.".into(),

@@ -89,9 +89,13 @@ pub fn uses_jsx_comments(path: &Path) -> bool {
 fn comment(path: &Path, text: &str, lines: Range<usize>, selection: Range<usize>) -> Option<Edit> {
     let language = crate::files::editor_language(path);
     let jsx = uses_jsx_comments(path);
+    // Twig has only block comments, and its `.twig` files highlight as HTML.
+    if crate::files::lowercase_extension(path).as_deref() == Some("twig") {
+        return wrap_comment(text, &lines, &selection, ("{#", "#}"));
+    }
     let marker = match language.as_str() {
         "rs" | "ts" | "typescript" | "tsx" | "js" | "javascript" | "c" | "h" | "cpp" | "java"
-        | "go" => "//",
+        | "go" | "php" | "phtml" => "//",
         "py" | "rb" | "sh" | "bash" | "toml" | "yaml" | "yml" | "make" => "#",
         _ => return None,
     };
@@ -100,33 +104,7 @@ fn comment(path: &Path, text: &str, lines: Range<usize>, selection: Range<usize>
     let indent = block.len() - block.trim_start().len();
     let trimmed = lines.start + indent..lines.start + indent + body.len();
     if jsx && jsx_children(text, &language, &trimmed) {
-        let (value, shift) =
-            if let Some(inner) = body.strip_prefix("{/*").and_then(|s| s.strip_suffix("*/}")) {
-                let prefix = 3 + isize::from(inner.starts_with(' '));
-                let inner = inner.strip_prefix(' ').unwrap_or(inner);
-                (inner.strip_suffix(' ').unwrap_or(inner).to_owned(), -prefix)
-            } else {
-                if body.contains("*/") {
-                    return None;
-                }
-                (format!("{{/* {body} */}}"), 4)
-            };
-        let map = |p: usize| {
-            if p < trimmed.start {
-                p
-            } else if p > trimmed.end {
-                p - trimmed.len() + value.len()
-            } else {
-                p.saturating_add_signed(shift)
-                    .clamp(trimmed.start, trimmed.start + value.len())
-            }
-        };
-        let selection = map(selection.start)..map(selection.end);
-        return Some(Edit {
-            range: trimmed,
-            text: value,
-            selection,
-        });
+        return wrap_comment(text, &lines, &selection, ("{/*", "*/}"));
     }
     let nonblank = block.lines().filter(|line| !line.trim().is_empty());
     let remove = !body.is_empty()
@@ -177,6 +155,49 @@ fn comment(path: &Path, text: &str, lines: Range<usize>, selection: Range<usize>
         range: lines,
         text: result,
         selection: offsets[0]..offsets[1],
+    })
+}
+
+/// Wraps the trimmed lines in one `open … close` block comment, or unwraps them when they
+/// already are one. A body that contains `close` is left alone: wrapping it would end the
+/// comment early.
+fn wrap_comment(
+    text: &str,
+    lines: &Range<usize>,
+    selection: &Range<usize>,
+    (open, close): (&str, &str),
+) -> Option<Edit> {
+    let block = text.get(lines.clone())?;
+    let body = block.trim();
+    let indent = block.len() - block.trim_start().len();
+    let trimmed = lines.start + indent..lines.start + indent + body.len();
+    let (value, shift) =
+        if let Some(inner) = body.strip_prefix(open).and_then(|s| s.strip_suffix(close)) {
+            let prefix = open.len() + usize::from(inner.starts_with(' '));
+            let inner = inner.strip_prefix(' ').unwrap_or(inner);
+            let inner = inner.strip_suffix(' ').unwrap_or(inner);
+            (inner.to_owned(), -isize::try_from(prefix).ok()?)
+        } else {
+            if body.contains(close) {
+                return None;
+            }
+            let shift = isize::try_from(open.len() + 1).ok()?;
+            (format!("{open} {body} {close}"), shift)
+        };
+    let map = |p: usize| {
+        if p < trimmed.start {
+            p
+        } else if p > trimmed.end {
+            p - trimmed.len() + value.len()
+        } else {
+            p.saturating_add_signed(shift)
+                .clamp(trimmed.start, trimmed.start + value.len())
+        }
+    };
+    Some(Edit {
+        selection: map(selection.start)..map(selection.end),
+        range: trimmed,
+        text: value,
     })
 }
 
@@ -329,5 +350,45 @@ mod tests {
             assert!(commented.contains(inserted), "{commented}");
             assert_eq!(apply(Command::Comment, "a.TSX", &commented, sel).0, source);
         }
+    }
+
+    #[test]
+    fn php_comments_with_slashes_and_twig_with_hash_braces() {
+        let php = "<?php\n    echo $a;\n";
+        let (commented, selection) = apply(Command::Comment, "src/Kernel.php", php, 10..10);
+        assert_eq!(commented, "<?php\n    // echo $a;\n");
+        assert_eq!(
+            apply(Command::Comment, "src/Kernel.php", &commented, selection),
+            (php.into(), 10..10)
+        );
+
+        let twig = "<ul>\n  {% for user in users %}\n    <li>{{ user.name }}</li>\n</ul>\n";
+        let start = twig.find("{%").unwrap();
+        let end = twig.find("</li>").unwrap();
+        let (commented, selection) = apply(
+            Command::Comment,
+            "templates/Base.HTML.TWIG",
+            twig,
+            start..end,
+        );
+        assert_eq!(
+            commented,
+            "<ul>\n  {# {% for user in users %}\n    <li>{{ user.name }}</li> #}\n</ul>\n"
+        );
+        assert_eq!(
+            apply(
+                Command::Comment,
+                "templates/base.html.twig",
+                &commented,
+                selection
+            ),
+            (twig.into(), start..end)
+        );
+    }
+
+    #[test]
+    fn twig_comment_is_refused_when_the_lines_already_close_one() {
+        let twig = "{{ a }} #}\n";
+        assert!(edit(Command::Comment, Path::new("a.twig"), twig, 0..0).is_none());
     }
 }

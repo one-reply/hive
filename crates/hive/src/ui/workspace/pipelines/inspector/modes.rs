@@ -15,6 +15,7 @@ impl TemplateEditor {
             .map(|mode| (mode, mode_label(mode).to_owned()))
             .collect();
         setting(
+            Lucide::ShieldCheck,
             "Mode",
             choice(
                 "stage-mode",

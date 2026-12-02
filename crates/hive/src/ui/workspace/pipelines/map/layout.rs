@@ -1,7 +1,7 @@
 //! Canvas geometry of a recipe: planner, approval, parallel lanes joining before the reviews,
 //! and the reviews row by row, the reviews of a row side by side.
 use super::Item;
-use hive_core::pipeline::Template;
+use hive_core::pipeline::{RecipeKind, Template};
 use std::ops::Range;
 
 #[derive(Clone, Copy)]
@@ -82,6 +82,9 @@ fn row_of_stages(count: usize, axis: f32, y: f32) -> impl Iterator<Item = BoxAt>
 pub(in super::super) struct Layout {
     pub width: f32,
     pub height: f32,
+    /// Whether the recipe develops: a test recipe's testers follow the approval directly,
+    /// with no development, lanes or join, and send nothing back.
+    pub development: bool,
     pub start: BoxAt,
     pub planner: BoxAt,
     pub approve: BoxAt,
@@ -98,11 +101,23 @@ impl Layout {
     /// The canvas of a recipe.
     pub fn of(template: &Template) -> Self {
         let rows: Vec<_> = template.review_groups().iter().map(Range::len).collect();
-        Self::new(template.lanes.len(), &rows)
+        match template.kind {
+            RecipeKind::Change => Self::new(template.lanes.len(), &rows),
+            RecipeKind::Test => Self::testing(&rows),
+        }
     }
 
     /// `rows` holds how many reviews run together in each row of reviews, top to bottom.
     pub fn new(lanes: usize, rows: &[usize]) -> Self {
+        Self::with(true, lanes, rows)
+    }
+
+    /// The canvas of a test recipe, whose testers stand in `rows`.
+    pub fn testing(rows: &[usize]) -> Self {
+        Self::with(false, 0, rows)
+    }
+
+    fn with(development: bool, lanes: usize, rows: &[usize]) -> Self {
         let widest = rows.iter().copied().chain([lanes]).max().unwrap_or(1);
         let width = side_by_side(widest).max(NODE_W) + GUTTER * 2.;
         let axis = width / 2.;
@@ -116,10 +131,17 @@ impl Layout {
             .map(|i| BoxAt::centered(first_lane + i as f32 * SLOT, 232., LANE_W, STAGE_H))
             .collect();
         let join = BoxAt::centered(axis, 305., 114., 22.);
+        // Without development the approval stands where the join would: the wires from it
+        // to the first row of testers are the same wires.
+        let (build, join, first_row) = if development {
+            (build, join, 346.)
+        } else {
+            (approve, approve, build.y)
+        };
         let mut reviews = Vec::new();
         let mut spans = Vec::new();
         for (row, &count) in rows.iter().enumerate() {
-            let y = 346. + row as f32 * REVIEW_PITCH;
+            let y = first_row + row as f32 * REVIEW_PITCH;
             spans.push(reviews.len()..reviews.len() + count);
             reviews.extend(row_of_stages(count, axis, y));
         }
@@ -130,6 +152,7 @@ impl Layout {
             26.,
         );
         Self {
+            development,
             width,
             height: end.floor() + 14.,
             start,
@@ -371,5 +394,15 @@ mod tests {
         assert_eq!((beside.y, beside.h), (map.lanes[0].y, map.lanes[0].h));
         assert!(map.lane_gap_line(0).unwrap().x > 0.);
         assert!(map.lane_gap_line(3).is_none());
+    }
+
+    #[test]
+    fn a_test_recipes_testers_follow_the_approval_with_no_lanes_between() {
+        let map = Layout::testing(&[1, 2]);
+        assert!(!map.development);
+        assert!(map.lanes.is_empty());
+        assert!(map.approve.floor() < map.reviews[0].y);
+        assert!(map.reviews[0].y < Layout::new(1, &[1]).reviews[0].y);
+        assert!(map.reviews[2].floor() < map.end.y);
     }
 }
