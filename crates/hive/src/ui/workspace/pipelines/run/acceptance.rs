@@ -28,6 +28,8 @@ struct Criterion<'a> {
     lane: usize,
     line: &'a str,
     source: EvidenceSource<'a>,
+    /// Whether the criterion no longer waits for the user.
+    resolved: bool,
 }
 
 /// The run's criteria, those waiting for the user first and each group in the plan's order,
@@ -41,10 +43,11 @@ fn open_first(run: &Run) -> Vec<Criterion<'_>> {
             lane,
             line,
             source: run.criterion_source(lane, line),
+            resolved: run.criterion_resolved(lane, line),
         })
         .collect();
     // Stable, so equal keys keep the order they came in.
-    criteria.sort_by_key(|criterion| criterion.source.closes());
+    criteria.sort_by_key(|criterion| criterion.resolved);
     criteria
 }
 
@@ -84,14 +87,19 @@ impl RunView {
     fn criteria(&self, run: &Run, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let criteria = open_first(run);
         let total = criteria.len();
-        let resolved = criteria.iter().filter(|c| c.source.closes()).count();
+        let resolved = criteria.iter().filter(|c| c.resolved).count();
         let shown = if self.criteria_expanded {
             total
         } else {
             CRITERIA_PREVIEW
         };
         let named = names_lanes(run);
-        let mut title = section_title(Lucide::ListChecks, "Acceptance criteria", cx);
+        let heading = if run.is_test() {
+            "Scenarios"
+        } else {
+            "Acceptance criteria"
+        };
+        let mut title = section_title(Lucide::ListChecks, heading, cx);
         if total > 0 {
             title = title.child(status_pill(
                 format!("{resolved} of {total} resolved"),
@@ -131,11 +139,11 @@ impl RunView {
         for criterion in criteria.iter().take(shown) {
             let actions = run
                 .review_revision()
-                .map(|revision| Self::criterion_actions(criterion, revision, w, cx));
+                .map(|revision| Self::criterion_actions(criterion, revision, run.is_test(), w, cx));
             list = list.child(criterion_card(
                 criterion.line,
                 named.then(|| run.lanes()[criterion.lane].name.as_str()),
-                &Proof::from(&criterion.source),
+                &Proof::of(&criterion.source, criterion.resolved),
                 actions,
                 cx,
             ));
@@ -146,6 +154,7 @@ impl RunView {
     fn criterion_actions(
         criterion: &Criterion,
         revision: &str,
+        test: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -154,6 +163,7 @@ impl RunView {
             lane,
             line,
             ref source,
+            ..
         } = *criterion;
         let mut actions = h_flex().gap_1p5().flex_wrap().pt_0p5();
         if let EvidenceSource::Test(name) = source {
@@ -217,7 +227,7 @@ impl RunView {
         let (line, revision) = (line.to_owned(), revision.to_owned());
         actions.child(button_with_icon(
             ("verify-criterion", index),
-            "Return to QA",
+            if test { "Retest" } else { "Return to QA" },
             Lucide::RotateCcw,
             ButtonLook::Outline,
             w,

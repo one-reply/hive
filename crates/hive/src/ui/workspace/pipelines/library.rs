@@ -244,11 +244,7 @@ impl PipelinePanel {
                 this.selected_template = Some(name.clone());
                 cx.notify()
             };
-            let summary = format!(
-                "{}   ·   {}   ·   2 decisions",
-                count(t.lanes.len(), "lane", "lanes"),
-                count(t.reviews.len(), "review", "reviews")
-            );
+            let summary = recipe_summary(t);
             let accent = cx.theme().blue;
             let panel = cx.entity();
             let template = t.clone();
@@ -407,4 +403,37 @@ fn confirm_delete(template: &Template, window: &mut Window, cx: &mut App) {
                 true
             })
     });
+}
+
+/// A recipe's shape in one line: its lanes and reviews, or for a test recipe its testers.
+/// Both kinds wait for the user twice: at the plan and at the end.
+fn recipe_summary(t: &Template) -> String {
+    let stages = match t.kind {
+        hive_core::pipeline::RecipeKind::Change => format!(
+            "{}   ·   {}",
+            count(t.lanes.len(), "lane", "lanes"),
+            count(t.reviews.len(), "review", "reviews")
+        ),
+        hive_core::pipeline::RecipeKind::Test => {
+            format!("Test   ·   {}", count(t.reviews.len(), "tester", "testers"))
+        }
+    };
+    format!("{stages}   ·   2 decisions")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Template, recipe_summary};
+
+    #[test]
+    fn a_recipe_summary_names_lanes_and_reviews_or_testers() {
+        assert_eq!(
+            recipe_summary(&Template::default()),
+            "1 lane   ·   3 reviews   ·   2 decisions"
+        );
+        assert_eq!(
+            recipe_summary(&Template::exploratory_test()),
+            "Test   ·   1 tester   ·   2 decisions"
+        );
+    }
 }

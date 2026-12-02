@@ -206,14 +206,14 @@ fn what_a_release_did_not_know_yet_takes_its_default() {
     assert_eq!(before_prompts.pipelines.templates.len(), 4);
     assert!(before_prompts.pipelines.templates[2].shared_contract);
     // Before test runs: every saved run changes code and the starter test recipe is added.
-    for index in 0..SAMPLES.len() {
+    for (index, (release, ..)) in SAMPLES.iter().enumerate() {
         let pipelines = load(index).pipelines;
         assert!(pipelines.runs.iter().all(|run| !run.is_test()));
         let tests = pipelines
             .templates
             .iter()
             .filter(|t| t.kind == RecipeKind::Test);
-        assert_eq!(tests.count(), 1, "{}", SAMPLES[index].0);
+        assert_eq!(tests.count(), 1, "{release}");
     }
     // The original specialized reviewer keeps its id and gains today's stock instructions.
     let legacy = load(2).pipelines;

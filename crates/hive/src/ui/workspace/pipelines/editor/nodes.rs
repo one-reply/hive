@@ -241,28 +241,38 @@ impl TemplateEditor {
             ))
             .child(self.plan_gate(l.approve, w, cx))
             .child(marker(
+                l.end,
+                Lucide::Flag,
+                if l.development {
+                    "Final acceptance"
+                } else {
+                    "Results"
+                },
+                RoleKind::Human.color(cx),
+                cx,
+            ));
+        let development = l.development.then_some(Item::Development);
+        if l.development {
+            graph = graph.child(marker(
                 l.join,
                 Lucide::GitMerge,
                 "Join lanes",
                 RoleKind::Build.color(cx),
                 cx,
-            ))
-            .child(marker(
-                l.end,
-                Lucide::Flag,
-                "Final acceptance",
-                RoleKind::Human.color(cx),
-                cx,
             ));
-        for item in [Item::Planner, Item::Development]
-            .into_iter()
+        }
+        for item in std::iter::once(Item::Planner)
+            .chain(development)
             .chain((0..l.lanes.len()).map(Item::Lane))
             .chain((0..l.reviews.len()).map(Item::Review))
         {
             graph = graph.child(self.node(item, &l, w, cx));
         }
-        for review in 0..l.reviews.len() {
-            graph = graph.child(self.route_port(review, &l, w, cx));
+        // A tester sends its findings nowhere, so it has no port to route them.
+        if l.development {
+            for review in 0..l.reviews.len() {
+                graph = graph.child(self.route_port(review, &l, w, cx));
+            }
         }
         graph = graph.children(self.insertion_line(&l, cx));
         v_flex()
@@ -291,20 +301,23 @@ impl TemplateEditor {
                             ),
                     ),
             )
-            .child(
-                h_flex()
-                    .px_3()
-                    .py_1p5()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Icon::new(Lucide::CornerUpLeft)
-                            .size_3()
-                            .text_color(cx.theme().warning),
-                    )
-                    .child(subtle("Findings return to development", cx)),
-            )
+            // The legend explains the return arrows, which a test recipe does not have.
+            .when(l.development, |canvas| {
+                canvas.child(
+                    h_flex()
+                        .px_3()
+                        .py_1p5()
+                        .gap_2()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Icon::new(Lucide::CornerUpLeft)
+                                .size_3()
+                                .text_color(cx.theme().warning),
+                        )
+                        .child(subtle("Findings return to development", cx)),
+                )
+            })
     }
 }
 /// What a screen reader says of a stage card; the funnel icon of a review limited to some

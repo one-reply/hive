@@ -187,6 +187,10 @@ impl TemplateEditor {
             .child(self.stage_identity(w, cx))
             .child(self.agent_settings(w, cx))
             .child(self.instructions(w, cx));
+        // A tester sends findings nowhere and sees no diff to match paths against.
+        if self.template.kind == hive_core::pipeline::RecipeKind::Test {
+            return fields;
+        }
         if matches!(self.selected, Item::Review(_)) {
             fields = fields.child(self.review_routing(cx));
         }

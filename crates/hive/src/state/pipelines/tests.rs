@@ -1567,3 +1567,108 @@ fn revealing_a_draft_names_its_project_to_the_windows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*seen.borrow(), [PathBuf::from("/api")]);
 }
+
+/// A test run with the id of the `recovering` fixture's run, at its results: one scenario
+/// confirmed, one finding.
+fn test_run_at_results() -> Run {
+    use hive_core::pipeline::{
+        Assignment, CriterionEvidence, Finding, Severity, Surface, TestTarget,
+    };
+    let mut run = Run::new_test(
+        42,
+        "/unused-pipeline-test-project".into(),
+        "Check checkout".into(),
+        Template::exploratory_test(),
+        TestTarget {
+            surface: Surface::Web,
+            entry: "https://staging.example.com".into(),
+        },
+        vec![],
+    )
+    .unwrap();
+    let plan = Report::Plan {
+        assignments: vec![Assignment {
+            lane: 0,
+            task: "Seeded account".into(),
+            criteria: "Pay succeeds".into(),
+        }],
+        contract: String::new(),
+    };
+    run.report(&run.pending()[0], plan).unwrap();
+    run.approve().unwrap();
+    let tested = Report::Review {
+        summary: "Chrome on staging".into(),
+        evidence: vec![CriterionEvidence {
+            lane: 0,
+            criterion: "Pay succeeds".into(),
+            test: None,
+            evidence: "Saw the receipt".into(),
+        }],
+        findings: vec![Finding {
+            lane: 0,
+            severity: Severity::Minor,
+            description: "Receipt font is tiny".into(),
+        }],
+    };
+    run.report(&run.pending()[0], tested).unwrap();
+    assert_eq!(run.phase(), Phase::Acceptance);
+    run
+}
+
+#[gpui::test]
+fn test_results_read_no_worktree_and_close_or_test_again_at_once(cx: &mut TestAppContext) {
+    recovering(cx).update(cx, |p, cx| {
+        p.suspended.clear();
+        p.store
+            .update(cx, |s, _| s.state.pipelines.runs[0] = test_run_at_results());
+        p.load_review(42, false, cx);
+        assert!(p.review(42).is_none());
+        assert!(p.attention(cx)[0].2.ends_with("Read test results"));
+        p.test_again(42, cx).unwrap();
+        assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Review(0));
+    });
+    recovering(cx).update(cx, |p, cx| {
+        p.suspended.clear();
+        p.store
+            .update(cx, |s, _| s.state.pipelines.runs[0] = test_run_at_results());
+        p.accept(42, cx).unwrap();
+        assert!(!p.accepting(42));
+        assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Accepted);
+    });
+}
+
+#[gpui::test]
+fn refuses_a_test_run_on_an_ssh_host_or_one_that_cannot_be_saved(cx: &mut TestAppContext) {
+    use super::TestLaunch;
+    use hive_core::pipeline::{Surface, TestTarget};
+    recovering(cx).update(cx, |p, cx| {
+        let before = p.store.read(cx).state.pipelines.runs.clone();
+        let launch = |host| TestLaunch {
+            host,
+            target: TestTarget {
+                surface: Surface::Ios,
+                entry: "dev.example.app".into(),
+            },
+            context: vec![],
+            frozen: false,
+            direct_criteria: None,
+        };
+        let owner = PathBuf::from("/unused-pipeline-test-project");
+        let remote = Host::Ssh {
+            target: "dev".into(),
+        };
+        let start = |p: &mut Pipelines, host, cx: &mut gpui::Context<Pipelines>| {
+            p.start_test(
+                owner.clone(),
+                "Check".into(),
+                Template::exploratory_test(),
+                launch(host),
+                cx,
+            )
+            .unwrap_err()
+        };
+        assert!(start(p, remote, cx).contains("on this Mac only"));
+        assert!(start(p, Host::Local, cx).contains("cannot be saved"));
+        assert_eq!(p.store.read(cx).state.pipelines.runs, before);
+    });
+}

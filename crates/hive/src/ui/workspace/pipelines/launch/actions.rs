@@ -75,11 +75,7 @@ impl LaunchForm {
             .cursor_pointer()
             .with_size(ButtonSize::Medium)
             .icon(Lucide::Play)
-            .label(if direct {
-                "Start development"
-            } else {
-                "Start planning"
-            })
+            .label(start_label(self.is_test(), direct))
             .children(shortcut)
             .loading(starting)
             .disabled(blocked.is_some() || starting)
@@ -107,8 +103,7 @@ impl LaunchForm {
         let status: SharedString = match blocked {
             Some(blocker) => self.blocker_message(blocker, cx),
             None if starting => "Reading the repositories again before the run starts…".into(),
-            None if direct => "QA and your final acceptance follow development.".into(),
-            None => "You approve the plan before development.".into(),
+            None => ready_status(self.is_test(), direct).into(),
         };
         let row = h_flex()
             .w_full()
@@ -157,4 +152,40 @@ fn bar_icon(
         .disabled(!enabled)
         .on_click(cx.listener(move |form, _, w, cx| click(form, w, cx)))
         .smooth_hover(ButtonLook::Ghost, &hover, cx)
+}
+
+/// The start button: a quick start skips the planner and goes straight to the work.
+fn start_label(test: bool, direct: bool) -> &'static str {
+    match (test, direct) {
+        (_, false) => "Start planning",
+        (false, true) => "Start development",
+        (true, true) => "Start testing",
+    }
+}
+
+/// What follows the start of a run that can start, said beside the button.
+fn ready_status(test: bool, direct: bool) -> &'static str {
+    match (test, direct) {
+        (false, false) => "You approve the plan before development.",
+        (false, true) => "QA and your final acceptance follow development.",
+        (true, false) => "You approve the test plan before testing.",
+        (true, true) => "You read the results when testing ends.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ready_status, start_label};
+
+    #[test]
+    fn a_test_run_speaks_of_testing_where_a_code_run_speaks_of_development() {
+        assert_eq!(start_label(false, false), "Start planning");
+        assert_eq!(start_label(true, false), "Start planning");
+        assert_eq!(start_label(false, true), "Start development");
+        assert_eq!(start_label(true, true), "Start testing");
+        for direct in [false, true] {
+            assert!(ready_status(false, direct).contains("development"));
+            assert!(!ready_status(true, direct).contains("development"));
+        }
+    }
 }

@@ -1,7 +1,7 @@
 use super::inspector::Inspector;
 use super::map::{Layout, RoleKind};
 use super::*;
-use hive_core::pipeline::unique_name;
+use hive_core::pipeline::{RecipeKind, unique_name};
 mod drag;
 mod nodes;
 mod resize;
@@ -263,6 +263,42 @@ impl TemplateEditor {
             }
         }
     }
+    /// Code or test: what runs of this recipe do.
+    fn kind_switch(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let editor = cx.weak_entity();
+        crate::ui::segmented::segmented(
+            "recipe-kind",
+            [
+                (RecipeKind::Change, "Change code"),
+                (RecipeKind::Test, "Test"),
+            ],
+            self.template.kind,
+            move |kind, window, cx| {
+                let _ = editor.update(cx, |editor, cx| editor.set_kind(kind, window, cx));
+            },
+            window,
+            cx,
+        )
+    }
+
+    /// Switches the recipe's kind. A test recipe shows no development or lanes, so their
+    /// selection moves to the planner.
+    fn set_kind(&mut self, kind: RecipeKind, w: &mut Window, cx: &mut Context<Self>) {
+        if kind == self.template.kind || !self.apply(cx) {
+            cx.notify();
+            return;
+        }
+        self.template.set_kind(kind);
+        let hidden = matches!(self.selected, Item::Development | Item::Lane(_));
+        let item = if kind == RecipeKind::Test && hidden {
+            Item::Planner
+        } else {
+            self.selected
+        };
+        self.load(item, w, cx);
+        cx.notify();
+    }
+
     pub(super) fn role(&self, item: Item) -> RoleKind {
         match item {
             Item::Planner => RoleKind::Plan,
@@ -357,8 +393,10 @@ impl Render for TemplateEditor {
                 },
             ));
         }
-        bar = bar
-            .child(button(
+        bar = bar.child(self.kind_switch(window, cx));
+        // A test recipe has one target and no contract between repositories.
+        if self.template.kind == RecipeKind::Change {
+            bar = bar.child(button(
                 "shared-contract",
                 if self.template.shared_contract {
                     "Shared contract: on"
@@ -373,15 +411,16 @@ impl Render for TemplateEditor {
                     v.template.set_shared_contract(on);
                     cx.notify();
                 },
-            ))
-            .child(button(
-                "save-template",
-                "Save",
-                ButtonLook::Primary,
-                window,
-                cx,
-                |s, w, cx| s.save(w, cx),
             ));
+        }
+        bar = bar.child(button(
+            "save-template",
+            "Save",
+            ButtonLook::Primary,
+            window,
+            cx,
+            |s, w, cx| s.save(w, cx),
+        ));
         let mut body = h_flex().flex_1().min_h_0().items_stretch();
         if !self.compact || !self.show_inspector {
             body = body.child(self.canvas(window, cx));

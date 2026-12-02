@@ -120,6 +120,16 @@ impl Run {
         assessment
     }
 
+    /// Whether a criterion is settled: by a test Hive ran or by the user. In a test run what
+    /// a tester saw settles it too: no test of Hive's can run there, and the observation is
+    /// what the run is for.
+    pub fn criterion_resolved(&self, lane: usize, line: &str) -> bool {
+        match self.criterion_source(lane, line) {
+            EvidenceSource::Reviewer(..) => self.is_test(),
+            source => source.closes(),
+        }
+    }
+
     fn check_criterion(&self, lane: usize, line: &str, revision: &str) -> Result<(), Error> {
         if self.phase != Phase::Acceptance
             || self.review_revision() != Some(revision)

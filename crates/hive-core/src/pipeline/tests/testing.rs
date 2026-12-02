@@ -95,6 +95,9 @@ fn a_testers_findings_are_the_result_not_a_repair() {
         run.criterion_source(0, "Empty cart is refused"),
         EvidenceSource::Missing
     ));
+    // What the tester saw settles a scenario; a code reviewer's word alone does not.
+    assert!(run.criterion_resolved(0, "Pay succeeds"));
+    assert!(!run.criterion_resolved(0, "Empty cart is refused"));
 }
 
 #[test]
@@ -362,7 +365,12 @@ fn switching_a_recipe_to_test_drops_what_testers_cannot_use_and_keeps_developmen
     let lanes = recipe.lanes.clone();
     recipe.set_kind(RecipeKind::Test);
     assert!(!recipe.shared_contract);
-    assert!(recipe.reviews.iter().all(|r| r.return_lane.is_none() && r.only_paths.is_empty()));
+    assert!(
+        recipe
+            .reviews
+            .iter()
+            .all(|r| r.return_lane.is_none() && r.only_paths.is_empty())
+    );
     assert_eq!(recipe.lanes, lanes);
     recipe.validate_structure().unwrap();
     recipe.set_kind(RecipeKind::Change);

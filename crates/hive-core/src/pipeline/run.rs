@@ -387,7 +387,7 @@ impl Run {
             }
         }
         if self.is_test() {
-            return Ok(self.test_prompt(ticket, prompt)?);
+            return self.test_prompt(ticket, prompt);
         }
         let reviewing = matches!(self.phase, Phase::Review(_));
         for (i, lane) in self.lanes.iter().enumerate() {

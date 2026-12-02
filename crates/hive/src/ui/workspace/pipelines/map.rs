@@ -93,7 +93,9 @@ pub(super) fn wires(
             };
             from_to(layout.start, layout.planner, window);
             from_to(layout.planner, layout.approve, window);
-            from_to(layout.approve, layout.build, window);
+            if layout.development {
+                from_to(layout.approve, layout.build, window);
+            }
             for &lane in &layout.lanes {
                 from_to(layout.build, lane, window);
                 from_to(lane, layout.join, window);
@@ -110,8 +112,8 @@ pub(super) fn wires(
                 }
                 above = reviews.to_vec();
                 // One return arrow for the row, from its last review: the findings of a
-                // row go back in one round.
-                let Some(&last) = reviews.last() else {
+                // row go back in one round. A tester's findings are the result instead.
+                let Some(&last) = reviews.last().filter(|_| layout.development) else {
                     continue;
                 };
                 let x = last.x + last.w;
