@@ -17,6 +17,7 @@ mod language;
 mod language_features;
 mod source_preview;
 mod workspace_symbols;
+pub(crate) use document::FormatterSetup;
 pub(crate) use document::{
     Changes, Content, Document, Indentation, PackageRow, PreviewState, SaveBlocker, SvgMode,
 };

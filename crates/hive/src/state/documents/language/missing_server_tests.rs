@@ -1,13 +1,15 @@
-//! A worktree with no language server installed: the editor says so instead of offering a
-//! Retry that fails again at once, reports a failed install, and starts the server once one
-//! succeeds.
+//! A worktree with no language server or formatter installed: the editor says so instead of
+//! failing again at once, reports a failed install, and starts the server or formats once an
+//! install succeeds.
 use super::{
     Family, InstallOutcome, LanguageStatus,
     trust_tests::{Opened, SERVER, Worktree, open},
 };
+use crate::state::documents::FormatterSetup;
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit as gpui;
 use hive_core::{
+    formatting::Formatter,
     host::Host,
     language_service::{Error, position},
 };
@@ -106,4 +108,95 @@ fn a_missing_server_reports_a_failed_install_and_starts_after_one_succeeds(
         cx.read(|cx| session.read(cx).document_version(&uri)),
         Some(1)
     );
+}
+
+/// Formats the document and waits for the formatter, which runs as a real process.
+fn format(opened: &Opened, cx: &mut VisualTestContext) {
+    opened
+        .document
+        .update_in(cx, |document, window, cx| document.format(window, cx));
+    format_settled(opened, cx);
+}
+
+/// Stands in for the installer: its result lands as a real one's would.
+fn installed(opened: &Opened, result: Result<(), String>, cx: &mut VisualTestContext) {
+    opened.document.update_in(cx, |document, window, cx| {
+        document.formatter_setup = FormatterSetup::Installing {
+            formatter: Formatter::Prettier,
+            output: "not found".into(),
+            _installer: gpui::Task::ready(()),
+        };
+        document.formatter_installed(result, window, cx);
+    });
+}
+
+#[gpui::test]
+fn a_missing_formatter_reports_a_failed_install_and_formats_after_one_succeeds(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let worktree = Worktree::new("missing-formatter");
+    let prettier = worktree.root.join("node_modules/.bin/prettier");
+    let node = format!("hive-test-missing-node-{}", std::process::id());
+    fs::write(&prettier, format!("#!/usr/bin/env {node}\n")).unwrap();
+    let (opened, cx) = open(cx, &worktree, "a.ts", false, true);
+
+    format(&opened, cx);
+    cx.read(|cx| {
+        let document = opened.document.read(cx);
+        let FormatterSetup::Missing {
+            formatter: Formatter::Prettier,
+            output,
+            install: None,
+        } = &document.formatter_setup
+        else {
+            panic!("a missing formatter is not a failed one");
+        };
+        assert!(output.contains(&node), "{output}");
+        let said = document.format_error.as_deref().unwrap_or_default();
+        assert!(said.starts_with("Prettier is not installed."), "{said}");
+    });
+
+    installed(
+        &opened,
+        Err("exit status 243: npm error code EACCES".into()),
+        cx,
+    );
+    cx.read(|cx| {
+        assert!(matches!(
+            &opened.document.read(cx).formatter_setup,
+            FormatterSetup::Missing { install: Some(InstallOutcome::Failed(reason)), .. }
+                if reason == "exit status 243: npm error code EACCES"
+        ));
+    });
+
+    // Installed now: the format the user asked for runs at once.
+    fs::write(&prettier, "#!/bin/sh\nprintf 'formatted\\n'\n").unwrap();
+    installed(&opened, Ok(()), cx);
+    format_settled(&opened, cx);
+    cx.read(|cx| {
+        let document = opened.document.read(cx);
+        assert!(matches!(
+            document.formatter_setup,
+            FormatterSetup::Available
+        ));
+        assert_eq!(document.format_error, None);
+        assert_eq!(document.editor.read(cx).text().to_string(), "formatted\n");
+    });
+}
+
+/// Waits for the format in flight, which runs as a real process.
+fn format_settled(opened: &Opened, cx: &mut VisualTestContext) {
+    let started = Instant::now();
+    loop {
+        cx.run_until_parked();
+        if !cx.read(|cx| opened.document.read(cx).formatting) {
+            return;
+        }
+        assert!(
+            started.elapsed() < STATUS_DEADLINE,
+            "formatting never ended"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

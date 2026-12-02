@@ -1,12 +1,11 @@
-//! The status bar control for the language server of the file on screen, and the dialog that
-//! installs a missing one.
+//! The status bar control for the language server of the file on screen.
+use super::install_dialog::MissingTool;
 use super::*;
 use crate::state::documents::{InstallOutcome, LanguageStatus};
 use crate::ui::stepped_spinner::SteppedSpinner;
-use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::{WindowExt as _, tag::Tag, tooltip::Tooltip};
-use hive_core::{host::Host, language_service::Family};
+use gpui_kit::component::{tag::Tag, tooltip::Tooltip};
+use hive_core::language_service::Family;
+use std::rc::Rc;
 
 const DISABLED: &str = "Language servers and formatters are off. They run code the worktree \
                         controls: node_modules binaries, build scripts, proc macros. Click to \
@@ -52,6 +51,7 @@ fn render_status(
         LanguageStatus::Unsupported | LanguageStatus::Ready => return None,
         LanguageStatus::Starting => {
             return Some(progress_badge(
+                "language-service",
                 "Starting…",
                 "Starting language tools".into(),
                 spinner,
@@ -60,7 +60,13 @@ fn render_status(
         }
         LanguageStatus::Installing { family } => {
             let tooltip = format!("Running `{}`", family.install_command());
-            return Some(progress_badge("Installing…", tooltip.into(), spinner, cx));
+            return Some(progress_badge(
+                "language-service",
+                "Installing…",
+                tooltip.into(),
+                spinner,
+                cx,
+            ));
         }
         LanguageStatus::Disabled => (
             "Enable tools",
@@ -81,14 +87,15 @@ fn render_status(
             output,
             install,
         } => {
-            let failed = matches!(install, Some(InstallOutcome::Failed(_)));
+            let missing = missing_server(family, &output, install.as_ref());
+            let failed = missing.install_failed();
             (
                 if failed {
                     "Install failed"
                 } else {
                     "Server not installed"
                 },
-                not_installed(family, &output, install.as_ref()).into(),
+                missing.tooltip().into(),
                 Action::Install,
                 Lucide::PackageX,
                 ButtonLook::Soft(if failed { theme.danger } else { theme.warning }),
@@ -116,48 +123,23 @@ fn render_status(
     )
 }
 
-/// Says which program is missing, how the last install of it went and where Hive looks.
-fn not_installed(family: Family, output: &str, install: Option<&InstallOutcome>) -> String {
-    let last = match install {
-        None => String::new(),
-        Some(InstallOutcome::Failed(reason)) => format!("\nThe last install failed: {reason}."),
-        Some(InstallOutcome::Finished) => {
-            "\nIt was installed, but Hive still cannot find it.".to_owned()
-        }
-    };
-    format!(
-        "Could not start {}: {output}.{last}\n{}\nClick to install it.",
-        family.server(),
-        family.lookup()
-    )
-}
-
-/// What the install dialog says above the command it would run on `host`.
-fn install_prompt(
+fn missing_server<'a>(
     family: Family,
-    output: &str,
-    install: Option<&InstallOutcome>,
-    host: &Host,
-) -> String {
-    let server = family.server();
-    let state = match install {
-        None => format!("Could not start {server}: {output}."),
-        Some(InstallOutcome::Failed(reason)) => format!("The last install failed: {reason}."),
-        Some(InstallOutcome::Finished) => {
-            format!("{server} was installed, but Hive still cannot find it.")
-        }
-    };
-    let place = match host {
-        Host::Local => "this Mac".to_owned(),
-        Host::Ssh { target } => target.clone(),
-    };
-    format!(
-        "{state} {}\nHive will run this in your login shell on {place}, for every project there:",
-        family.lookup()
-    )
+    output: &'a str,
+    install: Option<&'a InstallOutcome>,
+) -> MissingTool<'a> {
+    MissingTool {
+        name: family.server(),
+        lookup: family.lookup(),
+        command: family.install_command(),
+        output,
+        install,
+    }
 }
 
-fn progress_badge(
+/// A status that lasts while a tool starts or installs, with its spinner.
+pub(super) fn progress_badge(
+    id: &'static str,
     label: &'static str,
     tooltip: SharedString,
     spinner: &SteppedSpinner,
@@ -165,7 +147,7 @@ fn progress_badge(
 ) -> AnyElement {
     let accent = cx.theme().info;
     div()
-        .id("language-service")
+        .id(id)
         .role(Role::Status)
         .aria_label(tooltip.clone())
         .flex_none()
@@ -206,7 +188,6 @@ fn run(action: Action, document: &Entity<Document>, window: &mut Window, cx: &mu
     }
 }
 
-/// Asks before installing: the command changes the host for every project, not this worktree.
 fn open_install(document: &Entity<Document>, window: &mut Window, cx: &mut App) {
     let document = document.read(cx);
     let LanguageStatus::NotInstalled {
@@ -220,73 +201,22 @@ fn open_install(document: &Entity<Document>, window: &mut Window, cx: &mut App) 
     let Some(session) = document.language.clone() else {
         return;
     };
-    let prompt = install_prompt(family, &output, install.as_ref(), &document.target.host);
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let install = {
-            let session = session.clone();
-            move |cx: &mut App| session.update(cx, |session, cx| session.install(cx))
-        };
-        let check = session.clone();
-        let on_enter = install.clone();
-        alert
-            .icon(Icon::new(Lucide::PackageX))
-            .title(format!("Install {}?", family.server()))
-            .description(prompt.clone())
-            .child(
-                div()
-                    .px_2()
-                    .py_1p5()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().muted)
-                    .font_family(cx.theme().mono_font_family.clone())
-                    // Small enough that the npm command fits the dialog on one line.
-                    .text_xs()
-                    .child(family.install_command()),
-            )
-            .on_ok(move |_, _, cx| {
-                on_enter(cx);
-                true
-            })
-            .footer(
-                DialogFooter::new()
-                    .child(
-                        Button::new("install-server-cancel")
-                            .cursor_pointer()
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("install-server-check")
-                            .cursor_pointer()
-                            .label("Check again")
-                            .on_click(move |_, window, cx| {
-                                check.update(cx, |session, cx| session.retry(cx));
-                                window.close_dialog(cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("install-server")
-                            .cursor_pointer()
-                            .primary()
-                            .icon(Lucide::Download)
-                            .label("Install")
-                            .on_click(move |_, window, cx| {
-                                install(cx);
-                                window.close_dialog(cx);
-                            }),
-                    ),
-            )
-    });
+    let check = session.clone();
+    missing_server(family, &output, install.as_ref()).ask(
+        &document.target.host.clone(),
+        move |_, cx| session.update(cx, |session, cx| session.install(cx)),
+        Some(Rc::new(move |cx: &mut App| {
+            check.update(cx, |session, cx| session.retry(cx))
+        })),
+        window,
+        cx,
+    );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Action, Family, InstallOutcome, LanguageStatus, SteppedSpinner, install_prompt,
-        not_installed, render_status,
-    };
+    use super::{Action, Family, InstallOutcome, LanguageStatus, SteppedSpinner, render_status};
     use gpui_kit::{self as gpui, Context, Modifiers, TestAppContext, Window, div, prelude::*};
-    use hive_core::host::Host;
     use std::{cell::Cell, rc::Rc};
 
     struct StatusHost {
@@ -374,50 +304,5 @@ mod tests {
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("tool-control").is_none());
-    }
-
-    #[test]
-    fn a_missing_server_is_named_with_where_hive_looks_and_how_its_install_went() {
-        let said = "sh: line 0: exec: typescript-language-server: not found";
-        let tooltip = not_installed(Family::TypeScript, said, None);
-        assert_eq!(
-            tooltip,
-            format!(
-                "Could not start typescript-language-server: {said}.\nHive looks in the \
-                 worktree's node_modules/.bin, then on PATH.\nClick to install it."
-            )
-        );
-        let failed = InstallOutcome::Failed("exit status 243: npm error code EACCES".into());
-        assert!(
-            not_installed(Family::TypeScript, said, Some(&failed))
-                .contains("\nThe last install failed: exit status 243: npm error code EACCES.\n")
-        );
-        assert!(
-            not_installed(Family::Rust, said, Some(&InstallOutcome::Finished))
-                .contains("installed, but Hive still cannot find it.\nHive looks on PATH.")
-        );
-    }
-
-    #[test]
-    fn the_install_dialog_says_where_the_command_runs() {
-        let said = "exec: typescript-language-server: not found";
-        assert_eq!(
-            install_prompt(Family::TypeScript, said, None, &Host::Local),
-            format!(
-                "Could not start typescript-language-server: {said}. Hive looks in the \
-                 worktree's node_modules/.bin, then on PATH.\nHive will run this in your \
-                 login shell on this Mac, for every project there:"
-            )
-        );
-        let remote = Host::Ssh {
-            target: "build-01".into(),
-        };
-        let failed = InstallOutcome::Failed("exit status 1".into());
-        let prompt = install_prompt(Family::Rust, said, Some(&failed), &remote);
-        assert!(
-            prompt.starts_with("The last install failed: exit status 1. Hive looks on PATH."),
-            "{prompt}"
-        );
-        assert!(prompt.ends_with("login shell on build-01, for every project there:"));
     }
 }

@@ -1,8 +1,9 @@
 //! The status bar's controls for the file on screen: its problems, its language server when that
 //! needs the user, the dependency versions of a `package.json`, Format and its Git changes. Each shows only for a file that has it, so a
 //! terminal, a diff or a file no tool handles leaves the bar to the workspace controls.
+use super::install_dialog::MissingTool;
 use super::*;
-use crate::state::documents::LanguageStatus;
+use crate::state::documents::{FormatterSetup, LanguageStatus};
 use crate::state::excerpts::Query;
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::{count, key_hint};
@@ -72,7 +73,7 @@ pub(crate) fn render(
         .read(cx)
         .is_package_manifest()
         .then(|| packages::switch(&document, window, cx));
-    let format = format_button(&document, window, cx);
+    let format = format_control(&document, spinner, window, cx);
     let changes = change_choice(changes).map(|choose| changes_button(panel, choose, window, cx));
     if problems.is_none()
         && tools.is_none()
@@ -97,43 +98,129 @@ pub(crate) fn render(
 }
 
 /// Format, for a file a formatter handles; disabled while the file loads or formats, and while
-/// language tools are off, since formatters run code the worktree controls too.
-fn format_button(
+/// language tools are off, since formatters run code the worktree controls too. A formatter
+/// the shell could not find offers its install instead, and shows it while it runs.
+fn format_control(
     document: &Entity<Document>,
+    spinner: &SteppedSpinner,
     window: &mut Window,
     cx: &mut App,
-) -> Option<Stateful<Div>> {
+) -> Option<AnyElement> {
     let d = document.read(cx);
     if !hive_core::formatting::supported(&d.path) {
         return None;
     }
+    match &d.formatter_setup {
+        FormatterSetup::Available => Some(format_button(document, window, cx).into_any_element()),
+        FormatterSetup::Installing { formatter, .. } => {
+            let tooltip = format!("Running `{}`", formatter.install_command());
+            Some(language_tools::progress_badge(
+                "file-format",
+                "Installing…",
+                tooltip.into(),
+                spinner,
+                cx,
+            ))
+        }
+        FormatterSetup::Missing {
+            formatter,
+            output,
+            install,
+        } => {
+            let missing = missing_formatter(*formatter, output, install.as_ref());
+            let (failed, tooltip) = (missing.install_failed(), missing.tooltip());
+            let label = if failed {
+                "Install failed".to_owned()
+            } else {
+                format!("{} not installed", formatter.name())
+            };
+            let look = ButtonLook::Soft(if failed {
+                cx.theme().danger
+            } else {
+                cx.theme().warning
+            });
+            let hover = Hover::new("file-format", window, cx);
+            let document = document.clone();
+            Some(
+                Button::new("file-format")
+                    .xsmall()
+                    .cursor_pointer()
+                    .icon(Lucide::PackageX)
+                    .label(label)
+                    .tooltip(tooltip)
+                    .on_click(move |_, window, cx| open_formatter_install(&document, window, cx))
+                    .smooth_hover(look, &hover, cx)
+                    .debug_selector(|| "status-file-format-missing".into())
+                    .into_any_element(),
+            )
+        }
+    }
+}
+
+fn format_button(document: &Entity<Document>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    let d = document.read(cx);
     let runs_tools = d.runs_language_tools(cx);
     let formatting = d.formatting;
     let enabled = d.base.is_some() && !d.path_busy && !formatting && runs_tools;
     let hover = Hover::new("file-format", window, cx).enabled(enabled);
     let document = document.clone();
-    Some(
-        Button::new("file-format")
-            .xsmall()
-            .cursor_pointer()
-            .icon(Lucide::WandSparkles)
-            .accessibility_label("Format document")
-            .tooltip(if runs_tools {
-                key_hint::tooltip(
-                    "Format document",
-                    &FormatDocument,
-                    EDITOR_PANEL_CONTEXT,
-                    window,
-                )
-            } else {
-                "Formatting is off with language tools (Settings → Editor)".into()
-            })
-            .loading(formatting)
-            .disabled(!enabled)
-            .on_click(move |_, window, cx| document.update(cx, |d, cx| d.format(window, cx)))
-            .smooth_hover(ButtonLook::Ghost, &hover, cx)
-            .debug_selector(|| "status-file-format".into()),
-    )
+    Button::new("file-format")
+        .xsmall()
+        .cursor_pointer()
+        .icon(Lucide::WandSparkles)
+        .accessibility_label("Format document")
+        .tooltip(if runs_tools {
+            key_hint::tooltip(
+                "Format document",
+                &FormatDocument,
+                EDITOR_PANEL_CONTEXT,
+                window,
+            )
+        } else {
+            "Formatting is off with language tools (Settings → Editor)".into()
+        })
+        .loading(formatting)
+        .disabled(!enabled)
+        .on_click(move |_, window, cx| document.update(cx, |d, cx| d.format(window, cx)))
+        .smooth_hover(ButtonLook::Ghost, &hover, cx)
+        .debug_selector(|| "status-file-format".into())
+}
+
+fn missing_formatter<'a>(
+    formatter: hive_core::formatting::Formatter,
+    output: &'a str,
+    install: Option<&'a crate::state::documents::InstallOutcome>,
+) -> MissingTool<'a> {
+    MissingTool {
+        name: formatter.name(),
+        lookup: formatter.lookup(),
+        command: formatter.install_command(),
+        output,
+        install,
+    }
+}
+
+fn open_formatter_install(document: &Entity<Document>, window: &mut Window, cx: &mut App) {
+    let d = document.read(cx);
+    let FormatterSetup::Missing {
+        formatter,
+        output,
+        install,
+    } = &d.formatter_setup
+    else {
+        return;
+    };
+    // Owned: the dialog outlives this read of the document.
+    let (formatter, output, install) = (*formatter, output.clone(), install.clone());
+    let host = d.target.host.clone();
+    let document = document.clone();
+    missing_formatter(formatter, &output, install.as_ref()).ask(
+        &host,
+        move |window, cx| document.update(cx, |d, cx| d.install_formatter(window, cx)),
+        None,
+        window,
+        cx,
+    );
 }
 
 fn problems_button(
@@ -265,7 +352,7 @@ mod tests {
     use super::{DiagnosticCounts, change_choice, render, shows_problems};
     use crate::{
         state::{
-            documents::{Documents, LanguageStatus, OpenFile},
+            documents::{Documents, FormatterSetup, LanguageStatus, OpenFile},
             git::{FileChanges, Git},
             projects::Projects,
             store::Store,
@@ -479,5 +566,24 @@ mod tests {
         let (_, cx) = open_preview("src/analytics.js", cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(cx.debug_bounds("status-file-packages").is_none());
+    }
+
+    #[gpui::test]
+    fn a_missing_formatter_offers_its_install_in_place_of_format(cx: &mut TestAppContext) {
+        let (host, cx) = open_preview("src/analytics.js", cx);
+        host.update(cx, |host, cx| {
+            host.panel.update(cx, |panel, cx| {
+                panel.document.update(cx, |document, _| {
+                    document.formatter_setup = FormatterSetup::Missing {
+                        formatter: hive_core::formatting::Formatter::Prettier,
+                        output: "exec: prettier: not found".into(),
+                        install: None,
+                    }
+                })
+            });
+            cx.notify();
+        });
+        assert!(!shown(&host, cx).1[1], "no Format to fail again");
+        assert!(cx.debug_bounds("status-file-format-missing").is_some());
     }
 }

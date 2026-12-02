@@ -1,7 +1,31 @@
 use super::*;
+use crate::state::documents::InstallOutcome;
+use hive_core::formatting::{Failure, Formatter};
 
 const FORMAT_DISABLED: &str =
     "Formatting is off: language tools are disabled in Settings → Editor.";
+
+/// What Hive knows about the formatter a document needs.
+#[derive(Default)]
+pub(crate) enum FormatterSetup {
+    /// Nothing is known to be missing.
+    #[default]
+    Available,
+    /// The shell found no formatter: formatting fails the same way until it is installed.
+    Missing {
+        formatter: Formatter,
+        /// What the shell said it could not find.
+        output: String,
+        /// How the user's last install of it ended.
+        install: Option<InstallOutcome>,
+    },
+    /// The user asked to install it, and its installer runs; dropping the task stops it.
+    Installing {
+        formatter: Formatter,
+        output: String,
+        _installer: Task<()>,
+    },
+}
 
 impl Document {
     pub(crate) fn format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9,6 +33,7 @@ impl Document {
             || self.path_busy
             || self.base.is_none()
             || !hive_core::formatting::supported(&self.path)
+            || matches!(self.formatter_setup, FormatterSetup::Installing { .. })
         {
             return;
         }
@@ -38,18 +63,109 @@ impl Document {
                     cx.notify(); return;
                 }
                 match result {
-                    Ok(formatted) if formatted != text => {
-                        this.replace_preserving_view(formatted, window, cx);
+                    Ok(formatted) => {
+                        this.formatter_setup = FormatterSetup::Available;
+                        if formatted != text {
+                            this.replace_preserving_view(formatted, window, cx);
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) => {
                         tracing::warn!(%error, "formatting failed");
-                        this.format_error = Some(error.to_string());
+                        this.format_error = Some(this.format_failed(&error));
                     }
                 }
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+}
+
+impl Document {
+    /// Remembers a formatter the shell could not find, and says what failed.
+    fn format_failed(&mut self, error: &hive_core::formatting::Error) -> String {
+        let Failure::NotInstalled { formatter, output } = error.failure() else {
+            return error.to_string();
+        };
+        // Still missing: what the user's last install of it ended with still holds.
+        let install = match std::mem::take(&mut self.formatter_setup) {
+            FormatterSetup::Missing {
+                formatter: last,
+                install,
+                ..
+            } if last == *formatter => install,
+            _ => None,
+        };
+        self.formatter_setup = FormatterSetup::Missing {
+            formatter: *formatter,
+            output: output.clone(),
+            install,
+        };
+        format!(
+            "{} is not installed. {} Install it from the status bar.",
+            formatter.name(),
+            formatter.lookup()
+        )
+    }
+
+    /// Installs the missing formatter in the host's login environment, then formats again.
+    pub(crate) fn install_formatter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let FormatterSetup::Missing {
+            formatter, output, ..
+        } = &self.formatter_setup
+        else {
+            return;
+        };
+        let (formatter, output) = (*formatter, output.clone());
+        let (host, root) = (self.target.host.clone(), self.target.path.clone());
+        let installer = cx.spawn_in(window, async move |this, cx| {
+            let result = crate::state::file_io::run(cx.background_executor().clone(), {
+                move |cancel| hive_core::formatting::install(&host, &root, formatter, cancel)
+            })
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.formatter_installed(result, window, cx)
+            });
+        });
+        self.formatter_setup = FormatterSetup::Installing {
+            formatter,
+            output,
+            _installer: installer,
+        };
+        self.format_error = None;
+        cx.notify();
+    }
+
+    /// Where the installer's result lands; tests call it in place of a real installer.
+    pub(in crate::state::documents) fn formatter_installed(
+        &mut self,
+        result: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let FormatterSetup::Installing {
+            formatter, output, ..
+        } = std::mem::take(&mut self.formatter_setup)
+        else {
+            return;
+        };
+        let install = match result {
+            Ok(()) => InstallOutcome::Finished,
+            Err(reason) => {
+                tracing::warn!(%reason, "formatter install failed");
+                InstallOutcome::Failed(reason)
+            }
+        };
+        let finished = install == InstallOutcome::Finished;
+        // Kept until a format succeeds: a formatter still not found says it was installed.
+        self.formatter_setup = FormatterSetup::Missing {
+            formatter,
+            output,
+            install: Some(install),
+        };
+        if finished {
+            self.format(window, cx);
+        }
         cx.notify();
     }
 }

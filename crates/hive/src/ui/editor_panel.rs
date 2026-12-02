@@ -23,6 +23,7 @@ mod fade;
 #[cfg(test)]
 mod focus_tests;
 mod image_preview;
+mod install_dialog;
 mod line;
 pub(crate) use line::goto_line;
 pub(crate) mod import_menu;

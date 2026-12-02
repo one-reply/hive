@@ -14,6 +14,7 @@ mod blame;
 mod editing;
 pub(crate) use editing::Indentation;
 mod formatting;
+pub(crate) use formatting::FormatterSetup;
 mod image;
 mod io;
 mod navigation;
@@ -72,6 +73,8 @@ pub(crate) struct Document {
     pub saving: bool,
     pub formatting: bool,
     pub format_error: Option<String>,
+    /// Whether the formatter this file needs is known to be missing.
+    pub(crate) formatter_setup: FormatterSetup,
     pub(super) revision: u64,
     pub visible: bool,
     pub pinned: bool,
@@ -267,6 +270,7 @@ impl Document {
             saving: false,
             formatting: false,
             format_error: None,
+            formatter_setup: FormatterSetup::Available,
             revision: 0,
             visible: false,
             pinned: !request.preview || recovered.is_some(),
