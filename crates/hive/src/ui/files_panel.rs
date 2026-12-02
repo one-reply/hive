@@ -27,6 +27,7 @@ pub(crate) mod icons;
 mod motion;
 mod moving;
 mod pasting;
+mod replace;
 mod row;
 #[cfg(test)]
 mod rows_tests;
@@ -62,6 +63,7 @@ pub(crate) struct FilesPanel {
     synced_cursor: Option<SharedString>,
     name_input: Entity<InputState>,
     content_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
     content: content::Results,
     filtered_tree: bool,
     edit: Option<Edit>,
@@ -81,6 +83,7 @@ impl FilesPanel {
     pub fn new(files: Entity<Files>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (name_input, name_subscription) = search::input(SearchMode::Names, window, cx);
         let (content_input, content_subscription) = search::input(SearchMode::Content, window, cx);
+        let (replace_input, replace_subscription) = replace::input(window, cx);
         // A panel created while Hive is in the background must not poll until it returns.
         let window_active = window.is_window_active();
         files.update(cx, |files, cx| files.set_window_active(window_active, cx));
@@ -90,6 +93,7 @@ impl FilesPanel {
         let subscriptions = vec![
             name_subscription,
             content_subscription,
+            replace_subscription,
             cx.observe(&tree, |this, _, cx| this.tree_notified(cx)),
             cx.subscribe(&tree, |this, _, event, cx| {
                 let (path, expanded) = match event {
@@ -155,6 +159,7 @@ impl FilesPanel {
             synced_cursor: None,
             name_input,
             content_input,
+            replace_input,
             content: content::Results::new(cx),
             filtered_tree: false,
             edit: None,
@@ -513,7 +518,10 @@ impl Render for FilesPanel {
                     ),
             )
             .when(!picker, |body| body.child(self.mode_switch(cx)))
-            .child(self.search_field(available, window, cx));
+            .child(self.search_field(available, window, cx))
+            .when(content_mode && target.is_some(), |body| {
+                body.child(self.replace_field(available, window, cx))
+            });
         if content_mode && target.is_some() {
             let hover = Hover::new("content-excerpts", window, cx);
             return body

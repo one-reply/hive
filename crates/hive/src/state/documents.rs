@@ -15,6 +15,8 @@ mod gutter;
 pub(crate) mod history;
 mod language;
 mod language_features;
+mod replace;
+mod reviewed_edit;
 mod source_preview;
 mod workspace_symbols;
 pub(crate) use document::FormatterSetup;
@@ -26,6 +28,7 @@ pub(crate) use gutter::{Change, Gutter};
 pub(crate) use language::{InstallOutcome, LanguageStatus};
 pub(crate) use language_features::CallSignature;
 pub(crate) use language_features::rename::RenamePreview;
+pub(crate) use replace::ReplacePreview;
 pub(crate) use source_preview::SourcePreview;
 pub(crate) use workspace_symbols::SymbolLocation;
 

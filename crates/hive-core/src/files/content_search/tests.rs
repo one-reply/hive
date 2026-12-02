@@ -366,3 +366,50 @@ fn query_tolerates_missing_fields() {
     let query: Query = serde_json::from_str(r#"{"text":"a","future":1}"#).unwrap();
     assert_eq!(query, literal("a"));
 }
+
+fn replaced(query: &Query, text: &str, replacement: &str) -> (String, usize) {
+    let edits = Matcher::new(query).unwrap().replacements(text, replacement);
+    (apply_replacements(text, &edits), edits.len())
+}
+
+#[test]
+fn a_literal_replacement_is_inserted_as_typed() {
+    let query = literal("a.b");
+    assert_eq!(
+        replaced(&query, "a.b axb A.B", "$1 ${x}"),
+        ("$1 ${x} axb $1 ${x}".into(), 2)
+    );
+}
+
+#[test]
+fn a_pattern_replacement_expands_groups_and_keeps_unicode_and_crlf() {
+    let query = Query {
+        text: r"(\w+)=(\d+)$".into(),
+        regex: true,
+        case_sensitive: true,
+        ..Query::default()
+    };
+    assert_eq!(
+        replaced(&query, "ключ=1\r\nb=22\r\nc=x", "${2}:$1"),
+        ("1:ключ\r\n22:b\r\nc=x".into(), 2)
+    );
+}
+
+#[test]
+fn empty_matches_and_whole_word_misses_are_left_alone() {
+    let empty = Query {
+        text: "x*".into(),
+        regex: true,
+        ..Query::default()
+    };
+    assert_eq!(replaced(&empty, "abxxc", "-"), ("ab-c".into(), 1));
+    let word = Query {
+        whole_word: true,
+        ..literal("cat")
+    };
+    assert_eq!(
+        replaced(&word, "cat concat cat_", "dog"),
+        ("dog concat cat_".into(), 1)
+    );
+    assert_eq!(replaced(&literal("zz"), "", "y"), (String::new(), 0));
+}
