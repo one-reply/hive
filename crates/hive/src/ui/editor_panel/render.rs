@@ -262,6 +262,9 @@ impl Render for EditorPanel {
                         Editor::new(&editor)
                             .readonly(!ready)
                             .bordered(false)
+                            .capable_context_menu(|menu, offers, _, _| {
+                                context_menu::build(menu, offers)
+                            })
                             .size_full(),
                     )
                     .child(blame)

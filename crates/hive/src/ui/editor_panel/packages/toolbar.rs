@@ -1,4 +1,5 @@
-//! The toolbar's switch for the versions of every package.json, and its menu of package actions.
+//! The status bar's switch for the versions of every package.json, and the toolbar's menu of
+//! package actions.
 use super::*;
 use crate::ui::key_hint;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -15,16 +16,16 @@ pub(in crate::ui::editor_panel) fn toggle(cx: &mut App) {
     store.update(cx, |store, cx| store.set_files_settings(settings, cx));
 }
 
-/// The toolbar's switch for the versions, the same one Settings → Editor has.
+/// The status bar's switch for the versions, the same one Settings → Editor has.
 pub(in crate::ui::editor_panel) fn switch(
     document: &Entity<Document>,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement + use<> {
+) -> Stateful<Div> {
     let shown = document.read(cx).shows_package_versions(cx);
     let hover = Hover::new("package-versions", window, cx);
     Button::new("package-versions")
-        .small()
+        .xsmall()
         .cursor_pointer()
         .icon(Lucide::Package)
         .selected(shown)
@@ -41,6 +42,7 @@ pub(in crate::ui::editor_panel) fn switch(
         ))
         .on_click(|_, _, cx| toggle(cx))
         .smooth_hover(ButtonLook::Ghost, &hover, cx)
+        .debug_selector(|| "status-file-packages".into())
 }
 
 /// The toolbar's menu of package actions: the ones that are not about a single dependency.

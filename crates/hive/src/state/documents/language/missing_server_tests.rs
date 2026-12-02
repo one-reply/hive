@@ -1,12 +1,16 @@
 //! A worktree with no language server installed: the editor says so instead of offering a
-//! Retry that fails again at once, and checking again after an install starts the server.
+//! Retry that fails again at once, reports a failed install, and starts the server once one
+//! succeeds.
 use super::{
-    Family, LanguageStatus,
+    Family, InstallOutcome, LanguageStatus,
     trust_tests::{Opened, SERVER, Worktree, open},
 };
 use gpui::{TestAppContext, VisualTestContext};
 use gpui_kit as gpui;
-use hive_core::language_service::position;
+use hive_core::{
+    host::Host,
+    language_service::{Error, position},
+};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -33,7 +37,9 @@ fn settled(opened: &Opened, cx: &mut VisualTestContext) -> LanguageStatus {
 }
 
 #[gpui::test]
-fn a_server_that_is_not_installed_says_so_and_starts_once_it_is(cx: &mut TestAppContext) {
+fn a_missing_server_reports_a_failed_install_and_starts_after_one_succeeds(
+    cx: &mut TestAppContext,
+) {
     // Session events come from the server's own thread, as in the app.
     cx.executor().allow_parking();
     let worktree = Worktree::new("missing-server");
@@ -53,6 +59,28 @@ fn a_server_that_is_not_installed_says_so_and_starts_once_it_is(cx: &mut TestApp
     };
     assert_eq!(family, Family::TypeScript);
     assert!(output.contains(&node), "{output}");
+    let session = cx.read(|cx| opened.document.read(cx).language.clone().unwrap());
+
+    // An installer that fails leaves the server missing and says why.
+    let refused = "exit status 243: npm error code EACCES".to_owned();
+    session.update(cx, |session, cx| {
+        session.installed(
+            Err(Error::Install {
+                host: Host::Local,
+                family,
+                message: refused.clone(),
+            }),
+            cx,
+        )
+    });
+    assert_eq!(
+        settled(&opened, cx),
+        LanguageStatus::NotInstalled {
+            family,
+            output: output.clone(),
+            install: Some(InstallOutcome::Failed(refused)),
+        }
+    );
 
     // Installed now: answers `initialize`, then reads until Hive stops it. Not `exec cat`:
     // the shell keeps its stdout open, since a closed one is a server that stopped.
@@ -67,9 +95,10 @@ fn a_server_that_is_not_installed_says_so_and_starts_once_it_is(cx: &mut TestApp
         ),
     )
     .unwrap();
-    let session = cx.read(|cx| opened.document.read(cx).language.clone().unwrap());
-    session.update(cx, |session, cx| session.retry(cx));
+    // One that succeeds starts the server, and the failure before it no longer shows.
+    session.update(cx, |session, cx| session.installed(Ok(()), cx));
     assert_eq!(settled(&opened, cx), LanguageStatus::Ready);
+    assert!(cx.read(|cx| session.read(cx).install.outcome().is_none()));
     worktree.assert_ran(SERVER);
     // The new server has the open buffer, so editor features work without reopening it.
     let uri = position::uri(&worktree.root.join("a.ts")).unwrap();

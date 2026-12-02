@@ -62,7 +62,8 @@ impl LanguageSession {
         cx.notify();
     }
 
-    fn installed(&mut self, result: Result<(), Error>, cx: &mut Context<Self>) {
+    /// Where the installer's result lands; tests call it in place of a real installer.
+    pub(super) fn installed(&mut self, result: Result<(), Error>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => {
                 // Kept until the server starts: if it is still not found, the user learns

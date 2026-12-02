@@ -1,8 +1,9 @@
-//! The editor header bar: compact file/symbol breadcrumbs on the left, then the actions on the
-//! document. The file's problems, language server and Git changes live in the status bar
-//! (`status`), which shows them only for a file that has them.
+//! The editor header bar: compact file/symbol breadcrumbs, then the controls of what kind of
+//! file this is (the package actions of a `package.json`, Preview and Code of an SVG).
+//! Everything about the file's tools (problems, language server, dependency versions, Format,
+//! Git changes) is in the status bar (`status`); Prepare agent draft is in the editor's
+//! context menu.
 use super::*;
-use crate::ui::key_hint;
 
 const SEGMENT_GAP: Pixels = px(2.);
 const SEGMENT_TRACK_PADDING: Pixels = px(2.);
@@ -13,10 +14,9 @@ pub(super) fn render(
     cx: &mut Context<EditorPanel>,
 ) -> impl IntoElement + use<> {
     let document = panel.document.read(cx);
-    let raster = document.content.is_raster();
     let breadcrumbs = navigation::breadcrumbs(document, cx);
     let ready = document.base.is_some() && !document.path_busy;
-    let actions = (!raster).then(|| code_actions(&panel.document, ready, window, cx));
+    let controls = file_controls(&panel.document, ready, window, cx);
 
     h_flex()
         .id("file-toolbar")
@@ -34,86 +34,36 @@ pub(super) fn render(
         .border_b_1()
         .border_color(cx.theme().border)
         .child(breadcrumbs)
-        .children(actions)
+        .children(controls)
 }
 
-fn code_actions(
+/// `None` for a file that is not a manifest or an SVG.
+fn file_controls(
     document: &Entity<Document>,
     ready: bool,
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
-) -> Div {
+) -> Option<Div> {
     let d = document.read(cx);
     let packages = d.is_package_manifest();
     let svg_mode = match d.content {
         Content::Svg { mode, .. } => Some(mode),
         _ => None,
     };
-    let supports_format = hive_core::formatting::supported(&d.path);
-    let runs_tools = d.runs_language_tools(cx);
-    let formatting = d.formatting;
-    let format_enabled = ready && !formatting && runs_tools;
-    let selected = !d.editor.read(cx).selected_range().is_empty();
-    let hover = Hover::new("selection-agent", window, cx).enabled(selected);
-    h_flex()
-        .debug_selector(|| "editor-toolbar-actions".into())
-        .flex_none()
-        .gap_1()
-        .child(
-            Button::new("selection-agent")
-                .small()
-                .cursor_pointer()
-                .icon(Lucide::BotMessageSquare)
-                .accessibility_label("Prepare agent draft from selection")
-                .tooltip(if selected {
-                    key_hint::tooltip(
-                        "Prepare agent draft from selection",
-                        &SelectionToAgent,
-                        EDITOR_PANEL_CONTEXT,
-                        window,
-                    )
-                } else {
-                    "Select code to prepare an agent draft".into()
-                })
-                .disabled(!selected)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    agent_context::open(&this.document, window, cx)
-                }))
-                .smooth_hover(ButtonLook::Ghost, &hover, cx),
-        )
-        .when(supports_format, |row| {
-            let hover = Hover::new("file-format", window, cx).enabled(format_enabled);
-            row.child(
-                Button::new("file-format")
-                    .small()
-                    .cursor_pointer()
-                    .icon(Lucide::WandSparkles)
-                    .accessibility_label("Format document")
-                    .tooltip(if runs_tools {
-                        key_hint::tooltip(
-                            "Format document",
-                            &FormatDocument,
-                            EDITOR_PANEL_CONTEXT,
-                            window,
-                        )
-                    } else {
-                        "Formatting is off with language tools (Settings → Editor)".into()
-                    })
-                    .loading(formatting)
-                    .disabled(!format_enabled)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.document.update(cx, |d, cx| d.format(window, cx))
-                    }))
-                    .smooth_hover(ButtonLook::Ghost, &hover, cx),
-            )
-        })
-        .when(packages, |row| {
-            row.child(packages::switch(document, window, cx))
-                .child(packages::actions(document, cx))
-        })
-        .when_some(svg_mode, |row, mode| {
-            row.child(svg_mode_switch(mode, ready, window, cx))
-        })
+    if !packages && svg_mode.is_none() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .debug_selector(|| "editor-toolbar-actions".into())
+            .flex_none()
+            .gap_1()
+            .items_center()
+            .when(packages, |row| row.child(packages::actions(document, cx)))
+            .when_some(svg_mode, |row, mode| {
+                row.child(svg_mode_switch(mode, ready, window, cx))
+            }),
+    )
 }
 
 fn svg_mode_switch(
@@ -195,15 +145,17 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn document_actions_stay_visible_when_a_long_path_wraps_above_them(cx: &mut TestAppContext) {
+    fn open<'a>(
+        path: &'static str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ToolbarHost>, &'a mut gpui::VisualTestContext) {
         cx.update(gpui::init);
         let store = cx.new(Store::with_held_recovery);
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let git = cx.new(|cx| Git::new(projects, cx));
         let documents = cx.new(|cx| Documents::new(store, Default::default(), cx));
-        let (host, cx) = cx.add_window_view(|window, cx| {
-            let path = Path::new("packages/analytics/src/reporting/helpers/usage.js");
+        cx.add_window_view(|window, cx| {
+            let path = Path::new(path);
             let request = OpenFile {
                 target: Target {
                     host: Host::Local,
@@ -215,15 +167,9 @@ mod tests {
                 preview: true,
                 placement: Default::default(),
             };
-            let base = Snapshot::parse(path, b"export function track() {}\n").unwrap();
+            let base = Snapshot::parse(path, b"{}\n").unwrap();
             let document = documents.update(cx, |documents, cx| {
-                documents.open_edited_for_test(
-                    request,
-                    base,
-                    "export function track() {\n  return 1;\n}\n",
-                    window,
-                    cx,
-                )
+                documents.open_edited_for_test(request, base, "{ }\n", window, cx)
             });
             ToolbarHost {
                 width: px(1000.),
@@ -231,7 +177,19 @@ mod tests {
                     EditorPanel::with_document(document, git, WeakEntity::new_invalid(), window, cx)
                 }),
             }
-        });
+        })
+    }
+
+    #[gpui::test]
+    fn a_source_file_shows_only_its_path(cx: &mut TestAppContext) {
+        let (_, cx) = open("src/reporting/usage.js", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("editor-toolbar-actions").is_none());
+    }
+
+    #[gpui::test]
+    fn manifest_controls_stay_visible_when_a_long_path_wraps_above_them(cx: &mut TestAppContext) {
+        let (host, cx) = open("packages/analytics/src/reporting/helpers/package.json", cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let wide = cx.debug_bounds("editor-toolbar-actions").unwrap();
         assert!(wide.left() > px(192.), "beside the breadcrumbs");

@@ -1,6 +1,6 @@
 //! The status bar's controls for the file on screen: its problems, its language server when that
-//! needs the user, and its Git changes. Each shows only for a file that has it, so a terminal,
-//! a diff or a file no server handles leaves the bar to the workspace controls.
+//! needs the user, the dependency versions of a `package.json`, Format and its Git changes. Each shows only for a file that has it, so a
+//! terminal, a diff or a file no tool handles leaves the bar to the workspace controls.
 use super::*;
 use crate::state::documents::LanguageStatus;
 use crate::state::excerpts::Query;
@@ -68,8 +68,18 @@ pub(crate) fn render(
     };
     let problems = shows_problems(&status).then(|| problems_button(&document, counts, window, cx));
     let tools = language_tools::control(status, &document, spinner, window, cx);
+    let versions = document
+        .read(cx)
+        .is_package_manifest()
+        .then(|| packages::switch(&document, window, cx));
+    let format = format_button(&document, window, cx);
     let changes = change_choice(changes).map(|choose| changes_button(panel, choose, window, cx));
-    if problems.is_none() && tools.is_none() && changes.is_none() {
+    if problems.is_none()
+        && tools.is_none()
+        && versions.is_none()
+        && format.is_none()
+        && changes.is_none()
+    {
         return None;
     }
     Some(
@@ -79,8 +89,50 @@ pub(crate) fn render(
             .items_center()
             .children(problems)
             .children(tools)
+            .children(versions)
+            .children(format)
             .children(changes)
             .into_any_element(),
+    )
+}
+
+/// Format, for a file a formatter handles; disabled while the file loads or formats, and while
+/// language tools are off, since formatters run code the worktree controls too.
+fn format_button(
+    document: &Entity<Document>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Stateful<Div>> {
+    let d = document.read(cx);
+    if !hive_core::formatting::supported(&d.path) {
+        return None;
+    }
+    let runs_tools = d.runs_language_tools(cx);
+    let formatting = d.formatting;
+    let enabled = d.base.is_some() && !d.path_busy && !formatting && runs_tools;
+    let hover = Hover::new("file-format", window, cx).enabled(enabled);
+    let document = document.clone();
+    Some(
+        Button::new("file-format")
+            .xsmall()
+            .cursor_pointer()
+            .icon(Lucide::WandSparkles)
+            .accessibility_label("Format document")
+            .tooltip(if runs_tools {
+                key_hint::tooltip(
+                    "Format document",
+                    &FormatDocument,
+                    EDITOR_PANEL_CONTEXT,
+                    window,
+                )
+            } else {
+                "Formatting is off with language tools (Settings → Editor)".into()
+            })
+            .loading(formatting)
+            .disabled(!enabled)
+            .on_click(move |_, window, cx| document.update(cx, |d, cx| d.format(window, cx)))
+            .smooth_hover(ButtonLook::Ghost, &hover, cx)
+            .debug_selector(|| "status-file-format".into()),
     )
 }
 
@@ -348,11 +400,12 @@ mod tests {
         })
     }
 
-    /// Whether the bar shows anything, then Problems, Show changes and the side chooser.
-    fn shown(host: &Entity<StatusHost>, cx: &mut gpui::VisualTestContext) -> (bool, [bool; 3]) {
+    /// Whether the bar shows anything, then Problems, Format, Show changes and the side chooser.
+    fn shown(host: &Entity<StatusHost>, cx: &mut gpui::VisualTestContext) -> (bool, [bool; 4]) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let controls = [
             "status-file-problems",
+            "status-file-format",
             "status-file-changes",
             "status-file-sources",
         ]
@@ -372,17 +425,20 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_file_no_server_handles_shows_only_its_git_changes(cx: &mut TestAppContext) {
+    fn a_file_no_tool_handles_shows_only_its_git_changes(cx: &mut TestAppContext) {
         let (host, cx) = open_preview("notes.txt", cx);
         assert_eq!(
             shown(&host, cx),
-            (false, [false; 3]),
+            (false, [false; 4]),
             "a clean file shows nothing"
         );
         for (changes, expected) in [
-            (FileChanges::One, (true, [false, true, false])),
-            (FileChanges::StagedAndUnstaged, (true, [false, true, true])),
-            (FileChanges::Unknown, (false, [false; 3])),
+            (FileChanges::One, (true, [false, false, true, false])),
+            (
+                FileChanges::StagedAndUnstaged,
+                (true, [false, false, true, true]),
+            ),
+            (FileChanges::Unknown, (false, [false; 4])),
         ] {
             set_changes(&host, changes, cx);
             assert_eq!(shown(&host, cx), expected, "{changes:?}");
@@ -390,7 +446,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_source_file_in_preview_offers_its_language_tools_without_problems(
+    fn a_source_file_in_preview_offers_format_and_its_language_tools_without_problems(
         cx: &mut TestAppContext,
     ) {
         let (host, cx) = open_preview("src/analytics.js", cx);
@@ -404,6 +460,24 @@ mod tests {
                 .language_status(cx)),
             LanguageStatus::Preview
         );
-        assert_eq!(shown(&host, cx), (true, [false; 3]), "only Start tools");
+        assert_eq!(
+            shown(&host, cx),
+            (true, [false, true, false, false]),
+            "Start tools and Format"
+        );
+    }
+
+    #[gpui::test]
+    fn only_a_package_manifest_offers_its_dependency_versions(cx: &mut TestAppContext) {
+        let (_, cx) = open_preview("web/package.json", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("status-file-packages").is_some());
+    }
+
+    #[gpui::test]
+    fn a_source_file_offers_no_dependency_versions(cx: &mut TestAppContext) {
+        let (_, cx) = open_preview("src/analytics.js", cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(cx.debug_bounds("status-file-packages").is_none());
     }
 }

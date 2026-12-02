@@ -1,0 +1,147 @@
+//! The editor's right-click menu: Prepare Agent Draft above the editing items, each with its
+//! icon. The editing items keep gpui-component's rules for when they are available.
+use super::*;
+use gpui_kit::base::input::{self as base_input, InputContextMenuCapabilities};
+use gpui_kit::component::native_menu::NativeMenu;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Item {
+    AgentDraft,
+    Definition,
+    CodeActions,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl Item {
+    fn label(self) -> &'static str {
+        match self {
+            // The ellipsis: a dialog asks for the task before anything is sent.
+            Self::AgentDraft => "Prepare Agent Draft…",
+            Self::Definition => "Go to Definition",
+            Self::CodeActions => "Show Code Actions",
+            Self::Cut => "Cut",
+            Self::Copy => "Copy",
+            Self::Paste => "Paste",
+            Self::SelectAll => "Select All",
+        }
+    }
+
+    fn icon(self) -> Lucide {
+        match self {
+            Self::AgentDraft => Lucide::BotMessageSquare,
+            Self::Definition => Lucide::SquareArrowOutUpRight,
+            Self::CodeActions => Lucide::Lightbulb,
+            Self::Cut => Lucide::Scissors,
+            Self::Copy => Lucide::Copy,
+            Self::Paste => Lucide::ClipboardPaste,
+            Self::SelectAll => Lucide::SquareDashed,
+        }
+    }
+
+    fn action(self) -> Box<dyn Action> {
+        match self {
+            Self::AgentDraft => Box::new(SelectionToAgent),
+            Self::Definition => Box::new(base_input::GoToDefinition),
+            Self::CodeActions => Box::new(base_input::ToggleCodeActions),
+            Self::Cut => Box::new(base_input::Cut),
+            Self::Copy => Box::new(base_input::Copy),
+            Self::Paste => Box::new(base_input::Paste),
+            Self::SelectAll => Box::new(base_input::SelectAll),
+        }
+    }
+}
+
+/// The menu for what the editor offers now, in order: `None` is a separator, the flag says
+/// whether the item is available.
+fn entries(offers: &InputContextMenuCapabilities) -> Vec<Option<(Item, bool)>> {
+    let enabled = !offers.is_disabled();
+    // A read-only editor still navigates the code; it only refuses to change the text.
+    let editable = enabled && !offers.is_readonly();
+    let copyable = offers.is_copyable();
+    let mut entries = vec![Some((Item::AgentDraft, offers.has_selection())), None];
+    if offers.is_code_editor() {
+        entries.extend([
+            Some((Item::Definition, enabled && offers.has_definition())),
+            Some((Item::CodeActions, editable && offers.has_code_actions())),
+            None,
+        ]);
+    }
+    entries.extend([
+        Some((Item::Cut, editable && copyable)),
+        Some((Item::Copy, copyable)),
+        // Offered whenever the text can change; an empty clipboard pastes nothing.
+        Some((Item::Paste, editable)),
+        None,
+        Some((Item::SelectAll, true)),
+    ]);
+    entries
+}
+
+pub(super) fn build(menu: NativeMenu, offers: &InputContextMenuCapabilities) -> NativeMenu {
+    entries(offers)
+        .into_iter()
+        .fold(menu, |menu, entry| match entry {
+            None => menu.separator(),
+            Some((item, enabled)) => {
+                menu.menu_with_icon_disabled(item.label(), item.icon(), !enabled, item.action())
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InputContextMenuCapabilities, Item, entries};
+
+    fn available(offers: InputContextMenuCapabilities) -> Vec<Item> {
+        entries(&offers)
+            .into_iter()
+            .flatten()
+            .filter_map(|(item, enabled)| enabled.then_some(item))
+            .collect()
+    }
+
+    #[test]
+    fn the_agent_draft_comes_first_and_needs_a_selection() {
+        let editor = InputContextMenuCapabilities::new().code_editor(true);
+        let order: Vec<_> = entries(&editor)
+            .into_iter()
+            .map(|entry| entry.map(|(item, _)| item))
+            .collect();
+        use Item::*;
+        assert_eq!(
+            order,
+            [
+                Some(AgentDraft),
+                None,
+                Some(Definition),
+                Some(CodeActions),
+                None,
+                Some(Cut),
+                Some(Copy),
+                Some(Paste),
+                None,
+                Some(SelectAll)
+            ]
+        );
+        assert_eq!(available(editor), [Paste, SelectAll]);
+        assert_eq!(
+            available(editor.selection(true)),
+            [AgentDraft, Cut, Copy, Paste, SelectAll]
+        );
+    }
+
+    #[test]
+    fn a_read_only_editor_navigates_and_copies_but_changes_nothing() {
+        use Item::*;
+        let offers = InputContextMenuCapabilities::new()
+            .code_editor(true)
+            .readonly(true)
+            .selection(true)
+            .go_to_definition(true)
+            .code_actions(true);
+        assert_eq!(available(offers), [AgentDraft, Definition, Copy, SelectAll]);
+    }
+}

@@ -17,7 +17,12 @@ use crate::{IconName, Size};
 use crate::{RoleOverride, Selectable, StyledExt, h_flex};
 use crate::{Sizable, StyleSized};
 use gpui_base::InputBase as BaseInput;
+use gpui_base::input::InputContextMenuCapabilities;
 use rust_i18n::t;
+
+/// Builds a context menu from what the input can offer.
+type CapableContextMenu =
+    dyn Fn(NativeMenu, &InputContextMenuCapabilities, &mut Window, &mut App) -> NativeMenu;
 
 use super::state::{TextInputState, sync_focused_input_registry};
 use super::{InputContentType, InputState, sync_native_content_type};
@@ -159,6 +164,9 @@ pub struct Input {
     /// If set, this overrides the built-in context menu.
     context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
 
+    /// Like `context_menu_builder`, given what the input can offer.
+    capable_context_menu: Option<Rc<CapableContextMenu>>,
+
     /// An optional paste handler. If set, it is invoked with the clipboard item
     /// before the default text insertion. Return `true` if handled.
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
@@ -266,6 +274,7 @@ impl Input {
             accessibility_id: None,
             aria_label: None,
             context_menu_builder: None,
+            capable_context_menu: None,
             paste_handler: None,
             token_renderer: None,
             token_click_listener: None,
@@ -394,6 +403,19 @@ impl Input {
         f: impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static,
     ) -> Self {
         self.context_menu_builder = Some(Rc::new(f));
+        self
+    }
+
+    /// Replaces the built-in context menu like [`Self::context_menu`], with what
+    /// the input can offer: a selection to copy, whether it is read-only, a
+    /// definition or code actions at the cursor. The built-in menu's items keep
+    /// their rules when the caller adds its own around them.
+    pub fn capable_context_menu(
+        mut self,
+        f: impl Fn(NativeMenu, &InputContextMenuCapabilities, &mut Window, &mut App) -> NativeMenu
+        + 'static,
+    ) -> Self {
+        self.capable_context_menu = Some(Rc::new(f));
         self
     }
 
@@ -615,10 +637,13 @@ impl RenderOnce for Input {
         state.set_readonly(self.readonly, cx);
         state.set_text_align(text_align, cx);
         let custom = self.context_menu_builder.clone();
+        let capable = self.capable_context_menu.clone();
         state.on_context_menu(
             Rc::new(move |_, capabilities, position, window, cx| {
                 let menu = if let Some(custom) = custom.as_ref() {
                     custom(NativeMenu::new(), window, cx)
+                } else if let Some(build) = capable.as_ref() {
+                    build(NativeMenu::new(), &capabilities, window, cx)
                 } else {
                     let enabled = !capabilities.is_disabled();
                     // A read-only input can still navigate the code, it only

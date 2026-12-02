@@ -239,7 +239,8 @@ fn open_install(document: &Entity<Document>, window: &mut Window, cx: &mut App) 
                     .rounded(cx.theme().radius)
                     .bg(cx.theme().muted)
                     .font_family(cx.theme().mono_font_family.clone())
-                    .text_sm()
+                    // Small enough that the npm command fits the dialog on one line.
+                    .text_xs()
                     .child(family.install_command()),
             )
             .on_ok(move |_, _, cx| {

@@ -17,6 +17,7 @@ mod actions;
 mod agent_context;
 mod blame;
 pub(crate) mod close;
+mod context_menu;
 mod editing;
 mod fade;
 #[cfg(test)]
