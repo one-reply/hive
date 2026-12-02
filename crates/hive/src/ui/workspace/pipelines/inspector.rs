@@ -295,10 +295,19 @@ fn section_title(icon: Lucide, title: &'static str, cx: &App) -> Div {
         .child(heading(title).flex_1())
 }
 
-/// A label above its control: the panel is too narrow for both on one line.
-fn setting(label: &'static str, value: AnyElement, cx: &App) -> Div {
+/// A label above its control: the panel is too narrow for both on one line. The icon
+/// tells the fields apart at a glance, before their labels are read.
+fn setting(icon: Lucide, label: &'static str, value: AnyElement, cx: &App) -> Div {
+    let label = h_flex()
+        .gap_1p5()
+        .child(
+            Icon::new(icon)
+                .size_3()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(subtle(label, cx));
     v_flex()
         .gap_1p5()
-        .child(subtle(label, cx))
+        .child(label)
         .child(div().w_full().min_w_0().child(value))
 }
