@@ -10,8 +10,6 @@ use std::rc::Rc;
 const DISABLED: &str = "Language servers and formatters are off. They run code the worktree \
                         controls: node_modules binaries, build scripts, proc macros. Click to \
                         turn them on for all worktrees (Settings → Editor).";
-const PREVIEW: &str =
-    "Preview tabs start no language server. Click to keep this tab open and start one.";
 const SPINNER_SIZE: Rems = rems(13. / 16.);
 const STATUS_BACKGROUND: f32 = 0.1;
 const STATUS_BORDER: f32 = 0.2;
@@ -20,7 +18,6 @@ const STATUS_BORDER: f32 = 0.2;
 enum Action {
     Retry,
     Enable,
-    Keep,
     /// Asks whether to install the missing server.
     Install,
 }
@@ -74,13 +71,6 @@ fn render_status(
             Action::Enable,
             Lucide::Power,
             ButtonLook::Ghost,
-        ),
-        LanguageStatus::Preview => (
-            "Start tools",
-            PREVIEW.into(),
-            Action::Keep,
-            Lucide::Play,
-            ButtonLook::Soft(theme.info),
         ),
         LanguageStatus::NotInstalled {
             family,
@@ -183,7 +173,6 @@ fn run(action: Action, document: &Entity<Document>, window: &mut Window, cx: &mu
             settings.language_tools = true;
             store.update(cx, |store, cx| store.set_files_settings(settings, cx));
         }
-        Action::Keep => document.update(cx, |document, cx| document.pin(cx)),
         Action::Install => open_install(document, window, cx),
     }
 }
@@ -257,7 +246,6 @@ mod tests {
         assert!(cx.debug_bounds("tool-control").is_none());
         for (status, action) in [
             (LanguageStatus::Disabled, Some(Action::Enable)),
-            (LanguageStatus::Preview, Some(Action::Keep)),
             (
                 LanguageStatus::Failed("server exited".into()),
                 Some(Action::Retry),

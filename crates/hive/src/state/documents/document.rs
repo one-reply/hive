@@ -363,14 +363,12 @@ impl Document {
         )
     }
 
-    /// The user keeps this tab: the next opened file no longer replaces it, and it may
-    /// start language tools, which a preview never does.
+    /// The user keeps this tab: the next opened file no longer replaces it.
     pub(crate) fn pin(&mut self, cx: &mut Context<Self>) {
         if self.pinned {
             return;
         }
         self.pinned = true;
-        self.request_language(cx);
         cx.notify();
     }
 
