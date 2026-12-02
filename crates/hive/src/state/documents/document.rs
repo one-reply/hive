@@ -301,9 +301,9 @@ impl Document {
         self.editor.read(cx).text().to_string()
     }
 
-    pub(crate) fn selection_draft(&self, cx: &App) -> Option<String> {
+    pub(crate) fn selection_draft(&self, cx: &App) -> Option<hive_core::agent::draft::Selection> {
         let editor = self.editor.read(cx);
-        hive_core::agent::draft::selection(
+        hive_core::agent::draft::Selection::new(
             &self.target.host,
             &self.target.path,
             &self.path,
