@@ -54,6 +54,7 @@ fn mount<'a>(
             last_version: 0,
             documents: Default::default(),
             unsent: Default::default(),
+            install: Default::default(),
             _events: None,
             _resync: None,
         });

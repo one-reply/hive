@@ -72,6 +72,7 @@ impl ProjectCenter {
                 workspace.save_center(&project, window, cx);
                 if shown {
                     workspace.sync_git_file(cx);
+                    workspace.sync_status_file(cx);
                 }
             }
         });

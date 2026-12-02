@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub mod edits;
 mod events;
 mod input;
+mod install;
 pub mod markdown;
 mod paths;
 pub mod position;
@@ -14,6 +15,8 @@ mod tests;
 mod wire;
 mod worker;
 pub mod workspace_edits;
+
+pub use install::install;
 
 use lsp_types::{
     PublishDiagnosticsParams, ServerCapabilities, notification::Notification,
@@ -266,16 +269,20 @@ impl Family {
         }
     }
 
-    /// Where Hive looks for [`Self::server`], and the command that installs it there.
-    pub fn install_hint(self) -> &'static str {
+    /// Where Hive looks for [`Self::server`].
+    pub fn lookup(self) -> &'static str {
         match self {
-            Self::TypeScript => {
-                "Hive looks in the worktree's node_modules/.bin, then on PATH. Install it with \
-                 `npm install --global typescript-language-server typescript`."
-            }
-            Self::Rust => {
-                "Hive looks on PATH. Install it with `rustup component add rust-analyzer`."
-            }
+            Self::TypeScript => "Hive looks in the worktree's node_modules/.bin, then on PATH.",
+            Self::Rust => "Hive looks on PATH.",
+        }
+    }
+
+    /// The shell command that installs [`Self::server`] where [`Self::lookup`] finds it, for
+    /// every worktree of the host: a project's own `node_modules` is not Hive's to change.
+    pub fn install_command(self) -> &'static str {
+        match self {
+            Self::TypeScript => "npm install --global typescript-language-server typescript",
+            Self::Rust => "rustup component add rust-analyzer",
         }
     }
 
@@ -316,6 +323,16 @@ pub enum Error {
         family: Family,
         /// What the shell said it could not find.
         output: String,
+    },
+    /// Installing a missing server failed; the message ends with what the installer said.
+    #[error("Installing {} on {host:?} failed: {message}", .family.server())]
+    Install {
+        /// Host the installer ran on.
+        host: Host,
+        /// The server it was asked to install.
+        family: Family,
+        /// Why it failed: a status and the installer's last lines.
+        message: String,
     },
     /// Malformed or oversized input from the server.
     #[error("Invalid language-server message: {0}")]

@@ -152,7 +152,6 @@ impl Render for EditorPanel {
                 cx.listener(|this, _: &CloseFile, window, cx| this.request_close(window, cx)),
             )
             .child(toolbar);
-        self.tools_spinner.keep_ticking(cx);
         if packages {
             body = body.on_action(|_: &TogglePackageVersions, _, cx| packages::toggle(cx));
         }

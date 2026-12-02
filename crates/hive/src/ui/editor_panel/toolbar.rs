@@ -1,34 +1,11 @@
-//! The editor header bar: compact file/symbol breadcrumbs on the left and grouped status and
-//! document actions on the right.
+//! The editor header bar: compact file/symbol breadcrumbs on the left, then the actions on the
+//! document. The file's problems, language server and Git changes live in the status bar
+//! (`status`), which shows them only for a file that has them.
 use super::*;
-use crate::ui::{count, key_hint};
-use lsp_types::{Diagnostic, DiagnosticSeverity};
+use crate::ui::key_hint;
 
-const DIVIDER_HEIGHT: Pixels = px(14.);
-const SEVERITY_ICON_SIZE: Rems = rems(13. / 16.);
 const SEGMENT_GAP: Pixels = px(2.);
 const SEGMENT_TRACK_PADDING: Pixels = px(2.);
-const SPLIT_BORDER_OPACITY: f32 = 0.65;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct DiagnosticCounts {
-    errors: usize,
-    warnings: usize,
-}
-
-impl DiagnosticCounts {
-    fn from_diagnostics(diagnostics: &[Diagnostic]) -> Self {
-        let mut counts = Self::default();
-        for diagnostic in diagnostics {
-            match diagnostic.severity {
-                Some(DiagnosticSeverity::ERROR) => counts.errors += 1,
-                Some(DiagnosticSeverity::WARNING) => counts.warnings += 1,
-                _ => {}
-            }
-        }
-        counts
-    }
-}
 
 pub(super) fn render(
     panel: &EditorPanel,
@@ -36,36 +13,10 @@ pub(super) fn render(
     cx: &mut Context<EditorPanel>,
 ) -> impl IntoElement + use<> {
     let document = panel.document.read(cx);
-    let diagnostics = DiagnosticCounts::from_diagnostics(&document.diagnostics);
     let raster = document.content.is_raster();
     let breadcrumbs = navigation::breadcrumbs(document, cx);
     let ready = document.base.is_some() && !document.path_busy;
-    let status = h_flex()
-        .flex_none()
-        .gap_1()
-        .child(problems_button(diagnostics, window, cx))
-        .children(language_tools::control(
-            &panel.document,
-            &panel.tools_spinner,
-            window,
-            cx,
-        ));
-    let actions = h_flex()
-        .max_w_full()
-        .flex_wrap()
-        .gap_1()
-        .items_center()
-        .child(status)
-        .when(!raster, |actions| {
-            actions.child(code_actions(&panel.document, ready, window, cx))
-        })
-        .child(
-            h_flex()
-                .flex_none()
-                .gap_1()
-                .child(divider(cx))
-                .child(changes_button(panel.changes, window, cx)),
-        );
+    let actions = (!raster).then(|| code_actions(&panel.document, ready, window, cx));
 
     h_flex()
         .id("file-toolbar")
@@ -83,7 +34,7 @@ pub(super) fn render(
         .border_b_1()
         .border_color(cx.theme().border)
         .child(breadcrumbs)
-        .child(actions)
+        .children(actions)
 }
 
 fn code_actions(
@@ -105,9 +56,9 @@ fn code_actions(
     let selected = !d.editor.read(cx).selected_range().is_empty();
     let hover = Hover::new("selection-agent", window, cx).enabled(selected);
     h_flex()
+        .debug_selector(|| "editor-toolbar-actions".into())
         .flex_none()
         .gap_1()
-        .child(divider(cx))
         .child(
             Button::new("selection-agent")
                 .small()
@@ -165,125 +116,6 @@ fn code_actions(
         })
 }
 
-fn changes_button(changes: FileChanges, window: &mut Window, cx: &mut Context<EditorPanel>) -> Div {
-    let changed = changes != FileChanges::Clean;
-    let choose = matches!(
-        changes,
-        FileChanges::StagedAndUnstaged | FileChanges::Unknown
-    );
-    let main_hover = Hover::new("file-changes", window, cx).enabled(changed);
-    let sources_hover = Hover::new("file-sources", window, cx).enabled(choose);
-    let border = cx.theme().border.opacity(SPLIT_BORDER_OPACITY);
-    h_flex()
-        .debug_selector(|| "editor-toolbar-changes".into())
-        .flex_none()
-        .rounded(cx.theme().radius)
-        .border_1()
-        .border_color(if changed {
-            border
-        } else {
-            cx.theme().transparent
-        })
-        .child(
-            Button::new("file-changes")
-                .small()
-                .cursor_pointer()
-                .rounded_r(px(0.))
-                .icon(Lucide::GitCompareArrows)
-                .accessibility_label("Show changes")
-                .tooltip("Show changes")
-                .disabled(!changed)
-                .on_click(cx.listener(|this, _, window, cx| this.show_changes(false, window, cx)))
-                .smooth_hover(ButtonLook::Ghost, &main_hover, cx),
-        )
-        .when(changed, |split| {
-            split.child(div().flex_none().w_px().h(DIVIDER_HEIGHT).bg(border))
-        })
-        .child(
-            Button::new("file-sources")
-                .small()
-                .cursor_pointer()
-                .rounded_l(px(0.))
-                .icon(Lucide::ChevronDown)
-                .accessibility_label("Choose change source")
-                .tooltip("Choose unstaged or staged changes")
-                .disabled(!choose)
-                .on_click(cx.listener(|this, _, window, cx| this.show_changes(true, window, cx)))
-                .smooth_hover(ButtonLook::Ghost, &sources_hover, cx),
-        )
-}
-
-fn problems_button(
-    counts: DiagnosticCounts,
-    window: &mut Window,
-    cx: &mut Context<EditorPanel>,
-) -> Stateful<Div> {
-    let hover = Hover::new("editor-problems", window, cx);
-    let theme = cx.theme();
-    let button = Button::new("editor-problems")
-        .small()
-        .cursor_pointer()
-        .on_click(cx.listener(|this, _, window, cx| {
-            let target = this.document.read(cx).target.clone();
-            crate::ui::excerpts::open(crate::state::excerpts::Query::Problems, target, window, cx);
-        }));
-    let (button, look, tooltip) = if counts == DiagnosticCounts::default() {
-        (
-            button
-                .icon(Icon::new(Lucide::CircleAlert).text_color(theme.muted_foreground))
-                .label("Problems"),
-            ButtonLook::Ghost,
-            "Problems in this worktree".to_owned(),
-        )
-    } else {
-        let summary = format!(
-            "Problems in this file ({}, {})",
-            count::counted(counts.errors, "error", "errors"),
-            count::counted(counts.warnings, "warning", "warnings")
-        );
-        let button = button
-            .accessibility_label(summary.clone())
-            .when(counts.errors > 0, |button| {
-                button.child(severity_count(Lucide::CircleX, counts.errors, theme.danger))
-            })
-            .when(counts.warnings > 0, |button| {
-                button.child(severity_count(
-                    Lucide::TriangleAlert,
-                    counts.warnings,
-                    theme.warning,
-                ))
-            });
-        let accent = if counts.errors > 0 {
-            theme.danger
-        } else {
-            theme.warning
-        };
-        (
-            button,
-            ButtonLook::Soft(accent),
-            format!("{summary}. Show worktree problems"),
-        )
-    };
-    button
-        .tooltip(key_hint::tooltip(
-            &tooltip,
-            &ShowProblems,
-            EDITOR_PANEL_CONTEXT,
-            window,
-        ))
-        .smooth_hover(look, &hover, cx)
-        .debug_selector(|| "editor-toolbar-problems".into())
-}
-
-fn severity_count(icon: Lucide, count: usize, color: Hsla) -> Div {
-    h_flex()
-        .gap_1()
-        .items_center()
-        .text_color(color)
-        .child(Icon::new(icon).size(SEVERITY_ICON_SIZE).flex_none())
-        .child(count::grouped(count))
-}
-
 fn svg_mode_switch(
     current: SvgMode,
     ready: bool,
@@ -331,19 +163,9 @@ fn svg_mode_switch(
         })
 }
 
-/// A thin vertical rule between toolbar action groups.
-fn divider(cx: &App) -> Div {
-    div()
-        .flex_none()
-        .mx_0p5()
-        .w_px()
-        .h(DIVIDER_HEIGHT)
-        .bg(cx.theme().border)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{DiagnosticCounts, render};
+    use super::render;
     use crate::{
         state::{
             documents::{Documents, OpenFile},
@@ -359,36 +181,7 @@ mod tests {
         {Context, Entity, Pixels, TestAppContext, WeakEntity, Window, div, px},
     };
     use hive_core::{files::Snapshot, host::Host, projects::Target};
-    use lsp_types::{Diagnostic, DiagnosticSeverity, Position, Range};
     use std::path::Path;
-
-    fn diagnostic(severity: Option<DiagnosticSeverity>) -> Diagnostic {
-        Diagnostic {
-            range: Range::new(Position::new(0, 0), Position::new(0, 1)),
-            severity,
-            message: "msg".into(),
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn diagnostic_counts_separates_errors_and_warnings() {
-        let counts = DiagnosticCounts::from_diagnostics(&[
-            diagnostic(Some(DiagnosticSeverity::ERROR)),
-            diagnostic(Some(DiagnosticSeverity::ERROR)),
-            diagnostic(Some(DiagnosticSeverity::WARNING)),
-            diagnostic(Some(DiagnosticSeverity::INFORMATION)),
-            diagnostic(Some(DiagnosticSeverity::HINT)),
-            diagnostic(None),
-        ]);
-        assert_eq!(
-            counts,
-            DiagnosticCounts {
-                errors: 2,
-                warnings: 1
-            }
-        );
-    }
 
     struct ToolbarHost {
         panel: Entity<EditorPanel>,
@@ -403,9 +196,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn problems_and_changes_stay_visible_when_a_long_path_wraps_above_the_actions(
-        cx: &mut TestAppContext,
-    ) {
+    fn document_actions_stay_visible_when_a_long_path_wraps_above_them(cx: &mut TestAppContext) {
         cx.update(gpui::init);
         let store = cx.new(Store::with_held_recovery);
         let projects = cx.new(|cx| Projects::new(&store, cx));
@@ -434,12 +225,6 @@ mod tests {
                     cx,
                 )
             });
-            document.update(cx, |doc, _| {
-                doc.diagnostics = vec![
-                    diagnostic(Some(DiagnosticSeverity::ERROR)),
-                    diagnostic(Some(DiagnosticSeverity::WARNING)),
-                ];
-            });
             ToolbarHost {
                 width: px(1000.),
                 panel: cx.new(|cx| {
@@ -448,27 +233,19 @@ mod tests {
             }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let wide_problems = cx.debug_bounds("editor-toolbar-problems").unwrap();
-        let wide_changes = cx.debug_bounds("editor-toolbar-changes").unwrap();
-        assert_eq!(wide_problems.center().y, wide_changes.center().y);
-        assert!(wide_problems.left() > px(192.));
-        assert!(wide_changes.right() <= px(1000.));
+        let wide = cx.debug_bounds("editor-toolbar-actions").unwrap();
+        assert!(wide.left() > px(192.), "beside the breadcrumbs");
+        assert!(wide.right() <= px(1000.));
 
         host.update(cx, |host, cx| {
             host.width = px(240.);
             cx.notify();
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        let narrow_problems = cx.debug_bounds("editor-toolbar-problems").unwrap();
-        let narrow_changes = cx.debug_bounds("editor-toolbar-changes").unwrap();
-        assert!(narrow_problems.top() > wide_problems.top());
-        assert!(narrow_changes.top() > narrow_problems.top());
-        for control in [narrow_problems, narrow_changes] {
-            assert!(
-                control.size.width > px(0.)
-                    && control.left() >= px(0.)
-                    && control.right() <= px(240.)
-            );
-        }
+        let narrow = cx.debug_bounds("editor-toolbar-actions").unwrap();
+        assert!(narrow.top() > wide.top(), "below the wrapped path");
+        assert!(
+            narrow.size.width > px(0.) && narrow.left() >= px(0.) && narrow.right() <= px(240.)
+        );
     }
 }

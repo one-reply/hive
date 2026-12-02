@@ -535,6 +535,15 @@ impl Workspace {
         self.shown.as_ref().and_then(|path| self.centers.get(path))
     }
 
+    /// Gives the status bar the editor tab on screen, whose file controls it shows.
+    fn sync_status_file(&self, cx: &mut Context<Self>) {
+        let editor = self
+            .shown_center()
+            .and_then(|center| center.shown_editor(cx));
+        self.status_bar
+            .update(cx, |status_bar, cx| status_bar.set_editor(editor, cx));
+    }
+
     /// Worktrees with an open terminal in any project get a lit status dot in the sidebar.
     fn sync_active_worktrees(&self, cx: &mut Context<Self>) {
         let paths: HashSet<(Host, PathBuf)> = self
@@ -666,6 +675,8 @@ impl Render for Workspace {
         if window.focused(cx).is_none() {
             self.focus.focus(window, cx);
         }
+        // A switched project or a closed tab re-renders the workspace; the bar follows it.
+        self.sync_status_file(cx);
         let toggle_hover = Hover::new("toggle-sidebar", window, cx);
         let bg = cx.theme().background;
         let open = self.sidebar_open;

@@ -43,7 +43,12 @@ fn a_server_that_is_not_installed_says_so_and_starts_once_it_is(cx: &mut TestApp
     fs::write(&server, format!("#!/usr/bin/env {node}\n")).unwrap();
     let (opened, cx) = open(cx, &worktree, "a.ts", false, true);
 
-    let LanguageStatus::NotInstalled { family, output } = settled(&opened, cx) else {
+    let LanguageStatus::NotInstalled {
+        family,
+        output,
+        install: None,
+    } = settled(&opened, cx)
+    else {
         panic!("a missing program is not a crash to retry");
     };
     assert_eq!(family, Family::TypeScript);

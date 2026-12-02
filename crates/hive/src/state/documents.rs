@@ -23,7 +23,7 @@ pub(crate) use document::{
 };
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
 pub(crate) use gutter::Gutter;
-pub(crate) use language::LanguageStatus;
+pub(crate) use language::{InstallOutcome, LanguageStatus};
 pub(crate) use language_features::CallSignature;
 pub(crate) use language_features::rename::RenamePreview;
 pub(crate) use source_preview::SourcePreview;

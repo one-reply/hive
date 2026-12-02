@@ -1,5 +1,5 @@
 //! Bottom bar with the Pipelines toggle, the overview of every project's pipeline runs,
-//! provider limits and workspace controls.
+//! provider limits, the controls of the file on screen and workspace controls.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::animation::Lerp as _;
@@ -17,8 +17,10 @@ use crate::app::AppState;
 use crate::state::keep_awake::KeepAwake;
 use crate::state::store::Store;
 use crate::state::usage::Usage;
+use crate::ui::editor_panel::{EditorPanel, status as file_status};
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::hover_card::hover_card;
+use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::workspace::{PipelinesOverview, TogglePipelines, Workspace};
 use crate::ui::{keymap, settings};
 
@@ -40,6 +42,11 @@ pub struct StatusBarView {
     store: Entity<Store>,
     keep_awake: Entity<KeepAwake>,
     pipelines: Entity<PipelinesOverview>,
+    /// The editor tab on screen, whose file the bar describes; `None` for any other tab.
+    editor: Option<Entity<EditorPanel>>,
+    /// Turns the language server's starting badge of that file.
+    file_spinner: SteppedSpinner,
+    _editor: Option<Subscription>,
     _observers: [Subscription; 3],
 }
 
@@ -59,8 +66,28 @@ impl StatusBarView {
             store,
             keep_awake,
             pipelines: cx.new(PipelinesOverview::new),
+            editor: None,
+            file_spinner: SteppedSpinner::new(cx),
+            _editor: None,
             _observers: observers,
         }
+    }
+
+    /// Follows the editor tab on screen. The panel notifies when its file's diagnostics,
+    /// language server or Git changes do, so the bar follows those too.
+    pub(crate) fn set_editor(
+        &mut self,
+        editor: Option<Entity<EditorPanel>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editor == editor {
+            return;
+        }
+        self._editor = editor
+            .as_ref()
+            .map(|editor| cx.observe(editor, |_, _, cx| cx.notify()));
+        self.editor = editor;
+        cx.notify();
     }
 
     /// Coffee cup that turns the setting on and off; it fades from muted to the foreground
@@ -296,6 +323,11 @@ impl Render for StatusBarView {
             .collect();
         let usage = self.usage.clone();
         let keep_awake = self.keep_awake_button(window, cx);
+        let file = self
+            .editor
+            .clone()
+            .and_then(|editor| file_status::render(&editor, &self.file_spinner, window, cx));
+        self.file_spinner.keep_ticking(cx);
         StatusBar::new()
             .bg(cx.theme().background)
             .left(
@@ -326,15 +358,20 @@ impl Render for StatusBarView {
             )
             .left(h_flex().gap_6().children(providers))
             .right(
-                h_flex().gap_1().child(keep_awake).child(
-                    Button::new("settings")
-                        .cursor_pointer()
-                        .xsmall()
-                        .icon(IconName::Settings)
-                        .tooltip("Settings")
-                        .on_click(|_, _, cx| settings::open(cx))
-                        .smooth_hover(ButtonLook::Ghost, &settings_hover, cx),
-                ),
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .when_some(file, |row, file| row.child(file).child(divider(cx)))
+                    .child(keep_awake)
+                    .child(
+                        Button::new("settings")
+                            .cursor_pointer()
+                            .xsmall()
+                            .icon(IconName::Settings)
+                            .tooltip("Settings")
+                            .on_click(|_, _, cx| settings::open(cx))
+                            .smooth_hover(ButtonLook::Ghost, &settings_hover, cx),
+                    ),
             )
     }
 }

@@ -7,6 +7,12 @@ use crate::{
 use gpui_kit::component::dock::InsertTarget;
 
 impl ProjectCenter {
+    /// The tab on screen when it is an editor: the displayed tab of the last focused split.
+    pub(in crate::ui::workspace) fn shown_editor(&self, cx: &App) -> Option<Entity<EditorPanel>> {
+        let view = self.dock.read(cx).panel(self.shown_tab(cx)?)?.view();
+        view.downcast::<EditorPanel>().ok()
+    }
+
     pub(in crate::ui::workspace) fn active_git_file(&self, cx: &App) -> Option<ActiveGitFile> {
         // Keep the displayed tab of the last focused split while focus is in the sidebar.
         let view = self.dock.read(cx).panel(self.shown_tab(cx)?)?.view();
