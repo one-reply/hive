@@ -771,15 +771,6 @@ fn an_extension_in_capitals_names_the_same_language() {
     );
     assert_eq!(Family::language_id(Path::new("App.TSX")), "typescriptreact");
     assert_eq!(Family::language_id(Path::new("Index.Js")), "javascript");
-    assert_eq!(
-        Family::for_path(Path::new("src/Kernel.PHP")),
-        Some(Family::Php)
-    );
-    assert_eq!(
-        Family::for_path(Path::new("views/page.phtml")),
-        Some(Family::Php)
-    );
-    assert_eq!(Family::language_id(Path::new("Kernel.PHP")), "php");
     assert_eq!(Family::for_path(Path::new("README.MD")), None);
     assert!(crate::formatting::supported(Path::new("App.TSX")));
     assert!(crate::formatting::supported(Path::new("lib.Rs")));

@@ -31,32 +31,20 @@ fn mount<'a>(
     source: &str,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Document>, Outbox, &'a mut gpui::VisualTestContext) {
-    let capabilities = json!({
-        "textDocumentSync": 1,
-        "codeActionProvider": {"resolveProvider": true},
-        "completionProvider": {"resolveProvider": true, "triggerCharacters": ["."]}
-    });
-    mount_file("src/Demo.tsx", Family::TypeScript, capabilities, source, cx)
-}
-
-/// Opens `path` with `source` in an editor whose language server declares `capabilities`
-/// and answers through the returned outbox.
-fn mount_file<'a>(
-    path: &str,
-    family: Family,
-    capabilities: Value,
-    source: &str,
-    cx: &'a mut TestAppContext,
-) -> (Entity<Document>, Outbox, &'a mut gpui::VisualTestContext) {
     cx.update(gpui::init);
     let (client, outbox) = Session::detached(32);
     let mut doc = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
-        let capabilities = serde_json::from_value::<ServerCapabilities>(capabilities).unwrap();
+        let capabilities = serde_json::from_value::<ServerCapabilities>(json!({
+            "textDocumentSync": 1,
+            "codeActionProvider": {"resolveProvider": true},
+            "completionProvider": {"resolveProvider": true, "triggerCharacters": ["."]}
+        }))
+        .unwrap();
         let session = cx.new(|_| LanguageSession {
             host: Host::Local,
             root: "/project/ts".into(),
-            family,
+            family: Family::TypeScript,
             capabilities: Some(capabilities),
             error: None,
             diagnostics: Default::default(),
@@ -77,7 +65,7 @@ fn mount_file<'a>(
                 project: "/project/ts".into(),
                 path: "/project/ts".into(),
             },
-            path: path.into(),
+            path: "src/Demo.tsx".into(),
             position: None,
             preview: false,
             placement: Default::default(),
@@ -86,7 +74,7 @@ fn mount_file<'a>(
             Document::isolated_for_test(request, store, WeakEntity::new_invalid(), window, cx)
         });
         document.update(cx, |doc, cx| {
-            doc.base = Some(Snapshot::parse(Path::new(path), source.as_bytes()).unwrap());
+            doc.base = Some(Snapshot::parse(Path::new("src/Demo.tsx"), source.as_bytes()).unwrap());
             doc.editor
                 .update(cx, |editor, cx| editor.set_value(source, window, cx));
             doc.attach_language(session, cx);
@@ -461,58 +449,4 @@ fn quick_fix_results_are_discarded_after_the_selection_moves(cx: &mut TestAppCon
     assert_eq!(method, "textDocument/codeAction");
     cx.run_until_parked();
     assert!(!cx.read(|cx| editor.read(cx).code_action_menu_state().open));
-}
-
-#[gpui::test]
-fn php_formats_through_its_language_server_as_one_undo(cx: &mut TestAppContext) {
-    let source = "<?php\nif($a){\necho 1;\n}\n";
-    let capabilities = json!({"textDocumentSync": 1, "documentFormattingProvider": true});
-    let (doc, outbox, cx) = mount_file("src/Kernel.php", Family::Php, capabilities, source, cx);
-    assert!(cx.read(|cx| doc.read(cx).can_format(cx)));
-    cx.update(|window, cx| doc.update(cx, |doc, cx| doc.format(window, cx)));
-    let edits = json!([
-        {"range": {"start": {"line": 1, "character": 2}, "end": {"line": 1, "character": 2}}, "newText": " "},
-        {"range": {"start": {"line": 1, "character": 6}, "end": {"line": 1, "character": 6}}, "newText": " "},
-        {"range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 0}}, "newText": "    "}
-    ]);
-    let (method, params) = outbox.respond(edits).unwrap();
-    assert_eq!(method, "textDocument/formatting");
-    assert_eq!(
-        params["options"]["tabSize"], 4,
-        "PHP indents with four spaces"
-    );
-    assert_eq!(params["options"]["insertSpaces"], true);
-    cx.run_until_parked();
-    let formatted = "<?php\nif ($a) {\n    echo 1;\n}\n";
-    let editor = cx.read(|cx| doc.read(cx).editor.clone());
-    assert_eq!(cx.read(|cx| editor.read(cx).text().to_string()), formatted);
-    assert!(cx.read(|cx| doc.read(cx).format_error.is_none()));
-    cx.update(|window, cx| {
-        editor.update(cx, |editor, cx| editor.focus(window, cx));
-        window.draw(cx).clear(cx);
-    });
-    cx.simulate_keystrokes("cmd-z");
-    assert_eq!(cx.read(|cx| editor.read(cx).text().to_string()), source);
-}
-
-#[gpui::test]
-fn edits_that_do_not_fit_the_document_leave_it_unchanged(cx: &mut TestAppContext) {
-    let source = "<?php\necho 1;\n";
-    let capabilities = json!({"textDocumentSync": 1, "documentFormattingProvider": true});
-    let (doc, outbox, cx) = mount_file("src/Kernel.php", Family::Php, capabilities, source, cx);
-    cx.update(|window, cx| doc.update(cx, |doc, cx| doc.format(window, cx)));
-    let beyond = json!([{"range": {"start": {"line": 9, "character": 0}, "end": {"line": 9, "character": 0}}, "newText": "x"}]);
-    outbox.respond(beyond).unwrap();
-    cx.run_until_parked();
-    let editor = cx.read(|cx| doc.read(cx).editor.clone());
-    assert_eq!(cx.read(|cx| editor.read(cx).text().to_string()), source);
-    let error = cx.read(|cx| doc.read(cx).format_error.clone()).unwrap();
-    assert!(error.contains("could not format"), "{error}");
-}
-
-#[gpui::test]
-fn a_server_without_formatting_offers_no_format(cx: &mut TestAppContext) {
-    let capabilities = json!({"textDocumentSync": 1});
-    let (doc, _outbox, cx) = mount_file("src/Kernel.php", Family::Php, capabilities, "<?php\n", cx);
-    assert!(!cx.read(|cx| doc.read(cx).can_format(cx)));
 }

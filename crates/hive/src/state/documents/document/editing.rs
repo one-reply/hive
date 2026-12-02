@@ -14,8 +14,7 @@ impl Indentation {
     pub(crate) const ALL: [Self; 3] = [Self::Two, Self::Four, Self::Tabs];
     pub(super) fn for_path(path: &std::path::Path) -> Self {
         match files::editor_language(path).as_str() {
-            // PSR-12 indents PHP with four spaces.
-            "rs" | "php" | "phtml" => Self::Four,
+            "rs" => Self::Four,
             "make" => Self::Tabs,
             _ => Self::Two,
         }
