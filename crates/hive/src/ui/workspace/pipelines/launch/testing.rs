@@ -3,7 +3,7 @@
 //! starts as soon as the form is complete.
 use super::*;
 use crate::state::pipelines::TestLaunch;
-use crate::ui::segmented::segmented;
+use crate::ui::segmented::icon_segmented;
 use hive_core::pipeline::{RecipeKind, Surface, TestTarget};
 
 /// Width of the surface menu beside the entry field.
@@ -52,11 +52,11 @@ impl LaunchForm {
             return None;
         }
         let form = cx.weak_entity();
-        Some(segmented(
+        Some(icon_segmented(
             "launch-kind",
             [
-                (RecipeKind::Change, "Change code"),
-                (RecipeKind::Test, "Test only"),
+                (RecipeKind::Change, Lucide::Code, "Change code"),
+                (RecipeKind::Test, Lucide::FlaskConical, "Test only"),
             ],
             self.template.kind,
             move |kind, window, cx| {

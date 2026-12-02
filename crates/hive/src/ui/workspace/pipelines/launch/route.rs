@@ -3,6 +3,9 @@ use super::*;
 use crate::ui::stage_role::{RoleKind, TINT_OPACITY};
 use hive_core::pipeline::RecipeKind;
 
+/// The route is a summary under the picker, so it reads a step smaller than the form's text.
+const STAGE_TEXT: Rems = rems(0.6875);
+
 /// What performs a stage of the route: an agent or the user in a role, a command Hive runs,
 /// or the recipe itself where it lets the run through a gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,19 +80,19 @@ impl LaunchForm {
             .collect::<Vec<_>>()
             .join(", ");
         let regression = self.regression && self.can_start_direct();
-        let mut route = h_flex().flex_wrap().items_center().gap_x_2().gap_y_1p5();
+        let mut route = h_flex().flex_wrap().items_center().gap_x_1p5().gap_y_1();
         let stops = stops(&self.template, !self.is_direct(), regression, &checks);
         for (i, (performer, name)) in stops.into_iter().enumerate() {
             // The arrow travels with the stage it leads to, so a wrapped row never ends in one.
             let arrow = (i > 0).then(|| {
                 Icon::new(Lucide::ChevronRight)
-                    .size_3()
+                    .size_2p5()
                     .text_color(cx.theme().muted_foreground)
             });
             route = route.child(
                 h_flex()
                     .flex_none()
-                    .gap_2()
+                    .gap_1p5()
                     .children(arrow)
                     .child(stage_chip(performer, name, cx)),
             );
@@ -110,12 +113,12 @@ fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     let human = performer == Performer::Role(RoleKind::Human);
     h_flex()
         .flex_none()
-        .gap_1p5()
-        .py_0p5()
-        .text_xs()
+        .gap_1()
+        .text_size(STAGE_TEXT)
         .map(|chip| {
             if human {
-                chip.px_2()
+                chip.px_1p5()
+                    .py_px()
                     .rounded_full()
                     .border_1()
                     .border_color(color.opacity(TINT_OPACITY))
@@ -125,7 +128,7 @@ fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
                 chip.text_color(cx.theme().foreground)
             }
         })
-        .child(Icon::new(icon).size_3p5().text_color(color))
+        .child(Icon::new(icon).size_3().text_color(color))
         .child(name)
 }
 

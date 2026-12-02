@@ -161,6 +161,9 @@ pub(crate) enum ButtonLook {
     Segment {
         selected: bool,
     },
+    /// The chosen segment of a control whose raised backdrop is drawn beneath it and slides
+    /// between choices, so the button itself stays clear.
+    SegmentOnBackdrop,
     /// Softly tinted pill for semantic statuses (errors, warnings, info, retry).
     Soft(Hsla),
 }
@@ -226,6 +229,14 @@ impl ButtonLook {
                 active_bg: theme.background,
                 border: Some(theme.border),
             },
+            Self::SegmentOnBackdrop => ButtonColors {
+                idle_bg: theme.transparent,
+                hover_bg: theme.transparent,
+                idle_fg: theme.foreground,
+                hover_fg: theme.foreground,
+                active_bg: theme.transparent,
+                border: Some(theme.transparent),
+            },
             // The transparent border keeps every segment the size of the selected one, so the
             // labels do not shift when the choice moves.
             Self::Segment { selected: false } => ButtonColors {
@@ -255,7 +266,7 @@ impl ButtonLook {
             Self::Danger => button.danger(),
             Self::Info => button.info(),
             Self::Segment { selected: true } => button.outline(),
-            Self::Segment { selected: false } => button.ghost(),
+            Self::Segment { selected: false } | Self::SegmentOnBackdrop => button.ghost(),
             Self::Soft(_) => button.ghost(),
         }
     }
