@@ -127,7 +127,10 @@ fn file_icon(path: &Path, cx: &App) -> (Option<&'static [u8]>, Hsla) {
         "yaml" | "yml" => icon!("yml", theme.magenta),
         "toml" | "ini" | "conf" => icon!("config", theme.muted_foreground),
         "md" | "mdx" => icon!("markdown", theme.blue),
+        "php" | "phtml" => icon!("php", theme.magenta),
         "html" | "htm" => icon!("html", theme.red),
+        // Seti's Twig icon is a traced multicolor bitmap that turns into a blob once tinted.
+        "twig" => icon!("html", theme.green),
         "css" | "scss" | "sass" => icon!("css", theme.magenta),
         "sh" | "bash" | "zsh" => icon!("shell", theme.green),
         "png" | "jpg" | "jpeg" | "svg" | "webp" | "gif" | "ico" => icon!("image", theme.magenta),
