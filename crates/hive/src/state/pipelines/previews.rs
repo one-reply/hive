@@ -60,76 +60,78 @@ pub(crate) enum Preview<'a> {
     Ready(&'a BasePreview),
 }
 
+/// Shared by the lanes showing this base. Closing or rebinding the last lane drops its data.
 #[derive(Default)]
-struct Slot {
+pub(crate) struct RepositoryPreview {
     answer: Option<Result<BasePreview, Failure>>,
-    /// Stamp of the read in flight; an answer carrying another stamp is dropped.
     reading: Option<u64>,
 }
 
-#[derive(Default)]
-pub(super) struct Previews {
-    slots: HashMap<PreviewKey, Slot>,
-}
-
-impl Previews {
-    /// Starts read `job`, which replaces one still in flight. A good answer stays on screen
-    /// until the new one arrives; a failure is forgotten, so a retry shows as reading.
-    fn begin(&mut self, key: PreviewKey, job: u64) {
-        let slot = self.slots.entry(key).or_default();
-        slot.reading = Some(job);
-        if matches!(slot.answer, Some(Err(_))) {
-            slot.answer = None;
+impl RepositoryPreview {
+    fn begin(&mut self, job: u64) {
+        self.reading = Some(job);
+        if matches!(self.answer, Some(Err(_))) {
+            self.answer = None;
         }
     }
 
-    /// Keeps the answer of read `job` unless a newer read was started since. Returns whether
-    /// it was kept.
-    fn finish(&mut self, key: &PreviewKey, job: u64, answer: Result<BasePreview, Failure>) -> bool {
-        let Some(slot) = self.slots.get_mut(key) else {
-            return false;
-        };
-        if slot.reading != Some(job) {
+    fn finish(&mut self, job: u64, answer: Result<BasePreview, Failure>) -> bool {
+        if self.reading != Some(job) {
             return false;
         }
-        slot.reading = None;
-        slot.answer = Some(answer);
+        self.reading = None;
+        self.answer = Some(answer);
         true
     }
 
-    /// Records a failure known without reading; a read in flight no longer counts.
-    fn fail(&mut self, key: PreviewKey, failure: Failure) {
-        let slot = self.slots.entry(key).or_default();
-        slot.reading = None;
-        slot.answer = Some(Err(failure));
+    fn fail(&mut self, failure: Failure) {
+        self.reading = None;
+        self.answer = Some(Err(failure));
     }
 
-    fn get(&self, key: &PreviewKey) -> Preview<'_> {
-        match self.slots.get(key).and_then(|slot| slot.answer.as_ref()) {
+    pub(crate) fn status(&self) -> Preview<'_> {
+        match self.answer.as_ref() {
             Some(Ok(preview)) => Preview::Ready(preview),
             Some(Err(error)) => Preview::Failed(error),
             None => Preview::Reading,
         }
     }
 
-    fn is_reading(&self, key: &PreviewKey) -> bool {
-        self.slots
-            .get(key)
-            .is_some_and(|slot| slot.reading.is_some())
+    pub(crate) fn is_reading(&self) -> bool {
+        self.reading.is_some()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Previews {
+    slots: HashMap<PreviewKey, WeakEntity<RepositoryPreview>>,
+}
+
+impl Previews {
+    fn open(&mut self, key: PreviewKey, cx: &mut App) -> Entity<RepositoryPreview> {
+        if let Some(slot) = self.slots.get(&key).and_then(WeakEntity::upgrade) {
+            return slot;
+        }
+        self.slots.retain(|_, slot| slot.upgrade().is_some());
+        let slot = cx.new(|_| RepositoryPreview::default());
+        self.slots.insert(key, slot.downgrade());
+        slot
     }
 
-    /// The read of `project` that resolved its base to `commit`, so a run starts only from a
-    /// commit Hive itself read.
-    pub(super) fn resolved(
+    /// Only a live lane can vouch for a base commit that Hive read for this project.
+    pub(super) fn resolved<'a>(
         &self,
         host: &Host,
         project: &Path,
         commit: &str,
-    ) -> Option<&BasePreview> {
+        cx: &'a App,
+    ) -> Option<&'a BasePreview> {
         self.slots.iter().find_map(|(key, slot)| {
-            let preview = slot.answer.as_ref()?.as_ref().ok()?;
-            (&key.host == host && key.project == project && preview.commit == commit)
-                .then_some(preview)
+            if &key.host != host || key.project != project {
+                return None;
+            }
+            let preview = slot.upgrade()?.read(cx).answer.as_ref()?.as_ref().ok()?;
+            (preview.commit == commit).then_some(preview)
         })
     }
 }
@@ -137,50 +139,50 @@ impl Previews {
 impl Pipelines {
     /// Reads the base again, whatever is already known about it. A project removed from Hive
     /// fails at once instead of staying unread.
-    pub(crate) fn refresh_preview(&mut self, key: PreviewKey, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_preview(
+        &mut self,
+        key: PreviewKey,
+        cx: &mut Context<Self>,
+    ) -> Entity<RepositoryPreview> {
+        let slot = self.previews.open(key.clone(), cx);
         if !self.registered_on(&key.host, &key.project, cx) {
             let failure = Failure::plain(format!(
                 "{} is no longer a project in Hive. Choose another repository.",
                 key.project.display()
             ));
-            self.previews.fail(key, failure);
+            slot.update(cx, |preview, _| preview.fail(failure));
             cx.notify();
-            return;
+            return slot;
         }
         let job = self.next_job();
-        self.previews.begin(key.clone(), job);
+        slot.update(cx, |preview, _| preview.begin(job));
         cx.notify();
-        let (checkout, reference) = (key.checkout.clone(), key.reference.clone());
-        let host = key.host.clone();
+        let pending = slot.downgrade();
         let work = cx.background_executor().spawn(async move {
-            workspace::preview_on(&host, &checkout, &reference)
+            workspace::preview_on(&key.host, &key.checkout, &key.reference)
                 .map_err(|error| Failure::from(&error))
         });
         cx.spawn(async move |this, cx| {
             let answer = work.await;
-            let _ = this.update(cx, |pipelines, cx| {
-                if pipelines.previews.finish(&key, job, answer) {
+            let _ = this.update(cx, |_, cx| {
+                if pending
+                    .update(cx, |preview, _| preview.finish(job, answer))
+                    .unwrap_or(false)
+                {
                     cx.notify();
                 }
             });
         })
         .detach();
-    }
-
-    pub(crate) fn preview(&self, key: &PreviewKey) -> Preview<'_> {
-        self.previews.get(key)
-    }
-
-    /// Whether a read of the base is in flight, also while an earlier answer is still shown.
-    pub(crate) fn is_reading_preview(&self, key: &PreviewKey) -> bool {
-        self.previews.is_reading(key)
+        slot
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{BasePreview, Failure, GitError, Preview, PreviewKey, Previews};
-    use hive_core::host::Host;
+    use super::{BasePreview, Failure, GitError, Preview, PreviewKey, Previews, RepositoryPreview};
+    use gpui_kit as gpui;
+    use hive_core::{git::branches::Branch, host::Host};
 
     fn key() -> PreviewKey {
         PreviewKey {
@@ -201,8 +203,8 @@ mod tests {
         })
     }
 
-    fn commit(previews: &Previews) -> Option<&str> {
-        match previews.get(&key()) {
+    fn commit(previews: &RepositoryPreview) -> Option<&str> {
+        match previews.status() {
             Preview::Ready(preview) => Some(&preview.commit),
             _ => None,
         }
@@ -210,47 +212,47 @@ mod tests {
 
     #[test]
     fn a_slow_read_does_not_replace_the_answer_of_a_newer_one() {
-        let mut previews = Previews::default();
-        previews.begin(key(), 1);
-        previews.begin(key(), 2);
-        assert!(!previews.finish(&key(), 1, at("old")));
-        assert!(matches!(previews.get(&key()), Preview::Reading));
-        assert!(previews.is_reading(&key()));
-        assert!(previews.finish(&key(), 2, at("new")));
+        let mut previews = RepositoryPreview::default();
+        previews.begin(1);
+        previews.begin(2);
+        assert!(!previews.finish(1, at("old")));
+        assert!(matches!(previews.status(), Preview::Reading));
+        assert!(previews.is_reading());
+        assert!(previews.finish(2, at("new")));
         assert_eq!(commit(&previews), Some("new"));
-        assert!(!previews.is_reading(&key()));
+        assert!(!previews.is_reading());
         // The same holds when the slow answer arrives last.
-        assert!(!previews.finish(&key(), 1, at("old")));
+        assert!(!previews.finish(1, at("old")));
         assert_eq!(commit(&previews), Some("new"));
     }
 
     #[test]
     fn a_good_answer_stays_while_it_is_read_again_and_a_failure_does_not() {
-        let mut previews = Previews::default();
-        previews.begin(key(), 1);
-        previews.finish(&key(), 1, at("first"));
-        previews.begin(key(), 2);
+        let mut previews = RepositoryPreview::default();
+        previews.begin(1);
+        previews.finish(1, at("first"));
+        previews.begin(2);
         assert_eq!(commit(&previews), Some("first"));
-        assert!(previews.is_reading(&key()));
-        previews.finish(&key(), 2, Err(Failure::plain("fatal: bad revision")));
+        assert!(previews.is_reading());
+        previews.finish(2, Err(Failure::plain("fatal: bad revision")));
         assert!(matches!(
-            previews.get(&key()),
+            previews.status(),
             Preview::Failed(failure) if failure.summary == "fatal: bad revision"
         ));
-        assert!(!previews.is_reading(&key()));
-        previews.begin(key(), 3);
-        assert!(matches!(previews.get(&key()), Preview::Reading));
+        assert!(!previews.is_reading());
+        previews.begin(3);
+        assert!(matches!(previews.status(), Preview::Reading));
     }
 
     #[test]
     fn a_failure_known_without_reading_outlives_the_read_it_interrupts() {
-        let mut previews = Previews::default();
-        previews.begin(key(), 1);
-        previews.fail(key(), Failure::plain("gone"));
-        assert!(!previews.is_reading(&key()));
-        assert!(!previews.finish(&key(), 1, at("late")));
+        let mut previews = RepositoryPreview::default();
+        previews.begin(1);
+        previews.fail(Failure::plain("gone"));
+        assert!(!previews.is_reading());
+        assert!(!previews.finish(1, at("late")));
         assert!(matches!(
-            previews.get(&key()),
+            previews.status(),
             Preview::Failed(failure) if failure.summary == "gone"
         ));
     }
@@ -275,36 +277,90 @@ mod tests {
         assert_eq!(failure.summary, failure.detail);
     }
 
-    #[test]
-    fn a_run_starts_only_from_a_commit_read_for_its_own_project() {
+    #[gpui::test]
+    fn a_run_starts_only_from_a_commit_read_for_its_own_project(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut previews = Previews::default();
+            let slot = previews.open(key(), cx);
+            slot.update(cx, |slot, _| {
+                slot.begin(1);
+                slot.finish(1, at("abc"));
+            });
+            assert!(
+                previews
+                    .resolved(&Host::Local, "/repo".as_ref(), "abc", cx)
+                    .is_some()
+            );
+            assert!(
+                previews
+                    .resolved(&Host::Local, "/repo".as_ref(), "def", cx)
+                    .is_none()
+            );
+            assert!(
+                previews
+                    .resolved(
+                        &Host::Ssh {
+                            target: "builder".into()
+                        },
+                        "/repo".as_ref(),
+                        "abc",
+                        cx
+                    )
+                    .is_none()
+            );
+            assert!(
+                previews
+                    .resolved(&Host::Local, "/other".as_ref(), "abc", cx)
+                    .is_none()
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn switching_between_refs_only_keeps_the_selected_branch_catalog(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let branches: Vec<_> = (0..128)
+            .map(|i| Branch {
+                reference: format!("refs/heads/topic-{i}"),
+                name: format!("topic-{i}"),
+                remote: false,
+                worktree: None,
+            })
+            .collect();
         let mut previews = Previews::default();
-        previews.begin(key(), 1);
-        previews.finish(&key(), 1, at("abc"));
-        assert!(
-            previews
-                .resolved(&Host::Local, "/repo".as_ref(), "abc")
-                .is_some()
-        );
-        assert!(
-            previews
-                .resolved(&Host::Local, "/repo".as_ref(), "def")
-                .is_none()
-        );
-        assert!(
-            previews
-                .resolved(
-                    &Host::Ssh {
-                        target: "builder".into()
+        let mut selected = None;
+        for branch in &branches {
+            selected = Some(cx.update(|cx| {
+                let slot = previews.open(
+                    PreviewKey {
+                        reference: branch.reference.clone(),
+                        ..key()
                     },
-                    "/repo".as_ref(),
-                    "abc"
-                )
-                .is_none()
-        );
-        assert!(
+                    cx,
+                );
+                slot.update(cx, |preview, _| {
+                    let mut answer = at(&branch.name).unwrap();
+                    answer.branches.clone_from(&branches);
+                    preview.begin(1);
+                    assert!(preview.finish(1, Ok(answer)));
+                });
+                slot
+            }));
+        }
+        let retained_branches = |cx: &gpui::App| {
             previews
-                .resolved(&Host::Local, "/other".as_ref(), "abc")
-                .is_none()
-        );
+                .slots
+                .values()
+                .filter_map(gpui::WeakEntity::upgrade)
+                .map(|slot| match slot.read(cx).status() {
+                    Preview::Ready(base) => base.branches.len(),
+                    _ => 0,
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(cx.read(retained_branches), branches.len());
+        drop(selected);
+        assert_eq!(cx.read(retained_branches), 0);
     }
 }

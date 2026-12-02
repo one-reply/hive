@@ -192,7 +192,10 @@ impl PipelinePanel {
                 launch::LaunchForm::new(self.host.clone(), project, template, parent, window, cx);
             match from {
                 FromRun::Again => form.repeat(&run, window, cx),
-                FromRun::Fix => form.fix(&run, window, cx),
+                FromRun::Fix => {
+                    form.fix(&run, window, cx);
+                    form.read_repositories(cx);
+                }
             }
             form
         });
@@ -228,6 +231,8 @@ impl PipelinePanel {
                 );
                 if let Some(saved) = saved {
                     form.restore_draft(saved, window, cx);
+                } else {
+                    form.read_repositories(cx);
                 }
                 form
             })

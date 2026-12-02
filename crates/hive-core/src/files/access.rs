@@ -1,7 +1,9 @@
 //! File access with explicit cancellation owned by the caller's background task.
 use super::{Entry, FileError, FileIndex, Snapshot};
 use crate::{command::Cancellation, host::Host};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A borrowed host and cancellation token for one sequence of filesystem operations.
 pub struct Access<'a> {
@@ -28,6 +30,32 @@ impl<'a> Access<'a> {
         } else {
             crate::remote::image(self.host, root, path, self.cancellation)
         }
+    }
+
+    /// Read the current encoded image, reusing the previous allocation when its bytes match.
+    pub fn image_snapshot(
+        &self,
+        root: &Path,
+        path: &Path,
+        previous: Option<Arc<[u8]>>,
+    ) -> Result<Arc<[u8]>, FileError> {
+        let Some(previous) = previous else {
+            return self.image(root, path).map(Arc::from);
+        };
+        if self.host.is_local() {
+            return Ok(
+                match super::images::read_local(self.host, root, path, Some(&previous))? {
+                    Cow::Borrowed(_) => previous,
+                    Cow::Owned(bytes) => Arc::from(bytes),
+                },
+            );
+        }
+        let bytes = self.image(root, path)?;
+        Ok(if *previous == *bytes {
+            previous
+        } else {
+            Arc::from(bytes)
+        })
     }
     /// List a directory without following symlinks.
     pub fn list_directory(&self, root: &Path, path: &Path) -> Result<Vec<Entry>, FileError> {
@@ -71,7 +99,7 @@ impl<'a> Access<'a> {
         scope: &super::exclusions::Scope,
     ) -> Result<FileIndex, FileError> {
         if self.host.is_local() {
-            scope.list_local(self, root)
+            super::listing::list_local(self.host, root, self.cancellation, scope)
         } else {
             crate::remote::search_index(self.host, root, scope.clone(), self.cancellation)
         }

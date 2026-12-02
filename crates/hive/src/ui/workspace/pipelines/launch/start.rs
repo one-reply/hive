@@ -128,7 +128,7 @@ impl LaunchForm {
             shown,
         });
         self.error = None;
-        for binding in &self.bindings {
+        for binding in &mut self.bindings {
             binding.read(cx);
         }
         cx.notify();

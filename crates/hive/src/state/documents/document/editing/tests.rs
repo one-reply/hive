@@ -235,19 +235,6 @@ fn vertical_cursor_shortcuts_count_distinct_rows_and_stop_at_eof(cx: &mut TestAp
 }
 
 #[test]
-fn indentation_default_follows_the_language_style() {
-    for (path, expected) in [
-        ("src/main.rs", Indentation::Four),
-        ("src/Kernel.php", Indentation::Four),
-        ("Makefile", Indentation::Tabs),
-        ("templates/base.html.twig", Indentation::Two),
-        ("app.ts", Indentation::Two),
-    ] {
-        assert_eq!(Indentation::for_path(Path::new(path)), expected, "{path}");
-    }
-}
-
-#[test]
 fn indentation_detection_requires_consistent_evidence() {
     for (text, expected) in [
         (

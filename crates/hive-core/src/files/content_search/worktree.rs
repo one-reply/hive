@@ -53,12 +53,10 @@ impl WorktreeQuery {
         index.paths.extend(
             self.buffers
                 .iter()
-                .filter(|b| b.dirty)
+                .filter(|b| b.dirty && !self.scope.excludes(&b.path))
                 .map(|b| b.path.clone()),
         );
-        index
-            .paths
-            .retain(|p| p.starts_with(&self.folder) && !self.scope.excludes(p));
+        index.paths.retain(|p| p.starts_with(&self.folder));
         index.paths.sort();
         index.paths.dedup();
         Ok(index)
