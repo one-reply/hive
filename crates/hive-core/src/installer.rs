@@ -1,5 +1,5 @@
-//! Installing a missing language server, when the user asks for it.
-use super::{Error, Family};
+//! Running an installer the user asked for (npm, rustup) in a host's login environment, where
+//! the user's `npm` or `rustup` resolves as in a terminal.
 use crate::command::{self, Cancellation};
 use crate::host::{Host, preamble};
 use std::{path::Path, process::Command, time::Duration};
@@ -12,31 +12,18 @@ const OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 const TAIL_LINES: usize = 4;
 const TAIL_CHARS: usize = 600;
 
-/// Runs [`Family::install_command`] from `root` in the login environment of `host`, where
-/// the user's `npm` or `rustup` resolves as in a terminal. Blocking; `cancel` stops it.
-pub fn install(
-    host: &Host,
-    root: &Path,
-    family: Family,
-    cancel: &Cancellation,
-) -> Result<(), Error> {
-    let script = format!("exec {}", family.install_command());
-    run(
-        host.login_command(&script, Some(root)),
-        host,
-        family,
+/// Runs the shell `command` from `root` on `host`. Blocking; `cancel` stops it. A failure says
+/// how the installer ended and what it printed last.
+pub fn run(host: &Host, root: &Path, command: &str, cancel: &Cancellation) -> Result<(), String> {
+    run_command(
+        host.login_command(&format!("exec {command}"), Some(root)),
         cancel,
     )
 }
 
-fn run(command: Command, host: &Host, family: Family, cancel: &Cancellation) -> Result<(), Error> {
-    let fail = |message: String| Error::Install {
-        host: host.clone(),
-        family,
-        message,
-    };
+fn run_command(command: Command, cancel: &Cancellation) -> Result<(), String> {
     let output = command::run(command, &[], cancel, TIMEOUT, OUTPUT_LIMIT)
-        .map_err(|error| fail(error.to_string()))?;
+        .map_err(|error| error.to_string())?;
     if output.code == Some(0) {
         return Ok(());
     }
@@ -46,10 +33,10 @@ fn run(command: Command, host: &Host, family: Family, cancel: &Cancellation) -> 
     };
     // A login command prints a marker before the installer; only what follows is its output.
     let stdout = preamble::strip(&output.stdout).unwrap_or(&output.stdout);
-    Err(fail(match tail(&output.stderr).or_else(|| tail(stdout)) {
+    Err(match tail(&output.stderr).or_else(|| tail(stdout)) {
         Some(said) => format!("{status}: {said}"),
         None => status,
-    }))
+    })
 }
 
 /// The last non-empty lines of `output` on one line, bounded; `None` when it said nothing.
@@ -80,13 +67,8 @@ mod tests {
         command
     }
 
-    fn result(script: &str) -> Result<(), Error> {
-        run(
-            shell(script),
-            &Host::Local,
-            Family::TypeScript,
-            &Cancellation::default(),
-        )
+    fn result(script: &str) -> Result<(), String> {
+        run_command(shell(script), &Cancellation::default())
     }
 
     #[test]
@@ -97,13 +79,9 @@ mod tests {
     #[test]
     fn a_failed_install_says_what_the_installer_printed_last() {
         let script = "echo 'npm notice progress'; printf 'npm error code EACCES\\nnpm error path /usr/local/lib/node_modules\\n' >&2; exit 243";
-        let Err(Error::Install {
-            family, message, ..
-        }) = result(script)
-        else {
+        let Err(message) = result(script) else {
             panic!("a non-zero exit is a failed install");
         };
-        assert_eq!(family, Family::TypeScript);
         assert_eq!(
             message,
             "exit status 243: npm error code EACCES npm error path /usr/local/lib/node_modules"
@@ -112,12 +90,11 @@ mod tests {
 
     #[test]
     fn a_silent_failure_reports_its_status_and_stdout_stands_in_for_stderr() {
-        let Err(Error::Install { message, .. }) = result("exit 3") else {
+        let Err(message) = result("exit 3") else {
             panic!("exit 3 is a failure");
         };
         assert_eq!(message, "exit status 3");
-        let Err(Error::Install { message, .. }) = result("echo 'rustup: no toolchain'; exit 1")
-        else {
+        let Err(message) = result("echo 'rustup: no toolchain'; exit 1") else {
             panic!("exit 1 is a failure");
         };
         assert_eq!(message, "exit status 1: rustup: no toolchain");

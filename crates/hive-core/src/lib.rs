@@ -19,6 +19,7 @@ pub mod git;
 pub mod host;
 #[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod identity;
+pub mod installer;
 #[cfg(feature = "desktop")]
 pub mod keychain;
 #[cfg(feature = "desktop")]

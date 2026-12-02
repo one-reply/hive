@@ -5,7 +5,6 @@ use std::path::PathBuf;
 pub mod edits;
 mod events;
 mod input;
-mod install;
 pub mod markdown;
 mod paths;
 pub mod position;
@@ -16,7 +15,22 @@ mod wire;
 mod worker;
 pub mod workspace_edits;
 
-pub use install::install;
+/// Installs [`Family::install_command`] from `root` in the login environment of `host`, for
+/// the user who asked to. Blocking; `cancel` stops it.
+pub fn install(
+    host: &Host,
+    root: &std::path::Path,
+    family: Family,
+    cancel: &crate::command::Cancellation,
+) -> Result<(), Error> {
+    crate::installer::run(host, root, family.install_command(), cancel).map_err(|message| {
+        Error::Install {
+            host: host.clone(),
+            family,
+            message,
+        }
+    })
+}
 
 use lsp_types::{
     PublishDiagnosticsParams, ServerCapabilities, notification::Notification,
