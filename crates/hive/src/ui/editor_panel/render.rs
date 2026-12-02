@@ -129,6 +129,9 @@ impl Render for EditorPanel {
             .on_action(cx.listener(|this, _: &SelectionToAgent, window, cx| {
                 agent_context::open(&this.document, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &FixWithAgent, window, cx| {
+                agent_context::fix_problems(&this.document, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CopyCodeReference, window, cx| {
                 let reference = this.document.read(cx).code_reference(cx);
                 code_reference::copy(reference, "This file has no lines to copy.", window, cx)
@@ -241,6 +244,7 @@ impl Render for EditorPanel {
             self.blame_fade.clone(),
         );
         let gutter = self.gutter.clone();
+        let menu_document = self.document.clone();
         let selection_document = self.document.clone();
         let body = editing::bind(body, cx);
         import_menu::keys(body, &self.document, cx)
@@ -264,7 +268,8 @@ impl Render for EditorPanel {
                             .bordered(false)
                             .capable_context_menu(move |menu, offers, _, cx| {
                                 let changed = gutter.read(cx).change_at_cursor(cx).is_some();
-                                context_menu::build(menu, offers, changed)
+                                let problems = menu_document.read(cx).problems_draft(cx).is_some();
+                                context_menu::build(menu, offers, changed, problems)
                             })
                             .size_full(),
                     )

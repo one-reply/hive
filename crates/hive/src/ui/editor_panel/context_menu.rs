@@ -7,6 +7,7 @@ use gpui_kit::component::native_menu::NativeMenu;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
     AgentDraft,
+    FixWithAgent,
     Definition,
     CodeActions,
     ShowChange,
@@ -22,6 +23,7 @@ impl Item {
         match self {
             // The ellipsis: a dialog asks for the task before anything is sent.
             Self::AgentDraft => "Prepare Agent Draft…",
+            Self::FixWithAgent => "Fix with Agent…",
             Self::Definition => "Go to Definition",
             Self::CodeActions => "Show Code Actions",
             Self::ShowChange => "Show Changed Lines",
@@ -36,6 +38,7 @@ impl Item {
     fn icon(self) -> Lucide {
         match self {
             Self::AgentDraft => Lucide::BotMessageSquare,
+            Self::FixWithAgent => Lucide::Wrench,
             Self::Definition => Lucide::SquareArrowOutUpRight,
             Self::CodeActions => Lucide::Lightbulb,
             Self::ShowChange => Lucide::FileDiff,
@@ -50,6 +53,7 @@ impl Item {
     fn action(self) -> Box<dyn Action> {
         match self {
             Self::AgentDraft => Box::new(SelectionToAgent),
+            Self::FixWithAgent => Box::new(FixWithAgent),
             Self::Definition => Box::new(base_input::GoToDefinition),
             Self::CodeActions => Box::new(base_input::ToggleCodeActions),
             Self::ShowChange => Box::new(ShowChange),
@@ -64,13 +68,22 @@ impl Item {
 
 /// The menu for what the editor offers now, in order: `None` is a separator, the flag says
 /// whether the item is available. `changed` says the caret is on a block that differs from
-/// the last commit.
-fn entries(offers: &InputContextMenuCapabilities, changed: bool) -> Vec<Option<(Item, bool)>> {
+/// the last commit, `problems` that the language server reports problems on the selected
+/// lines; Fix with Agent appears only then.
+fn entries(
+    offers: &InputContextMenuCapabilities,
+    changed: bool,
+    problems: bool,
+) -> Vec<Option<(Item, bool)>> {
     let enabled = !offers.is_disabled();
     // A read-only editor still navigates the code; it only refuses to change the text.
     let editable = enabled && !offers.is_readonly();
     let copyable = offers.is_copyable();
-    let mut entries = vec![Some((Item::AgentDraft, offers.has_selection())), None];
+    let mut entries = vec![Some((Item::AgentDraft, offers.has_selection()))];
+    if problems {
+        entries.push(Some((Item::FixWithAgent, true)));
+    }
+    entries.push(None);
     if offers.is_code_editor() {
         entries.extend([
             Some((Item::Definition, enabled && offers.has_definition())),
@@ -96,8 +109,9 @@ pub(super) fn build(
     menu: NativeMenu,
     offers: &InputContextMenuCapabilities,
     changed: bool,
+    problems: bool,
 ) -> NativeMenu {
-    entries(offers, changed)
+    entries(offers, changed, problems)
         .into_iter()
         .fold(menu, |menu, entry| match entry {
             None => menu.separator(),
@@ -112,7 +126,7 @@ mod tests {
     use super::{InputContextMenuCapabilities, Item, entries};
 
     fn available(offers: InputContextMenuCapabilities) -> Vec<Item> {
-        entries(&offers, false)
+        entries(&offers, false, false)
             .into_iter()
             .flatten()
             .filter_map(|(item, enabled)| enabled.then_some(item))
@@ -122,7 +136,7 @@ mod tests {
     #[test]
     fn the_agent_draft_comes_first_and_needs_a_selection() {
         let editor = InputContextMenuCapabilities::new().code_editor(true);
-        let order: Vec<_> = entries(&editor, false)
+        let order: Vec<_> = entries(&editor, false, false)
             .into_iter()
             .map(|entry| entry.map(|(item, _)| item))
             .collect();
@@ -168,7 +182,7 @@ mod tests {
     fn a_changed_block_can_be_shown_anywhere_but_reverted_only_in_an_editable_editor() {
         use Item::*;
         let changed = |offers| {
-            entries(&offers, true)
+            entries(&offers, true, false)
                 .into_iter()
                 .flatten()
                 .filter(|(item, _)| matches!(item, ShowChange | RevertChange))
@@ -181,5 +195,22 @@ mod tests {
             [(ShowChange, true), (RevertChange, false)]
         );
         assert_eq!(changed(InputContextMenuCapabilities::new()), []);
+    }
+
+    #[test]
+    fn fix_with_agent_follows_the_agent_draft_only_when_the_lines_have_problems() {
+        use Item::*;
+        let editor = InputContextMenuCapabilities::new().code_editor(true);
+        let first = |problems| {
+            entries(&editor, false, problems)
+                .into_iter()
+                .take(3)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            first(true),
+            [Some((AgentDraft, false)), Some((FixWithAgent, true)), None]
+        );
+        assert_eq!(first(false)[..2], [Some((AgentDraft, false)), None]);
     }
 }

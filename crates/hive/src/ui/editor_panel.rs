@@ -65,6 +65,7 @@ actions!(
         NavigateForward,
         FormatDocument,
         SelectionToAgent,
+        FixWithAgent,
         PeekDefinition,
         WorkspaceSymbols,
         NextChange,

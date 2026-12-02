@@ -331,6 +331,26 @@ impl Document {
         )
     }
 
+    /// The language server's problems on the selected lines, or the caret's line, as an
+    /// agent draft; `None` when there are none.
+    pub(crate) fn problems_draft(&self, cx: &App) -> Option<hive_core::agent::draft::Problems> {
+        if self.diagnostics.is_empty() {
+            return None;
+        }
+        let editor = self.editor.read(cx);
+        let text = editor.text().to_string();
+        let lines = reference::selected_lines(&text, editor.selected_range())?;
+        hive_core::agent::draft::Problems::new(
+            &self.target.host,
+            &self.target.path,
+            &self.path,
+            &text,
+            &self.diagnostics,
+            lines,
+            self.dirty,
+        )
+    }
+
     /// The selected lines, or the cursor's line, as a reference for an agent's prompt.
     pub(crate) fn code_reference(&self, cx: &App) -> Option<CodeReference> {
         if self.content.is_raster() {
