@@ -1611,6 +1611,12 @@ fn test_run_at_results() -> Run {
         }],
     };
     run.report(&run.pending()[0], tested).unwrap();
+    let listed = Report::Review {
+        summary: "1 minor defect in bug-report.csv".into(),
+        evidence: vec![],
+        findings: vec![],
+    };
+    run.report(&run.pending()[0], listed).unwrap();
     assert_eq!(run.phase(), Phase::Acceptance);
     run
 }

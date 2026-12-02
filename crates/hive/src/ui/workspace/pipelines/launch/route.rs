@@ -250,9 +250,15 @@ mod tests {
         let planned = stops(&template, true, true, "npm test");
         assert_eq!(
             names(&planned),
-            ["Test plan", "Your approval", "Testing", "Results"]
+            [
+                "Test plan",
+                "Your approval",
+                "Testing",
+                "Bug report",
+                "Results"
+            ]
         );
         let quick = stops(&template, false, false, "");
-        assert_eq!(names(&quick), ["Testing", "Results"]);
+        assert_eq!(names(&quick), ["Testing", "Bug report", "Results"]);
     }
 }

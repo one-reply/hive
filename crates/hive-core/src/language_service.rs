@@ -263,6 +263,8 @@ pub enum Family {
     TypeScript,
     /// rust-analyzer.
     Rust,
+    /// Intelephense (PHP).
+    Php,
 }
 
 impl Family {
@@ -271,6 +273,7 @@ impl Family {
         match crate::files::lowercase_extension(path)?.as_str() {
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => Some(Self::TypeScript),
             "rs" => Some(Self::Rust),
+            "php" | "phtml" => Some(Self::Php),
             _ => None,
         }
     }
@@ -280,6 +283,7 @@ impl Family {
         match self {
             Self::TypeScript => "typescript-language-server",
             Self::Rust => "rust-analyzer",
+            Self::Php => "intelephense",
         }
     }
 
@@ -287,7 +291,7 @@ impl Family {
     pub fn lookup(self) -> &'static str {
         match self {
             Self::TypeScript => "Hive looks in the worktree's node_modules/.bin, then on PATH.",
-            Self::Rust => "Hive looks on PATH.",
+            Self::Rust | Self::Php => "Hive looks on PATH.",
         }
     }
 
@@ -297,6 +301,7 @@ impl Family {
         match self {
             Self::TypeScript => "npm install --global typescript-language-server typescript",
             Self::Rust => "rustup component add rust-analyzer",
+            Self::Php => "npm install --global intelephense",
         }
     }
 
@@ -307,6 +312,7 @@ impl Family {
             Some("tsx") => "typescriptreact",
             Some("js" | "mjs" | "cjs") => "javascript",
             Some("rs") => "rust",
+            Some("php" | "phtml") => "php",
             _ => "typescript",
         }
     }

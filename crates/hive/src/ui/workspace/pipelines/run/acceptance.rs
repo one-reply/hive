@@ -2,7 +2,6 @@
 //! it, then the reviewer notes that did not block. Criterion actions are bound to the review
 //! the user was looking at when opening the dialog.
 use super::*;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use hive_core::pipeline::{CriterionDecision, EvidenceSource};
 
 mod notes;
@@ -11,9 +10,6 @@ use proof::{Proof, criterion_card};
 
 /// Leave room for the reviewer notes, the diff and navigation when a plan has many criteria.
 const CRITERIA_PREVIEW: usize = 2;
-/// Share of the window's height the criteria and notes may take before they scroll: the tabs
-/// below keep their room in a small window, and a tall one shows more of the list.
-const REVIEW_HEIGHT_SHARE: f32 = 0.42;
 
 /// Whether rows say which lane they belong to. With one assigned lane its name would only
 /// repeat on every row.
@@ -51,6 +47,22 @@ fn open_first(run: &Run) -> Vec<Criterion<'_>> {
     criteria
 }
 
+/// What a test run's report stage wrote and where: the files and any sheet or tracker link,
+/// as its summary says. Selectable, so the link can be copied.
+fn bug_report(run: &Run, cx: &App) -> Option<Div> {
+    let summary = run.bug_report()?.to_owned();
+    Some(
+        v_flex()
+            .gap_1p5()
+            .child(section_title(Lucide::FileSpreadsheet, "Bug report", cx))
+            .child(
+                div()
+                    .text_sm()
+                    .child(SelectableText::new("bug-report-summary", summary)),
+            ),
+    )
+}
+
 fn section_title(icon: Lucide, title: &'static str, cx: &App) -> Div {
     h_flex()
         .gap_2()
@@ -63,25 +75,18 @@ fn section_title(icon: Lucide, title: &'static str, cx: &App) -> Div {
 }
 
 impl RunView {
-    /// Criteria and reviewer notes in one region that scrolls on its own.
+    /// Criteria and reviewer notes, at their full height: the run page scrolls around them.
     pub(super) fn acceptance_review(
         &self,
         run: &Run,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // The region draws its scrollbar over its right edge; the padding keeps the cards and
-        // their status labels clear of it.
-        let body = v_flex()
-            .pr_4()
+        v_flex()
             .gap_3()
             .child(self.criteria(run, w, cx))
-            .children(self.review_notes(run, w, cx));
-        div()
-            .max_h(w.viewport_size().height * REVIEW_HEIGHT_SHARE)
-            .child(body)
-            .overflow_y_scrollbar()
-            .id("acceptance-review")
+            .children(self.review_notes(run, w, cx))
+            .children(bug_report(run, cx))
     }
 
     fn criteria(&self, run: &Run, w: &mut Window, cx: &mut Context<Self>) -> Div {

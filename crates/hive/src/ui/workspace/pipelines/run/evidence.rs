@@ -215,7 +215,7 @@ impl RunView {
                 list = list.child(evidence);
             }
         }
-        scroll("run-checks", list)
+        tab_body(list)
     }
     pub(super) fn activity(&self, r: &Run, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut list = v_flex().gap_1().child(heading("Activity"));
@@ -280,7 +280,7 @@ impl RunView {
                 );
             }
         }
-        scroll("run-activity", list)
+        tab_body(list)
     }
 }
 

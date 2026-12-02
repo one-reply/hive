@@ -83,8 +83,8 @@ impl From<Error> for String {
 /// Version of the starter catalog: 1 added the extra starter recipes, 2 rewrote their stock
 /// instructions, 3 added the shared contract, 4 introduced code review before QA, 5 updated
 /// the code reviewer's instructions, 6 added the test planner, the tester and Exploratory
-/// test, and 7 the specialist testers and Release QA.
-pub(crate) const CATALOG_VERSION: u64 = 7;
+/// test, 7 the specialist testers and Release QA, and 8 the bug reporter.
+pub(crate) const CATALOG_VERSION: u64 = 8;
 
 /// Shared templates and independently resumable task runs on this installation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -199,6 +199,9 @@ pub enum ReviewRole {
     Code,
     /// The required stage that handles targeted acceptance checks.
     Qa,
+    /// The last stage of a test recipe: turns the testers' findings into a bug list and
+    /// exports it. It tests nothing itself.
+    Report,
     /// An unmarked stage, including those saved before roles were introduced.
     #[default]
     #[serde(other)]
@@ -376,6 +379,15 @@ impl Template {
                 "Give the template a name, a development lane and a QA review",
             ));
         }
+        if self
+            .reviews
+            .iter()
+            .any(|step| step.review_role == ReviewRole::Report)
+        {
+            return Err(Error::InvalidInput(
+                "A bug report stage belongs to a test recipe.",
+            ));
+        }
         // Reviews stand in any order: QA is the marked one, or the first of an unmarked recipe.
         let qa = self.qa_index();
         if self.reviews[qa].review_role == ReviewRole::Code
@@ -409,9 +421,18 @@ impl Template {
     /// A test recipe needs a name and a tester. Its testers send nothing back and see no
     /// diff, so a return lane or a path condition would be a setting that never applies.
     fn validate_test_structure(&self) -> Result<(), Error> {
-        if self.name.trim().is_empty() || self.reviews.is_empty() {
+        let reporting = |step: &Step| step.review_role == ReviewRole::Report;
+        if self.name.trim().is_empty() || self.reviews.iter().all(reporting) {
             return Err(Error::InvalidInput(
                 "Give the template a name and a testing stage",
+            ));
+        }
+        // The report reads what every tester found, so it runs alone after all of them.
+        let reports = self.reviews.iter().filter(|step| reporting(step)).count();
+        let last = self.reviews.last().filter(|step| reporting(step));
+        if reports > 1 || (reports == 1 && last.is_none_or(|step| step.with_previous)) {
+            return Err(Error::InvalidInput(
+                "A test recipe has at most one bug report stage, last and on its own row.",
             ));
         }
         if self.shared_contract {

@@ -293,6 +293,7 @@ fn saved_prompt_catalog_and_its_template_links_survive_the_new_defaults() {
                     "Accessibility tester",
                     "Layout & visual tester",
                     "Mobile app tester",
+                    "Bug reporter",
                 ],
                 "templates" => &["Exploratory test", "Release QA"],
                 _ => &[],

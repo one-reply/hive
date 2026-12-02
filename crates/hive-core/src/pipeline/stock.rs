@@ -2,7 +2,7 @@
 //!
 //! Hive appends the task, the lane assignments, the handoff and the report contract to these
 //! texts, so they only describe how to do the stage's work well, not the output format.
-use super::{Library, Prompt, ReviewRole, Step};
+use super::{Library, PermissionMode, Prompt, ReviewRole, Step};
 #[cfg(any(test, feature = "desktop"))]
 use super::{Template, unique_name};
 
@@ -30,9 +30,15 @@ impl Stock {
             ReviewRole::Code
         } else if self.id == QA_REVIEWER.id {
             ReviewRole::Qa
+        } else if self.id == BUG_REPORTER.id {
+            ReviewRole::Report
         } else {
             ReviewRole::Unspecified
         };
+        // It writes the bug list into the run's folder; testers only read.
+        if self.id == BUG_REPORTER.id {
+            stage.profile.mode = Some(PermissionMode::AcceptEdits);
+        }
         stage
     }
 }
@@ -105,7 +111,18 @@ pub(super) const MOBILE_APP_TESTER: Stock = Stock {
     text: include_str!("prompts/mobile-app-tester.md").trim_ascii_end(),
 };
 
-const STOCK: [&Stock; 11] = [
+pub(super) const BUG_REPORTER: Stock = Stock {
+    id: 22,
+    name: "Bug reporter",
+    text: include_str!("prompts/bug-reporter.md").trim_ascii_end(),
+};
+
+/// A QA stage for a code recipe that has none left.
+pub(super) fn qa_stage() -> Step {
+    QA_REVIEWER.stage("QA")
+}
+
+const STOCK: [&Stock; 12] = [
     &FEATURE_PLANNER,
     &DEVELOPER,
     &CODE_REVIEWER,
@@ -117,17 +134,19 @@ const STOCK: [&Stock; 11] = [
     &ACCESSIBILITY_TESTER,
     &LAYOUT_TESTER,
     &MOBILE_APP_TESTER,
+    &BUG_REPORTER,
 ];
 
 /// Built-in prompts of test recipes, each with the catalog version that added it.
 #[cfg(any(test, feature = "desktop"))]
-const TEST_PROMPTS: [(&Stock, u64); 6] = [
+const TEST_PROMPTS: [(&Stock, u64); 7] = [
     (&TEST_PLANNER, 6),
     (&TESTER, 6),
     (&EDGE_CASE_TESTER, 7),
     (&ACCESSIBILITY_TESTER, 7),
     (&LAYOUT_TESTER, 7),
     (&MOBILE_APP_TESTER, 7),
+    (&BUG_REPORTER, 8),
 ];
 
 /// Starter test recipes, each with the catalog version that added it.
@@ -156,6 +175,8 @@ pub enum ReviewKind {
     Layout,
     /// A tester of a phone app's lifecycle, permissions and system gestures.
     MobileApp,
+    /// The last stage of a test recipe: the bug list, in files and a tracker.
+    BugReport,
 }
 
 impl ReviewKind {
@@ -177,6 +198,7 @@ impl ReviewKind {
                 Self::Accessibility,
                 Self::Layout,
                 Self::MobileApp,
+                Self::BugReport,
             ],
         }
     }
@@ -193,6 +215,7 @@ impl ReviewKind {
             Self::Accessibility => "Accessibility",
             Self::Layout => "Layout & visual",
             Self::MobileApp => "Mobile app",
+            Self::BugReport => "Bug report",
         }
     }
 }
@@ -212,6 +235,7 @@ impl Library {
             ReviewKind::Accessibility => (ACCESSIBILITY_TESTER.id, &ACCESSIBILITY_TESTER),
             ReviewKind::Layout => (LAYOUT_TESTER.id, &LAYOUT_TESTER),
             ReviewKind::MobileApp => (MOBILE_APP_TESTER.id, &MOBILE_APP_TESTER),
+            ReviewKind::BugReport => (BUG_REPORTER.id, &BUG_REPORTER),
         };
         let mut step = match self.prompt(legacy_id).or_else(|| self.prompt(stock.id)) {
             Some(prompt) => Step::linked(kind.stage_name(), prompt),
@@ -219,6 +243,10 @@ impl Library {
         };
         if kind == ReviewKind::Code {
             step.review_role = ReviewRole::Code;
+        }
+        if kind == ReviewKind::BugReport {
+            step.review_role = ReviewRole::Report;
+            step.profile.mode = Some(PermissionMode::AcceptEdits);
         }
         step
     }

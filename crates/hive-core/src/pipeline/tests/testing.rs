@@ -57,7 +57,16 @@ fn blocker(text: &str) -> Finding {
     }
 }
 
-/// A test run at its results: two scenarios, one passed and one failed.
+/// The bug reporter's report: what it wrote, with no findings of its own.
+fn bug_list() -> Report {
+    Report::Review {
+        summary: "1 major defect. bug-report.csv and bug-report.md in the run folder.".into(),
+        evidence: vec![],
+        findings: vec![],
+    }
+}
+
+/// A test run at its results: two scenarios, one passed and one failed, and the bug list.
 fn at_results() -> Run {
     let mut run = test_run();
     report(&mut run, scenarios("Pay succeeds\nEmpty cart is refused"));
@@ -66,6 +75,8 @@ fn at_results() -> Run {
         &mut run,
         tested(&["Pay succeeds"], vec![blocker("Empty cart pays 0")]),
     );
+    assert_eq!(run.phase, Phase::Review(1));
+    report(&mut run, bug_list());
     run
 }
 
@@ -134,6 +145,7 @@ fn testing_again_starts_a_new_round_that_asks_for_decisions_again() {
         &mut run,
         tested(&["Pay succeeds", "Empty cart is refused"], vec![]),
     );
+    report(&mut run, bug_list());
     assert_eq!(run.phase, Phase::Acceptance);
 }
 
@@ -300,7 +312,7 @@ fn the_test_catalog_is_added_once_and_respects_an_emptied_prompt_list() {
     };
     library.add_test_catalog(5);
     library.add_test_catalog(5);
-    assert_eq!(library.prompts().len(), 11);
+    assert_eq!(library.prompts().len(), 12);
     assert_eq!(test_recipes(&library), ["Exploratory test", "Release QA"]);
     assert_eq!(library.templates[3].reviews[0].prompt, Some(17));
     assert_eq!(library.templates[4].reviews[3].prompt, Some(20));
@@ -312,7 +324,19 @@ fn the_test_catalog_is_added_once_and_respects_an_emptied_prompt_list() {
     };
     six.add_test_catalog(6);
     assert_eq!(test_recipes(&six), ["Release QA"]);
-    assert_eq!(six.prompts().len(), 11);
+    assert_eq!(six.prompts().len(), 12);
+    // Version 7 had both recipes: only the bug reporter's prompt is new.
+    let mut seven = Library {
+        templates: vec![],
+        prompts: stock_prompts()[..11].to_vec(),
+        ..Library::default()
+    };
+    seven.add_test_catalog(7);
+    assert!(seven.templates.is_empty());
+    assert_eq!(
+        seven.prompt(22).map(|p| p.name.as_str()),
+        Some("Bug reporter")
+    );
     let mut emptied = Library {
         templates: vec![],
         prompts: vec![],
@@ -360,10 +384,11 @@ fn a_test_runs_timeline_has_no_development_and_counts_its_progress() {
             Stage::Planner,
             Stage::Approval,
             Stage::Review(0),
+            Stage::Review(1),
             Stage::Accept
         ]
     );
-    assert_eq!(run.progress().total, 4);
+    assert_eq!(run.progress().total, 5);
     assert_eq!(Stage::Accept.title(&run), "Results");
 }
 
@@ -414,7 +439,8 @@ fn a_test_recipe_offers_testers_and_a_tester_follows_the_tester_prompt() {
             ReviewKind::EdgeCases,
             ReviewKind::Accessibility,
             ReviewKind::Layout,
-            ReviewKind::MobileApp
+            ReviewKind::MobileApp,
+            ReviewKind::BugReport
         ]
     );
     let library = Library::default();
@@ -445,7 +471,7 @@ fn release_qa_runs_scenarios_and_edge_cases_then_accessibility_and_layout() {
     let recipe = Template::release_qa();
     recipe.validate_structure().unwrap();
     assert_eq!(recipe.kind, RecipeKind::Test);
-    assert_eq!(recipe.review_groups(), [0..2, 2..4]);
+    assert_eq!(recipe.review_groups(), [0..2, 2..4, 4..5]);
     let names: Vec<_> = recipe.reviews.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(
         names,
@@ -453,11 +479,15 @@ fn release_qa_runs_scenarios_and_edge_cases_then_accessibility_and_layout() {
             "Functional",
             "Edge cases",
             "Accessibility",
-            "Layout & visual"
+            "Layout & visual",
+            "Bug report"
         ]
     );
     let prompts: Vec<_> = recipe.reviews.iter().map(|r| r.prompt).collect();
-    assert_eq!(prompts, [Some(17), Some(18), Some(19), Some(20)]);
+    assert_eq!(prompts, [Some(17), Some(18), Some(19), Some(20), Some(22)]);
+    let reporter = &recipe.reviews[4];
+    assert_eq!(reporter.review_role, ReviewRole::Report);
+    assert_eq!(reporter.profile.mode, Some(PermissionMode::AcceptEdits));
 }
 
 #[test]
@@ -466,4 +496,76 @@ fn a_testers_findings_never_mark_the_attempt_failed_but_a_reviewers_do() {
     assert!(!test_run().report_fails(&findings));
     assert!(run_with(&["/api"], 1).report_fails(&findings));
     assert!(!run_with(&["/api"], 1).report_fails(&tested(&[], vec![])));
+}
+
+#[test]
+fn a_bug_report_stage_comes_last_and_alone_in_a_test_recipe_only() {
+    let library = Library::default();
+    let reporter = library.review_step(ReviewKind::BugReport);
+    assert_eq!(reporter.review_role, ReviewRole::Report);
+    assert_eq!(reporter.profile.mode, Some(PermissionMode::AcceptEdits));
+    let mut recipe = Template::exploratory_test();
+    recipe.validate_structure().unwrap();
+    let mut first = recipe.clone();
+    first.reviews.reverse();
+    assert!(first.validate_structure().is_err());
+    let mut together = recipe.clone();
+    together.reviews[1].with_previous = true;
+    assert!(together.validate_structure().is_err());
+    let mut twice = recipe.clone();
+    twice.reviews.push(reporter.clone());
+    assert!(twice.validate_structure().is_err());
+    let mut alone = recipe.clone();
+    alone.reviews.remove(0);
+    assert!(alone.validate_structure().is_err());
+    // A code recipe has no test findings to report: switching drops the stage.
+    recipe.set_kind(RecipeKind::Change);
+    assert!(
+        recipe
+            .reviews
+            .iter()
+            .all(|r| r.review_role != ReviewRole::Report)
+    );
+    recipe.validate_structure().unwrap();
+    let mut change = Template::default();
+    change.reviews.push(reporter);
+    assert!(change.validate_structure().is_err());
+}
+
+#[test]
+fn a_switch_to_code_that_leaves_no_review_brings_back_qa() {
+    let mut recipe = Template::exploratory_test();
+    recipe.reviews.remove(0);
+    recipe.set_kind(RecipeKind::Change);
+    assert_eq!(recipe.reviews.len(), 1);
+    assert_eq!(recipe.reviews[0].review_role, ReviewRole::Qa);
+    recipe.validate_structure().unwrap();
+}
+
+#[test]
+fn the_reporter_reads_the_round_so_far_and_reports_only_where_it_wrote_the_list() {
+    let mut run = test_run();
+    report(&mut run, scenarios("Pay succeeds\nEmpty cart is refused"));
+    run.approve().unwrap();
+    let testing = run.prompt(&run.pending()[0]).unwrap();
+    assert!(!testing.contains("Reports of this round so far"));
+    report(
+        &mut run,
+        tested(&["Pay succeeds"], vec![blocker("Empty cart pays 0")]),
+    );
+    assert!(run.bug_report().is_none());
+    let reporting = run.prompt(&run.pending()[0]).unwrap();
+    assert!(reporting.contains("Reports of this round so far"));
+    assert!(reporting.contains("Testing: Chrome 140 on staging"));
+    assert!(reporting.contains("- Passed · Pay succeeds"));
+    assert!(reporting.contains("- Finding (blocker): Empty cart pays 0"));
+    assert!(reporting.contains("bug-report.csv"));
+    assert!(!reporting.contains("Exercise the scenarios"));
+    report(&mut run, bug_list());
+    assert_eq!(run.phase, Phase::Acceptance);
+    assert!(run.bug_report().unwrap().contains("bug-report.csv"));
+    assert_eq!(run.notes().len(), 1);
+    // A new round has no bug list until its reporter writes one.
+    run.test_again().unwrap();
+    assert!(run.bug_report().is_none());
 }

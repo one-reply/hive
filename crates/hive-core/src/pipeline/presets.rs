@@ -1,7 +1,8 @@
 //! Starter recipes, and the upgrade of the ones saved with retired stock instructions.
 use super::stock::{
-    ACCESSIBILITY_TESTER, CODE_REVIEWER, DEVELOPER, EDGE_CASE_TESTER, FEATURE_PLANNER,
-    LAYOUT_TESTER, QA_REVIEWER, SECURITY_AND_PERFORMANCE_REVIEWER, TEST_PLANNER, TESTER,
+    ACCESSIBILITY_TESTER, BUG_REPORTER, CODE_REVIEWER, DEVELOPER, EDGE_CASE_TESTER,
+    FEATURE_PLANNER, LAYOUT_TESTER, QA_REVIEWER, SECURITY_AND_PERFORMANCE_REVIEWER, TEST_PLANNER,
+    TESTER,
 };
 use super::{LanePreset, Library, PlanApproval, RecipeKind, ReviewKind, Step, Template};
 
@@ -112,8 +113,8 @@ impl Template {
     }
 
     /// The starter full test pass: a test plan, then the scenarios and edge cases together,
-    /// then accessibility and layout together. Each pair shares a browser-heavy minute
-    /// instead of four agents driving browsers at once.
+    /// then accessibility and layout together, then the bug list. Two testers at a time drive
+    /// browsers, not four.
     pub fn release_qa() -> Self {
         let mut edge_cases = EDGE_CASE_TESTER.stage("Edge cases");
         edge_cases.with_previous = true;
@@ -126,12 +127,14 @@ impl Template {
                 edge_cases,
                 ACCESSIBILITY_TESTER.stage("Accessibility"),
                 layout,
+                BUG_REPORTER.stage("Bug report"),
             ],
             ..Self::exploratory_test()
         }
     }
 
-    /// The starter test recipe: a test plan, then one tester against the running target.
+    /// The starter test recipe: a test plan, one tester against the running target, then the
+    /// bug list.
     /// Development and its lane are kept for a switch back to a code recipe.
     pub fn exploratory_test() -> Self {
         Self {
@@ -141,7 +144,7 @@ impl Template {
             plan_approval: PlanApproval::Ask,
             planner: TEST_PLANNER.stage("Test plan"),
             development: DEVELOPER.stage("Development"),
-            reviews: vec![TESTER.stage("Testing")],
+            reviews: vec![TESTER.stage("Testing"), BUG_REPORTER.stage("Bug report")],
             lanes: vec![LanePreset {
                 name: "Development".into(),
                 ..Default::default()

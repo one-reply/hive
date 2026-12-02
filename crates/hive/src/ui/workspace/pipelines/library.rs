@@ -414,8 +414,18 @@ fn recipe_summary(t: &Template) -> String {
             count(t.lanes.len(), "lane", "lanes"),
             count(t.reviews.len(), "review", "reviews")
         ),
+        // The bug report stage tests nothing: it is named apart from the testers.
         hive_core::pipeline::RecipeKind::Test => {
-            format!("Test   ·   {}", count(t.reviews.len(), "tester", "testers"))
+            let reports = |step: &&hive_core::pipeline::Step| {
+                step.review_role == hive_core::pipeline::ReviewRole::Report
+            };
+            let testers = t.reviews.iter().filter(|step| !reports(step)).count();
+            let report = if t.reviews.iter().any(|step| reports(&step)) {
+                "   ·   bug report"
+            } else {
+                ""
+            };
+            format!("Test   ·   {}{report}", count(testers, "tester", "testers"))
         }
     };
     format!("{stages}   ·   2 decisions")
@@ -433,7 +443,11 @@ mod tests {
         );
         assert_eq!(
             recipe_summary(&Template::exploratory_test()),
-            "Test   ·   1 tester   ·   2 decisions"
+            "Test   ·   1 tester   ·   bug report   ·   2 decisions"
+        );
+        assert_eq!(
+            recipe_summary(&Template::release_qa()),
+            "Test   ·   4 testers   ·   bug report   ·   2 decisions"
         );
     }
 }

@@ -363,7 +363,7 @@ impl RunView {
                     .px_2(),
             );
         }
-        scroll("run-timeline", table)
+        tab_body(table)
     }
 }
 

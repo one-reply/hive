@@ -101,15 +101,30 @@ impl Template {
 
     /// Makes this a code or a test recipe. A test recipe keeps development and its lanes for
     /// a switch back, but drops what its testers cannot use: the shared contract, return
-    /// lanes and path conditions.
+    /// lanes and path conditions. A code recipe drops the bug report stage, which only has a
+    /// test run's findings to report; a recipe left with no review gets back a QA stage.
     pub fn set_kind(&mut self, kind: RecipeKind) {
         self.kind = kind;
-        if kind == RecipeKind::Test {
-            self.set_shared_contract(false);
-            for review in &mut self.reviews {
-                review.return_lane = None;
-                review.only_paths.clear();
+        match kind {
+            RecipeKind::Test => {
+                self.set_shared_contract(false);
+                for review in &mut self.reviews {
+                    review.return_lane = None;
+                    review.only_paths.clear();
+                }
             }
+            RecipeKind::Change => {
+                self.reviews
+                    .retain(|review| review.review_role != ReviewRole::Report);
+                self.ensure_a_review();
+            }
+        }
+    }
+
+    /// Keeps a code recipe valid after its bug report stage went: it needs a review.
+    fn ensure_a_review(&mut self) {
+        if self.reviews.is_empty() {
+            self.reviews.push(super::stock::qa_stage());
         }
     }
 

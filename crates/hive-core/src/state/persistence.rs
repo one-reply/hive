@@ -370,7 +370,7 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
         }
     }
     // After the starters, so a library of version zero keeps them in catalog order.
-    if catalog_version < 7 {
+    if catalog_version < 8 {
         library.add_test_catalog(catalog_version);
     }
     library.sync_prompts();
@@ -619,6 +619,7 @@ mod tests {
                 (19, "Accessibility tester"),
                 (20, "Layout & visual tester"),
                 (21, "Mobile app tester"),
+                (22, "Bug reporter"),
             ]
         );
         state.save_to(&fixture.0.join("state.json")).unwrap();
@@ -955,9 +956,9 @@ mod tests {
             lost,
             [1, 2, 3, 4].map(|index| format!("pipelines.prompts[{index}]"))
         );
-        assert_eq!(library.prompts().len(), 8);
+        assert_eq!(library.prompts().len(), 9);
         assert!(library.prompt(15).unwrap().is_code_reviewer());
-        assert!((16..=21).all(|id| library.prompt(id).is_some()));
+        assert!((16..=22).all(|id| library.prompt(id).is_some()));
         assert_eq!(library.prompt(1000).unwrap().name, "Mine");
         let loaded = &library.templates[0];
         assert_eq!(loaded.planner.prompt, None);

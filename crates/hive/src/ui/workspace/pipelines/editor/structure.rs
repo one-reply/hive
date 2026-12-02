@@ -42,6 +42,7 @@ impl StageChoice {
                 | ReviewKind::Layout
                 | ReviewKind::MobileApp,
             ) => RoleKind::Review,
+            Self::Review(ReviewKind::BugReport) => RoleKind::Report,
         }
     }
 }

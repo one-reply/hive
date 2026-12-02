@@ -444,8 +444,9 @@ impl Run {
         }
         if let Phase::Review(review) = self.ticket_phase(ticket) {
             self.write_review_context(review, &mut prompt);
+            self.write_round_so_far(&mut prompt);
         }
-        let _ = writeln!(prompt, "\n{}", self.test_contract()?);
+        let _ = writeln!(prompt, "\n{}", self.test_contract(ticket)?);
         Ok(prompt)
     }
 

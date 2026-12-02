@@ -4,7 +4,7 @@
 //! A test run holds exactly one lane, the target. Its folder is the run's own working folder,
 //! so criteria, evidence, findings and the user's decisions address it like any lane, and
 //! nothing that reads a run needs a second shape for it.
-use super::{Error, Lane, Phase, Profile, RecipeKind, Run, Template};
+use super::{Error, Lane, Phase, Profile, RecipeKind, Report, ReviewRole, Run, Template, Ticket};
 use crate::state::hive_dir;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -322,15 +322,87 @@ impl Run {
         }
     }
 
-    /// The report contract of a test run's stage at `phase`.
-    pub(super) fn test_contract(&self) -> Result<&'static str, Error> {
-        match self.phase {
+    /// The report contract of the test stage `ticket` runs.
+    pub(super) fn test_contract(&self, ticket: &Ticket) -> Result<&'static str, Error> {
+        match self.ticket_phase(ticket) {
             Phase::Planning => Ok(TEST_PLAN_CONTRACT),
+            Phase::Review(review) if self.is_report(review) => Ok(REPORT_CONTRACT),
             Phase::Review(_) => Ok(TESTING_CONTRACT),
             _ => Err(Error::WrongStage("This gate has no agent")),
         }
     }
+
+    fn is_report(&self, review: usize) -> bool {
+        self.template
+            .reviews
+            .get(review)
+            .is_some_and(|step| step.review_role == ReviewRole::Report)
+    }
+
+    /// The reports of this round so far, by stage: a later tester skips what is already
+    /// known, and the bug report is written from them.
+    pub(super) fn write_round_so_far(&self, prompt: &mut String) {
+        use std::fmt::Write;
+        let round = self
+            .reports
+            .iter()
+            .filter(|(ticket, ..)| ticket.attempt >= self.first_review_attempt);
+        let mut wrote = false;
+        for (_, phase, report) in round {
+            let (
+                Phase::Review(review),
+                Report::Review {
+                    summary,
+                    evidence,
+                    findings,
+                },
+            ) = (phase, report)
+            else {
+                continue;
+            };
+            let name = self
+                .template
+                .reviews
+                .get(*review)
+                .map_or("", |s| s.name.as_str());
+            if !wrote {
+                prompt.push_str("\nReports of this round so far:\n");
+                wrote = true;
+            }
+            let _ = writeln!(prompt, "\n{name}: {}", summary.trim());
+            for item in evidence {
+                let _ = writeln!(prompt, "- Passed · {}: {}", item.criterion, item.evidence);
+            }
+            for finding in findings {
+                let _ = writeln!(
+                    prompt,
+                    "- Finding ({}): {}",
+                    finding.severity.label(),
+                    finding.description
+                );
+            }
+        }
+    }
+
+    /// The bug report of this round: the summary of the report stage, where it says what it
+    /// wrote and where. `None` before that stage reports, and in a code change.
+    pub fn bug_report(&self) -> Option<&str> {
+        self.reports
+            .iter()
+            .rev()
+            .filter(|(ticket, ..)| ticket.attempt >= self.first_review_attempt)
+            .find_map(|(_, phase, report)| match (phase, report) {
+                (Phase::Review(review), Report::Review { summary, .. })
+                    if self.is_test() && self.is_report(*review) =>
+                {
+                    Some(summary.as_str())
+                }
+                _ => None,
+            })
+    }
 }
+
+const REPORT_CONTRACT: &str = r#"Do not test the target again and do not repeat the findings above: they are already recorded. Report {"kind":"review","summary":"defects by severity, the paths of bug-report.csv and bug-report.md, and the link to the sheet or tracker when you exported","evidence":[],"findings":[]}."#;
 
 const TEST_PLAN_CONTRACT: &str = r#"Plan the testing only; do not open or change the target yet. Ask the user if necessary. Report {"kind":"plan","assignments":[{"lane":0,"task":"how to test: environment, test data and the order of the scenarios","criteria":"one scenario per line"}]}. Write each scenario as one observable check with its expected result."#;
 

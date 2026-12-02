@@ -361,17 +361,39 @@ impl Render for RunView {
             RunTab::Checks => self.checks(&run, w, cx),
             RunTab::Activity => self.activity(&run, w, cx),
         };
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .track_focus(&self.focus)
+        // The page scrolls as one: a header taller than the window would otherwise crush the
+        // tab below it to nothing. The page is at least the window's height so a diff can fill
+        // what the header leaves, and never shrinks below its content (see
+        // wiki/gotchas/gpui-scroll-content-shrink.md).
+        let page = v_flex()
+            .flex_shrink_0()
+            .min_h_full()
             .child(top)
             .child(navigation)
             .children(self.completion_summary(&run, w, cx))
-            .child(content)
+            .child(content);
+        v_flex()
+            .id("run-page")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_y_scroll()
+            .track_focus(&self.focus)
+            .child(page)
             .into_any_element()
     }
+}
+
+/// A tab's body at its full height. It does not scroll on its own inside the scrolling page:
+/// GPUI scrolls every container under the pointer at once.
+fn tab_body(body: impl IntoElement) -> AnyElement {
+    v_flex()
+        .flex_none()
+        .min_w_0()
+        .p_4()
+        .gap_3()
+        .child(body)
+        .into_any_element()
 }
 
 fn saved_run(store: &crate::state::store::Store, id: u64) -> Option<&Run> {
