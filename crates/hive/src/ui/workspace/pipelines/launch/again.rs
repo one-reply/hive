@@ -40,46 +40,22 @@ impl LaunchForm {
             return;
         }
         let registered = repositories(&self.host, cx);
-        let recipe_lanes = self.template.lanes.len();
-        // A recipe lane the earlier run left out stays out; the user can bind it again.
-        for binding in &mut self.bindings {
-            if !run
-                .lanes()
-                .iter()
-                .any(|lane| lane.name == binding.preset.name)
-            {
-                binding.bind(None, window, cx);
+        let (recipe, added) = repeated_repositories(&self.template.lanes, run.lanes(), &registered);
+        for (binding, lane) in self.bindings.iter_mut().zip(recipe) {
+            match lane {
+                Some(lane) => binding.restore(lane, window, cx),
+                None => binding.bind(None, window, cx),
             }
         }
-        for lane in run.lanes() {
-            let known = registered.iter().any(|(path, _)| path == &lane.project);
-            let index = match self
-                .bindings
-                .iter()
-                .position(|binding| binding.preset.name == lane.name)
-            {
-                Some(index) => index,
-                None => {
-                    let preset = LanePreset {
-                        name: lane.name.clone(),
-                        profile: lane.profile.clone(),
-                        ..Default::default()
-                    };
-                    self.bindings
-                        .push(Binding::new(self.host.clone(), preset, None, window, cx));
-                    self.bindings.len() - 1
-                }
+        for lane in added {
+            let preset = LanePreset {
+                name: lane.name.clone(),
+                profile: lane.profile.clone(),
+                ..Default::default()
             };
-            // A project removed from Hive since then cannot be bound; a lane the recipe
-            // does not have would only be an empty card.
-            if known {
-                self.bindings[index].restore(lane, window, cx);
-            } else if index >= recipe_lanes {
-                self.bindings.remove(index);
-            }
-        }
-        for binding in &self.bindings {
-            binding.read(cx);
+            let mut binding = Binding::new(self.host.clone(), preset, None, window, cx);
+            binding.restore(lane, window, cx);
+            self.bindings.push(binding);
         }
         cx.notify();
     }
@@ -98,5 +74,73 @@ impl LaunchForm {
         self.task
             .update(cx, |input, cx| input.set_value(task, window, cx));
         cx.notify();
+    }
+}
+
+/// The repository for every recipe card, then any extra repositories the earlier run added.
+fn repeated_repositories<'a>(
+    recipe: &[LanePreset],
+    saved: &'a [Lane],
+    registered: &[(PathBuf, String)],
+) -> (Vec<Option<&'a Lane>>, Vec<&'a Lane>) {
+    let mut available: Vec<_> = saved
+        .iter()
+        .filter(|lane| registered.iter().any(|(path, _)| path == &lane.project))
+        .collect();
+    let recipe = recipe
+        .iter()
+        .map(|preset| {
+            let index = available.iter().position(|lane| lane.name == preset.name)?;
+            Some(available.remove(index))
+        })
+        .collect();
+    (recipe, available)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lane, LanePreset, repeated_repositories};
+
+    #[test]
+    fn run_again_only_reads_the_saved_repositories_that_are_still_registered() {
+        let recipe = ["API", "Web", "Optional"].map(|name| LanePreset {
+            name: name.into(),
+            ..Default::default()
+        });
+        let saved = [
+            ("Web", "/web"),
+            ("API", "/gone"),
+            ("Tool", "/tool"),
+            ("Retired", "/retired"),
+        ]
+        .map(|(name, path)| Lane {
+            name: name.into(),
+            project: path.into(),
+            ..Default::default()
+        });
+        let registered = [
+            ("/replacement".into(), "API".into()),
+            ("/web".into(), "Web".into()),
+            ("/tool".into(), "Tool".into()),
+        ];
+        let (recipe, extra) = repeated_repositories(&recipe, &saved, &registered);
+        assert!(
+            recipe[0].is_none(),
+            "the other registered API cannot replace the original"
+        );
+        assert!(
+            recipe[2].is_none(),
+            "the optional lane was omitted from the run"
+        );
+        let reads: Vec<_> = recipe
+            .into_iter()
+            .flatten()
+            .chain(extra)
+            .map(|lane| lane.project.as_path())
+            .collect();
+        assert_eq!(
+            reads,
+            [std::path::Path::new("/web"), std::path::Path::new("/tool")]
+        );
     }
 }

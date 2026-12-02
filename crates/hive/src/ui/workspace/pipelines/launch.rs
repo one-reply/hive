@@ -141,7 +141,7 @@ impl LaunchForm {
             error: None,
             _subscriptions: subscriptions,
         };
-        this.apply_template(template, window, cx);
+        this.bind_template(template, window, cx);
         // The recipe's default repositories are part of how the form opens.
         this.pristine = this.snapshot(cx);
         this.task.focus_handle(cx).focus(window, cx);
@@ -149,6 +149,18 @@ impl LaunchForm {
     }
 
     fn apply_template(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
+        self.bind_template(template, window, cx);
+        self.read_repositories(cx);
+    }
+
+    /// The caller can restore a draft or an earlier run before asking Git for its bases.
+    pub(super) fn read_repositories(&mut self, cx: &mut Context<Self>) {
+        for binding in &mut self.bindings {
+            binding.read(cx);
+        }
+    }
+
+    fn bind_template(&mut self, template: Template, window: &mut Window, cx: &mut Context<Self>) {
         self.direct = false;
         let projects = repositories(&self.host, cx);
         let mut old = std::mem::take(&mut self.bindings);
@@ -172,9 +184,6 @@ impl LaunchForm {
         // Repositories the user added survive a recipe change; only the old recipe's lanes go.
         old.retain(|b| !previous.lanes.iter().any(|lane| lane.name == b.preset.name));
         self.bindings.append(&mut old);
-        for binding in &self.bindings {
-            binding.read(cx);
-        }
         self.error = None;
         cx.notify();
     }
@@ -189,7 +198,7 @@ impl LaunchForm {
             profile: self.template.development.profile.clone(),
             ..Default::default()
         };
-        let binding = Binding::new(self.host.clone(), preset, Some(project), window, cx);
+        let mut binding = Binding::new(self.host.clone(), preset, Some(project), window, cx);
         binding.read(cx);
         self.bindings.push(binding);
         cx.notify();

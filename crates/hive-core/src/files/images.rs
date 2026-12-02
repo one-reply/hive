@@ -1,7 +1,8 @@
 //! Bounded image loading and static previews. All operations run off the UI thread.
-use super::{FileError, read_bytes, resolve};
+use super::{FileError, read_bytes_reusing, resolve};
 use crate::host::Host;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
@@ -105,11 +106,21 @@ pub fn read(host: &Host, root: &Path, relative: &Path) -> Result<Vec<u8>, FileEr
             &crate::command::Cancellation::default(),
         );
     }
+    read_local(host, root, relative, None).map(Cow::into_owned)
+}
+
+pub(super) fn read_local<'a>(
+    host: &Host,
+    root: &Path,
+    relative: &Path,
+    previous: Option<&'a [u8]>,
+) -> Result<Cow<'a, [u8]>, FileError> {
     let path = resolve(host, root, relative)?;
-    read_bytes(
+    read_bytes_reusing(
         &path,
         MAX_IMAGE_BYTES,
         "images larger than 20 MiB are not supported",
+        previous,
     )
 }
 

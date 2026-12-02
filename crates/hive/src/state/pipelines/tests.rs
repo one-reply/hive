@@ -1353,11 +1353,51 @@ impl Drop for TempRepository {
 }
 
 /// The commit and the local-changes flag of a base that has been read.
-fn read_base(pipelines: &Pipelines, key: &PreviewKey) -> (String, bool) {
-    match pipelines.preview(key) {
+fn read_base(preview: &super::RepositoryPreview) -> (String, bool) {
+    match preview.status() {
         Preview::Ready(preview) => (preview.commit.clone(), preview.dirty),
         other => panic!("the base is not read: {other:?}"),
     }
+}
+
+#[gpui::test]
+fn closing_the_last_lane_releases_its_base_and_revokes_its_launch_proof(cx: &mut TestAppContext) {
+    let repository = TempRepository::new("pipeline-preview-owners");
+    repository.commit("first.txt");
+    let key = repository.key("refs/heads/main");
+    let pipelines = recovering(cx);
+    let commit = {
+        let first_lane = pipelines.update(cx, |p, cx| {
+            p.store.update(cx, |s, _| {
+                s.state
+                    .projects
+                    .push(ProjectRef::new(repository.0.clone(), Host::Local));
+            });
+            p.refresh_preview(key.clone(), cx)
+        });
+        {
+            let second_lane = pipelines.update(cx, |p, cx| p.refresh_preview(key.clone(), cx));
+            assert_eq!(first_lane, second_lane);
+            cx.run_until_parked();
+        }
+        pipelines.read_with(cx, |p, cx| {
+            let (commit, _) = read_base(first_lane.read(cx));
+            assert!(
+                p.previews
+                    .resolved(&Host::Local, &repository.0, &commit, cx)
+                    .is_some()
+            );
+            commit
+        })
+    };
+    cx.run_until_parked();
+    pipelines.read_with(cx, |p, cx| {
+        assert!(
+            p.previews
+                .resolved(&Host::Local, &repository.0, &commit, cx)
+                .is_none()
+        );
+    });
 }
 
 #[gpui::test]
@@ -1368,16 +1408,17 @@ fn reading_a_base_again_sees_where_its_branch_moved_and_what_changed_locally(
     repository.commit("first.txt");
     let key = repository.key("refs/heads/main");
     let pipelines = recovering(cx);
-    pipelines.update(cx, |p, cx| {
+    let preview = pipelines.update(cx, |p, cx| {
         p.store.update(cx, |s, _| {
             let project = ProjectRef::new(repository.0.clone(), Host::Local);
             s.state.projects.push(project);
         });
-        p.refresh_preview(key.clone(), cx);
-        assert!(matches!(p.preview(&key), Preview::Reading));
+        let preview = p.refresh_preview(key.clone(), cx);
+        assert!(matches!(preview.read(cx).status(), Preview::Reading));
+        preview
     });
     cx.run_until_parked();
-    let (first, dirty) = pipelines.read_with(cx, |p, _| read_base(p, &key));
+    let (first, dirty) = preview.read_with(cx, |preview, _| read_base(preview));
     assert!(!dirty);
 
     // What a terminal does while the form stays open.
@@ -1386,24 +1427,24 @@ fn reading_a_base_again_sees_where_its_branch_moved_and_what_changed_locally(
     pipelines.update(cx, |p, cx| {
         p.refresh_preview(key.clone(), cx);
         // The earlier answer stays on screen until the new one arrives.
-        assert!(p.is_reading_preview(&key));
-        assert_eq!(read_base(p, &key), (first.clone(), false));
+        assert!(preview.read(cx).is_reading());
+        assert_eq!(read_base(preview.read(cx)), (first.clone(), false));
     });
     cx.run_until_parked();
-    pipelines.read_with(cx, |p, _| {
-        let (second, dirty) = read_base(p, &key);
+    pipelines.read_with(cx, |p, cx| {
+        let (second, dirty) = read_base(preview.read(cx));
         assert_ne!(second, first);
         assert!(dirty);
-        assert!(!p.is_reading_preview(&key));
+        assert!(!preview.read(cx).is_reading());
         // A run starts only from the commit read last.
         assert!(
             p.previews
-                .resolved(&Host::Local, &repository.0, &second)
+                .resolved(&Host::Local, &repository.0, &second, cx)
                 .is_some()
         );
         assert!(
             p.previews
-                .resolved(&Host::Local, &repository.0, &first)
+                .resolved(&Host::Local, &repository.0, &first, cx)
                 .is_none()
         );
     });
@@ -1417,25 +1458,25 @@ fn a_base_that_cannot_be_read_fails_with_gits_answer_and_can_be_read_again(
     // No commit yet, so `main` resolves to nothing.
     let key = repository.key("refs/heads/main");
     let pipelines = recovering(cx);
-    pipelines.update(cx, |p, cx| {
+    let preview = pipelines.update(cx, |p, cx| {
         p.store.update(cx, |s, _| {
             let project = ProjectRef::new(repository.0.clone(), Host::Local);
             s.state.projects.push(project);
         });
-        p.refresh_preview(key.clone(), cx);
+        p.refresh_preview(key.clone(), cx)
     });
     cx.run_until_parked();
     pipelines.update(cx, |p, cx| {
-        let Preview::Failed(failure) = p.preview(&key) else {
-            panic!("an unborn branch was read: {:?}", p.preview(&key));
+        let Preview::Failed(failure) = preview.read(cx).status() else {
+            panic!("an unborn branch was read: {:?}", preview.read(cx).status());
         };
         // Git's own line, without the command and the folder that the detail adds.
         assert!(failure.summary.starts_with("fatal:"), "{failure:?}");
         assert!(failure.detail.contains("rev-parse"), "{failure:?}");
-        assert!(!p.is_reading_preview(&key));
+        assert!(!preview.read(cx).is_reading());
         // The retry shows as a read in progress, not as the old failure.
         p.refresh_preview(key.clone(), cx);
-        assert!(matches!(p.preview(&key), Preview::Reading));
+        assert!(matches!(preview.read(cx).status(), Preview::Reading));
     });
     repository.commit("first.txt");
     cx.run_until_parked();
@@ -1443,8 +1484,8 @@ fn a_base_that_cannot_be_read_fails_with_gits_answer_and_can_be_read_again(
     // conclusive.
     pipelines.update(cx, |p, cx| p.refresh_preview(key.clone(), cx));
     cx.run_until_parked();
-    pipelines.read_with(cx, |p, _| {
-        assert!(matches!(p.preview(&key), Preview::Ready(_)));
+    preview.read_with(cx, |preview, _| {
+        assert!(matches!(preview.status(), Preview::Ready(_)))
     });
 }
 
@@ -1460,13 +1501,13 @@ fn a_repository_removed_from_hive_fails_its_read_instead_of_staying_unread(
         reference: "HEAD".into(),
     };
     pipelines.update(cx, |p, cx| {
-        p.refresh_preview(key.clone(), cx);
-        let Preview::Failed(failure) = p.preview(&key) else {
+        let preview = p.refresh_preview(key, cx);
+        let Preview::Failed(failure) = preview.read(cx).status() else {
             panic!("the removed project is still being read");
         };
         let said = &failure.summary;
         assert!(said.contains("no longer a project in Hive"), "{said}");
-        assert!(!p.is_reading_preview(&key));
+        assert!(!preview.read(cx).is_reading());
     });
 }
 

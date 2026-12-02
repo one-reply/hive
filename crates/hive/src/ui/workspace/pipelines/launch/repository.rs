@@ -11,6 +11,7 @@ pub(super) struct Binding {
     host: Host,
     pub preset: LanePreset,
     pub project: Option<PathBuf>,
+    preview: Option<Entity<crate::state::pipelines::RepositoryPreview>>,
     checkout: Option<PathBuf>,
     /// The base ref being previewed: the chosen branch itself, or where a new one starts.
     reference: String,
@@ -83,6 +84,7 @@ impl Binding {
             preset,
             project,
             checkout,
+            preview: None,
             default_reference: reference.clone(),
             reference,
             ref_input: None,
@@ -158,18 +160,19 @@ impl Binding {
         })
     }
     /// Asks Git about the repository again: its base commit, branches and local changes.
-    pub(super) fn read(&self, cx: &mut Context<LaunchForm>) {
-        if let Some(key) = self.preview_key() {
-            let pipelines = AppState::get(cx).pipelines.clone();
-            pipelines.update(cx, |pipelines, cx| pipelines.refresh_preview(key, cx));
-        }
+    pub(super) fn read(&mut self, cx: &mut Context<LaunchForm>) {
+        self.preview = self.preview_key().map(|key| {
+            AppState::get(cx)
+                .pipelines
+                .clone()
+                .update(cx, |pipelines, cx| pipelines.refresh_preview(key, cx))
+        });
     }
     /// Where the read of the repository stands; reading until one is bound.
     pub(super) fn base<'a>(&self, cx: &'a App) -> Preview<'a> {
-        match self.preview_key() {
-            Some(key) => AppState::get(cx).pipelines.read(cx).preview(&key),
-            None => Preview::Reading,
-        }
+        self.preview
+            .as_ref()
+            .map_or(Preview::Reading, |preview| preview.read(cx).status())
     }
     /// What Git answered, once the repository is read.
     pub(super) fn ready<'a>(&self, cx: &'a App) -> Option<&'a BasePreview> {
@@ -180,12 +183,9 @@ impl Binding {
     }
     /// Whether an answer from Git is still on its way, also behind an earlier one.
     pub(super) fn is_reading(&self, cx: &App) -> bool {
-        self.preview_key().is_some_and(|key| {
-            AppState::get(cx)
-                .pipelines
-                .read(cx)
-                .is_reading_preview(&key)
-        })
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| preview.read(cx).is_reading())
     }
     /// `None` for an optional lane the user left without a repository.
     pub(super) fn state(&self, cx: &App) -> Option<LaneState> {

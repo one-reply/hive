@@ -78,7 +78,7 @@ impl Exclusions {
 
     /// Whether search leaves out this worktree-relative path.
     pub fn excludes(&self, path: &Path) -> bool {
-        self.set.is_match(path)
+        !self.set.is_empty() && self.set.is_match(path)
     }
 }
 
@@ -87,7 +87,7 @@ impl Exclusions {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Scope {
     exclusions: Exclusions,
-    include_ignored: bool,
+    pub(super) include_ignored: bool,
 }
 
 #[cfg(feature = "desktop")]
@@ -119,15 +119,6 @@ impl Scope {
     /// matches are never entered.
     pub fn list(&self, access: &Access, root: &Path) -> Result<FileIndex, FileError> {
         access.scoped_index(root, self)
-    }
-
-    pub(super) fn list_local(&self, access: &Access, root: &Path) -> Result<FileIndex, FileError> {
-        let mut index = access.list_files(root)?;
-        if self.include_ignored {
-            access.add_ignored_files(root, &mut index, |path| self.excludes(path))?;
-        }
-        index.paths.retain(|path| !self.excludes(path));
-        Ok(index)
     }
 }
 
