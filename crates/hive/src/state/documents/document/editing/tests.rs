@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_kit as gpui;
 use gpui_kit::base::input::AddCursorBelow;
-use gpui_kit::component::input::{Editor, InputEditsEvent};
+use gpui_kit::component::input::{Editor, Escape, InputEditsEvent};
 use hive_core::{host::Host, line_edit::Case, projects::Target};
 use std::path::Path;
 
@@ -54,6 +54,11 @@ impl Render for Harness {
             }))
             .on_action(cx.listener(|this, _: &LowercaseSelection, w, cx| {
                 this.0.update(cx, |d, cx| d.change_case(Case::Lower, w, cx))
+            }))
+            .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                if !this.0.update(cx, |d, cx| d.close_search(cx)) {
+                    cx.propagate();
+                }
             }))
             .child(Editor::new(&self.0.read(cx).editor).size_full())
     }
@@ -342,4 +347,30 @@ fn case_shortcuts_convert_the_selection_or_the_caret_word_as_one_undo(cx: &mut T
         "let BRONZE_TOKEN_NEW = 1;\nnext",
         "an already lowercase word changes nothing"
     );
+}
+
+#[gpui::test]
+fn escape_in_the_text_closes_find_after_extra_cursors(cx: &mut TestAppContext) {
+    let (d, cx) = setup(cx, "foo foo\nbar", 0);
+    let search_open =
+        |cx: &mut VisualTestContext| cx.read(|cx| d.read(cx).editor.read(cx).search_session().open);
+    cx.update(|window, cx| {
+        d.update(cx, |d, cx| {
+            d.editor.update(cx, |e, cx| e.open_search(false, cx))
+        });
+        // Find takes focus as it opens; the user then clicks back into the text.
+        window.draw(cx).clear(cx);
+        d.update(cx, |d, cx| d.editor.update(cx, |e, cx| e.focus(window, cx)));
+    });
+    assert!(search_open(cx));
+    cx.simulate_keystrokes("cmd-d cmd-d");
+    cx.read(|cx| assert_eq!(d.read(cx).cursor_count(), Some(2)));
+    cx.simulate_keystrokes("escape");
+    assert!(
+        search_open(cx),
+        "the first escape collapses the extra cursor"
+    );
+    cx.simulate_keystrokes("escape");
+    assert!(!search_open(cx), "the next one closes Find");
+    cx.update(|_, cx| assert!(!d.update(cx, |d, cx| d.close_search(cx))));
 }

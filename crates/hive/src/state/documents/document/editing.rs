@@ -248,6 +248,15 @@ impl Document {
         true
     }
 
+    /// Closes the editor's Find bar; `false` when it was not open.
+    pub(crate) fn close_search(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.editor.read(cx).search_session().open {
+            return false;
+        }
+        self.editor.update(cx, |e, cx| e.close_search(cx));
+        true
+    }
+
     /// Converts the selection, or the word at the caret, to `case` as one undo step.
     pub(crate) fn change_case(
         &mut self,

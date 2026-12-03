@@ -35,6 +35,13 @@ pub(super) fn bind(body: Stateful<Div>, cx: &mut Context<EditorPanel>) -> Statef
         this.document
             .update(cx, |d, cx| d.change_case(Case::Lower, w, cx));
     }))
+    // Bubbles here only after the editor found nothing of its own to dismiss (a menu,
+    // extra cursors, an inline suggestion), so those still go first.
+    .on_action(cx.listener(|this, _: &Escape, _, cx| {
+        if !this.document.update(cx, |d, cx| d.close_search(cx)) {
+            cx.propagate();
+        }
+    }))
     .capture_action(cx.listener(|this, _: &AddCursorAbove, _, cx| {
         this.document
             .update(cx, |d, cx| d.vertical_cursor(true, cx));
