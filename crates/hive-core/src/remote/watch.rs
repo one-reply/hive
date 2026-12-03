@@ -173,6 +173,10 @@ pub fn serve() -> io::Result<()> {
             }
         }
     }
+    // notify can report incomplete recursive coverage through its callback before watch returns.
+    if reinstall.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(io::Error::other("could not watch the entire worktree"));
+    }
     let mut out = io::stdout().lock();
     out.write_all(preamble::MARKER.as_bytes())?;
     out.write_all(&protocol::encode(&Changes::full()).map_err(io::Error::other)?)?;
