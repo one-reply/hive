@@ -72,9 +72,11 @@ impl Answers {
         resolve(&self.choices, &notes, self.findings)
     }
 
-    #[cfg(test)]
     pub(super) fn choose(&mut self, ix: usize, choice: Choice) {
         self.choices[ix] = choice;
+        if choice != Choice::Fix {
+            self.asked[ix] = choice;
+        }
     }
 
     #[cfg(test)]
@@ -157,10 +159,7 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
         let (answers, note) = (answers.clone(), note.clone());
         move |choice, window: &mut Window, cx: &mut App| {
             answers.update(cx, |answers, cx| {
-                answers.choices[ix] = choice;
-                if choice != Choice::Fix {
-                    answers.asked[ix] = choice;
-                }
+                answers.choose(ix, choice);
                 cx.notify();
             });
             if choice != Choice::Fix {
