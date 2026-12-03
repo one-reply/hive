@@ -158,7 +158,8 @@ fn track<T: Copy + PartialEq + 'static>(
                         let at = slide(from, to, t);
                         let (fill, edge) = match (from_tint, to_tint) {
                             (Some(from), Some(to)) => {
-                                let tint = from.mix_oklab(to, t);
+                                // The factor weighs the receiver: `to` grows as the slide ends.
+                                let tint = to.mix_oklab(from, t);
                                 (
                                     tint.opacity(SOFT_IDLE_OPACITY),
                                     tint.opacity(SOFT_BORDER_OPACITY),
