@@ -108,7 +108,10 @@ impl Run {
         }
         if review == self.template.qa_index() {
             for (ix, result) in self.commands.iter().filter(|c| !c.success).enumerate() {
-                let mut item = format!("{} failed: {}", self.lanes[result.lane].name, result.command);
+                let mut item = format!(
+                    "{} failed: {}",
+                    self.lanes[result.lane].name, result.command
+                );
                 write_note(&mut item, notes.check(ix));
                 let _ = write!(item, "\n{}", check_excerpt(&result.output));
                 routed.entry(result.lane).or_default().push(item.clone());

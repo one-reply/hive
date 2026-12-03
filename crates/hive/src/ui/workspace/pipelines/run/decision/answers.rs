@@ -137,16 +137,14 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
             }
         }
     };
-    let mut controls = v_flex().gap_2().child(
-        div().flex().child(icon_segmented(
-            format!("decision-verdict-{ix}"),
-            offered.iter().copied(),
-            current,
-            set,
-            w,
-            cx,
-        )),
-    );
+    let mut controls = v_flex().gap_2().child(div().flex().child(icon_segmented(
+        format!("decision-verdict-{ix}"),
+        offered.iter().copied(),
+        current,
+        set,
+        w,
+        cx,
+    )));
     let label = match current {
         Choice::Fix => return controls,
         Choice::Note => h_flex().child(subtle("Note for the developer", cx)),
@@ -155,11 +153,10 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
             .child(subtle("Why it can stay as it is", cx))
             .child(required_mark(cx)),
     };
-    controls = controls.child(
-        v_flex()
-            .gap_1()
-            .child(label)
-            .child(TextField::textarea(Textarea::new(&note), &note, cx)),
-    );
+    controls = controls.child(v_flex().gap_1().child(label).child(TextField::textarea(
+        Textarea::new(&note),
+        &note,
+        cx,
+    )));
     controls
 }

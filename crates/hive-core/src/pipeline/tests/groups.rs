@@ -127,7 +127,11 @@ fn a_group_stops_for_a_decision_when_one_review_is_out_of_rounds_and_charges_nob
 
     // Each dismissed finding is remembered for the review that raised it.
     let reasons = run.findings.iter().map(|f| {
-        let reason = if *f == issue(0) { "Tracked separately" } else { "Accepted risk" };
+        let reason = if *f == issue(0) {
+            "Tracked separately"
+        } else {
+            "Accepted risk"
+        };
         Verdict::Dismiss(reason.into())
     });
     let resolution = Resolution {

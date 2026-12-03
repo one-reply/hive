@@ -1,14 +1,11 @@
 // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-use super::{Apply, Brief, Choice, FailedCheck, FindingCard, Picker, form, summary, tail};
+use super::answers::{Answers, Choice, apply_label, resolve};
+use super::{Apply, Brief, FailedCheck, FindingCard, form, summary, tail};
 use crate::ui::destructive::testing::{is_open, settle, show, window};
 use gpui_kit as gpui;
-use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::TextareaState;
-use gpui_kit::component::searchable_list::SearchableVec;
-use gpui_kit::component::select::SelectState;
 use gpui_kit::prelude::*;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use hive_core::pipeline::Severity;
+use hive_core::pipeline::{Resolution, Severity, Verdict};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,43 +28,27 @@ fn brief(findings: usize, description: &str) -> Brief {
     }
 }
 
-type Applied = Rc<RefCell<Vec<(Choice, String)>>>;
+type Applied = Rc<RefCell<Vec<Resolution>>>;
 
 /// The decision dialog over `brief` in a test window, with what it applied.
 fn open(
     brief: Brief,
     cx: &mut TestAppContext,
-) -> (
-    &mut VisualTestContext,
-    Picker,
-    Entity<TextareaState>,
-    Applied,
-) {
+) -> (&mut VisualTestContext, Entity<Answers>, Applied) {
     let cx = window(cx);
-    let labels: Vec<_> = brief.choices().into_iter().map(Choice::label).collect();
-    let (picker, note) = cx.update(|window, cx| {
-        let picker = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(labels),
-                Some(IndexPath::default()),
-                window,
-                cx,
-            )
-        });
-        let note = cx.new(|cx| TextareaState::new(window, cx).rows(3));
-        (picker, note)
-    });
+    let (findings, checks) = (brief.findings.len(), brief.failed.len());
+    let answers = cx.update(|window, cx| cx.new(|cx| Answers::new(findings, checks, window, cx)));
     let applied = Applied::default();
     let sink = applied.clone();
-    let apply: Apply = Rc::new(move |choice, reason, _| {
-        sink.borrow_mut().push((choice, reason));
+    let apply: Apply = Rc::new(move |resolution, _| {
+        sink.borrow_mut().push(resolution);
         true
     });
-    let (shown_picker, shown_note) = (picker.clone(), note.clone());
-    show(cx, move |alert, _, cx| {
-        form(alert, &brief, &shown_picker, &shown_note, apply.clone(), cx)
+    let shown = answers.clone();
+    show(cx, move |alert, window, cx| {
+        form(alert, &brief, &shown, apply.clone(), window, cx)
     });
-    (cx, picker, note, applied)
+    (cx, answers, applied)
 }
 
 fn click_apply(cx: &mut VisualTestContext) {
@@ -111,28 +92,65 @@ fn the_tail_keeps_the_last_lines_and_says_when_it_cut() {
     assert_eq!(tail("я\nї\nє", 1), ("є", true));
 }
 
-#[test]
-fn repair_comes_first_and_every_open_finding_can_be_dismissed() {
-    assert_eq!(
-        brief(2, "x").choices(),
-        [Choice::Repair, Choice::Dismiss(0), Choice::Dismiss(1)]
-    );
-    assert_eq!(brief(0, "x").choices(), [Choice::Repair]);
-    assert_eq!(Choice::Dismiss(1).label(), "Dismiss finding 2");
+fn notes(notes: &[&str]) -> Vec<String> {
+    notes.iter().map(|note| (*note).to_owned()).collect()
 }
 
 #[test]
-fn dismissing_beside_a_failed_check_says_the_check_still_blocks() {
-    assert!(
-        Choice::Dismiss(0)
-            .consequence(true)
-            .contains("failed check still")
+fn a_plain_fix_sends_no_note_even_if_one_was_typed_before() {
+    let resolution = resolve(&[Choice::Fix, Choice::Fix], &notes(&["typed", ""]), 1);
+    assert_eq!(
+        resolution,
+        Ok(Resolution {
+            findings: vec![Verdict::Fix(String::new())],
+            checks: vec![String::new()],
+        })
     );
-    assert!(
-        Choice::Dismiss(0)
-            .consequence(false)
-            .contains("not to raise it again")
+}
+
+#[test]
+fn notes_and_reasons_go_with_their_issue_trimmed() {
+    let choices = [Choice::Note, Choice::Dismiss, Choice::Note];
+    let resolution = resolve(
+        &choices,
+        &notes(&[" keep the id ", " out of scope\n", " c "]),
+        2,
     );
+    assert_eq!(
+        resolution,
+        Ok(Resolution {
+            findings: vec![
+                Verdict::Fix("keep the id".into()),
+                Verdict::Dismiss("out of scope".into()),
+            ],
+            checks: vec!["c".into()],
+        })
+    );
+}
+
+#[test]
+fn a_dismissal_without_a_reason_is_pointed_out() {
+    let choices = [Choice::Dismiss, Choice::Dismiss];
+    assert_eq!(resolve(&choices, &notes(&["fine", "  "]), 2), Err(1));
+}
+
+#[test]
+fn the_button_says_what_applying_sets_off() {
+    let dismissed = Resolution {
+        findings: vec![Verdict::Dismiss("ok".into()); 2],
+        checks: vec![],
+    };
+    assert_eq!(apply_label(&dismissed), "Dismiss and continue");
+    let one = Resolution {
+        findings: vec![Verdict::Dismiss("ok".into()), Verdict::Fix(String::new())],
+        checks: vec![],
+    };
+    assert_eq!(apply_label(&one), "Send 1 issue back for repair");
+    let with_check = Resolution {
+        findings: vec![Verdict::Fix(String::new())],
+        checks: vec![String::new()],
+    };
+    assert_eq!(apply_label(&with_check), "Send 2 issues back for repair");
 }
 
 #[gpui::test]
@@ -167,8 +185,12 @@ fn long_evidence_scrolls_while_the_cards_keep_their_height_and_apply_stays_in_vi
 }
 
 #[gpui::test]
-fn apply_waits_for_a_reason_and_then_passes_the_chosen_finding(cx: &mut TestAppContext) {
-    let (cx, picker, note, applied) = open(brief(2, "Something is off."), cx);
+fn apply_waits_for_every_dismissal_to_have_a_reason_then_passes_every_answer(
+    cx: &mut TestAppContext,
+) {
+    let (cx, answers, applied) = open(brief(2, "Something is off."), cx);
+    cx.update(|_, cx| answers.update(cx, |answers, _| answers.choose(1, Choice::Dismiss)));
+    settle(cx);
 
     click_apply(cx);
     cx.simulate_keystrokes("enter");
@@ -177,9 +199,7 @@ fn apply_waits_for_a_reason_and_then_passes_the_chosen_finding(cx: &mut TestAppC
     assert!(is_open(cx));
 
     cx.update(|window, cx| {
-        picker.update(cx, |picker, cx| {
-            picker.set_selected_index(Some(IndexPath::default().row(2)), window, cx);
-        });
+        let note = answers.read(cx).note(1).clone();
         note.update(cx, |note, cx| {
             note.set_value("  Out of scope  ", window, cx)
         });
@@ -189,7 +209,13 @@ fn apply_waits_for_a_reason_and_then_passes_the_chosen_finding(cx: &mut TestAppC
 
     assert_eq!(
         *applied.borrow(),
-        [(Choice::Dismiss(1), "Out of scope".to_owned())]
+        [Resolution {
+            findings: vec![
+                Verdict::Fix(String::new()),
+                Verdict::Dismiss("Out of scope".into()),
+            ],
+            checks: vec![String::new()],
+        }]
     );
     assert!(!is_open(cx));
 }
