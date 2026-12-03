@@ -216,7 +216,7 @@ impl TemplateEditor {
                     )
                     .flex_1(),
                 )
-                .children(self.ordering(cx)),
+                .child(self.ordering(cx)),
         );
         let editing = form.rename && form.name.read(cx).focus_handle(cx).is_focused(w);
         let name = if form.rename {

@@ -194,10 +194,8 @@ impl TemplateEditor {
             cx.theme().accent,
         );
         // A right click offers what the ⋯ menu offers the selected stage.
-        match self.stage_menu(item, cx) {
-            Some(menu) => card.context_menu(menu).into_any_element(),
-            None => card.into_any_element(),
-        }
+        card.context_menu(self.stage_menu(item, cx))
+            .into_any_element()
     }
 
     /// The plan gate. A click switches between the user approving the plan and the recipe
