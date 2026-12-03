@@ -2,7 +2,7 @@ use super::super::map::{BoxAt, units};
 use super::drag::{Ghost, Load, react, reaction};
 use super::*;
 use crate::ui::{agent_logo, hover::SmoothHoverBg as _};
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{menu::ContextMenuExt as _, tooltip::Tooltip};
 use hive_core::agent::AgentKind;
 
 /// What a stage card shows. The canvas and the card under the pointer draw it the same way.
@@ -188,9 +188,16 @@ impl TemplateEditor {
             };
             node = node.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
         }
-        react(node, reaction(self.dragging, item), cx)
-            .hover_bg(&hover, cx.theme().sidebar, cx.theme().accent)
-            .into_any_element()
+        let card = react(node, reaction(self.dragging, item), cx).hover_bg(
+            &hover,
+            cx.theme().sidebar,
+            cx.theme().accent,
+        );
+        // A right click offers what the ⋯ menu offers the selected stage.
+        match self.stage_menu(item, cx) {
+            Some(menu) => card.context_menu(menu).into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 
     /// The plan gate. A click switches between the user approving the plan and the recipe

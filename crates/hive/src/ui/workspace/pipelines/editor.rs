@@ -4,11 +4,12 @@ use super::*;
 use hive_core::pipeline::{RecipeKind, unique_name};
 mod drag;
 mod nodes;
+mod palette;
 mod resize;
-mod structure;
+mod stage_menu;
 use drag::{Dragged, Dragging};
+use palette::StageChoice;
 use resize::{INSPECTOR_MAX_SHARE, InspectorResize, dragged_inspector_width};
-use structure::StageChoice;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Item {
@@ -219,24 +220,6 @@ impl TemplateEditor {
     }
     fn layout(&self) -> Layout {
         Layout::of(&self.template)
-    }
-    fn remove(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        match self.selected {
-            Item::Lane(i) => {
-                if self.template.remove_lane(i).is_err() {
-                    return;
-                }
-            }
-            Item::Review(i) => {
-                if self.template.remove_review(i).is_err() {
-                    return;
-                }
-            }
-            Item::Planner | Item::Development => return,
-        }
-        self.error = None;
-        self.load(Item::Development, w, cx);
-        cx.notify();
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.apply(cx) {

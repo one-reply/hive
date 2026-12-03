@@ -35,7 +35,7 @@ pub use outcome::{CheckTally, readable_history};
 #[cfg(feature = "desktop")]
 pub(crate) use presets::refresh_stock_instructions;
 pub use prompts::Prompt;
-pub use recipe::unique_name;
+pub use recipe::{copy_name, unique_name};
 pub use report::{Assignment, CommandResult, CriterionEvidence, Finding, Report, Severity};
 pub use run::{Phase, Run, StageTiming, Ticket};
 pub use stage::{RunProgress, Stage, StageStatus};

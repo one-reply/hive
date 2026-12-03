@@ -28,6 +28,12 @@ pub fn unique_name<'a>(base: &str, existing: impl Iterator<Item = &'a str>) -> S
         .expect("an unbounded sequence of numbered names has a free one")
 }
 
+/// The name a copy of the thing called `name` starts with: "`name` copy", numbered when
+/// that is taken too.
+pub fn copy_name<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> String {
+    unique_name(&format!("{name} copy"), existing)
+}
+
 impl Library {
     /// Position of `original` exactly as the editor loaded it; another project may have
     /// changed or deleted it since.
@@ -250,6 +256,27 @@ impl Template {
         index
     }
 
+    /// Copies a review onto a row of its own after the row the original runs in, under a
+    /// copy's name, and returns the copy's position. The copy keeps the prompt, CLI
+    /// settings, route and path condition. A copy of QA is an ordinary review: a recipe has
+    /// one QA. `None` for a missing review and for the bug report stage, of which a test
+    /// recipe has one.
+    pub fn duplicate_review(&mut self, index: usize) -> Option<usize> {
+        let original = self.reviews.get(index)?;
+        if original.review_role == ReviewRole::Report {
+            return None;
+        }
+        let mut copy = original.clone();
+        copy.name = copy_name(&copy.name, self.reviews.iter().map(|s| s.name.as_str()));
+        if copy.review_role == ReviewRole::Qa {
+            copy.review_role = ReviewRole::Unspecified;
+        }
+        copy.with_previous = false;
+        let after_row = self.review_group(index).end;
+        self.reviews.insert(after_row, copy);
+        Some(after_row)
+    }
+
     /// Moves a review, QA included, onto a row of its own before the row at position `row`
     /// (`0..=rows`) and returns its new position. A review taken out of a group this way
     /// leaves the others together. `None` when nothing changes or a position is out of range.
@@ -305,6 +332,16 @@ impl Template {
         let index = before.min(self.lanes.len());
         self.lanes.insert(index, lane);
         index
+    }
+
+    /// Copies a lane into the place after it, under a copy's name, and returns the copy's
+    /// position. The copy keeps the lane's CLI profile and QA command; routes go on naming
+    /// the original. `None` when there is no lane at `index`.
+    pub fn duplicate_lane(&mut self, index: usize) -> Option<usize> {
+        let mut copy = self.lanes.get(index)?.clone();
+        copy.name = copy_name(&copy.name, self.lanes.iter().map(|l| l.name.as_str()));
+        self.lanes.insert(index + 1, copy);
+        Some(index + 1)
     }
 
     /// Renames a lane and every QA route that returns work to it.
@@ -691,6 +728,95 @@ mod tests {
         saved["reviews"][2]["with_previous"] = true.into();
         let grouped: Template = serde_json::from_value(saved).unwrap();
         assert_eq!(grouped.review_groups(), [0..1, 1..3]);
+    }
+
+    #[test]
+    fn a_copied_review_keeps_its_settings_on_a_row_of_its_own_after_the_originals_group() {
+        // Code review, then QA with Security & performance.
+        let mut t = Template::default();
+        t.join_review(2, 1, true).unwrap();
+        t.reviews[0].profile.model = "review-model".into();
+        t.reviews[0].limit = 1;
+        t.reviews[0].return_lane = Some(t.lanes[0].name.clone());
+        t.reviews[0].only_paths = vec!["crates/".into()];
+        assert_eq!(t.duplicate_review(0), Some(1));
+        let copy = t.reviews[1].clone();
+        assert_eq!(copy.name, "Code review copy");
+        let renamed = Step {
+            name: "Code review".into(),
+            ..copy
+        };
+        assert_eq!(renamed, t.reviews[0]);
+        // A member of a group is copied after the whole group, which stays together.
+        assert!(t.reviews[3].with_previous);
+        assert_eq!(t.duplicate_review(3), Some(4));
+        assert_eq!(
+            rows(&t),
+            [
+                vec!["Code review"],
+                vec!["Code review copy"],
+                vec!["QA", "Security & performance"],
+                vec!["Security & performance copy"],
+            ]
+        );
+        assert_eq!(t.duplicate_review(0), Some(1));
+        assert_eq!(t.reviews[1].name, "Code review copy 2");
+        assert!(t.validate_structure().is_ok());
+    }
+
+    #[test]
+    fn a_copy_of_qa_is_an_ordinary_review_that_can_be_removed() {
+        for mut t in [Template::default(), unmarked()] {
+            let qa = t.qa_index();
+            let copy = t.duplicate_review(qa).unwrap();
+            assert_eq!(t.qa_index(), qa);
+            assert_eq!(t.reviews[copy].name, "QA copy");
+            assert_eq!(t.reviews[copy].review_role, ReviewRole::Unspecified);
+            assert_eq!(t.reviews[copy].instruction, t.reviews[qa].instruction);
+            assert!(t.validate_structure().is_ok());
+            t.remove_review(copy).unwrap();
+            assert!(t.remove_review(qa).is_err());
+        }
+    }
+
+    #[test]
+    fn the_bug_report_stage_and_a_missing_stage_are_not_copied() {
+        let mut t = Template::default();
+        t.set_kind(RecipeKind::Test);
+        let mut report = Step::new("Bug report", "List the bugs.");
+        report.review_role = ReviewRole::Report;
+        t.reviews.push(report);
+        let before = t.clone();
+        assert_eq!(t.duplicate_review(3), None);
+        assert_eq!(t.duplicate_review(99), None);
+        assert_eq!(t.duplicate_lane(99), None);
+        assert_eq!(t, before);
+        // A tester is copied ahead of the report, which stays last.
+        assert_eq!(t.duplicate_review(2), Some(3));
+        assert_eq!(t.reviews[4].review_role, ReviewRole::Report);
+        assert!(t.validate_structure().is_ok());
+    }
+
+    #[test]
+    fn a_copied_lane_stands_after_the_original_with_its_profile_and_command() {
+        let mut t = Template::default();
+        t.insert_lane(1, "API");
+        t.lanes[0].profile.model = "lane-model".into();
+        t.lanes[0].command = "cargo test".into();
+        t.reviews[0].return_lane = Some("Development".into());
+        assert_eq!(t.duplicate_lane(0), Some(1));
+        let lanes: Vec<_> = t.lanes.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(lanes, ["Development", "Development copy", "API"]);
+        let renamed = LanePreset {
+            name: "Development".into(),
+            ..t.lanes[1].clone()
+        };
+        assert_eq!(renamed, t.lanes[0]);
+        // The route goes on naming the original.
+        assert_eq!(t.reviews[0].return_lane.as_deref(), Some("Development"));
+        assert_eq!(t.duplicate_lane(0), Some(1));
+        assert_eq!(t.lanes[1].name, "Development copy 2");
+        assert!(t.validate_structure().is_ok());
     }
 
     #[test]

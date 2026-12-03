@@ -2,7 +2,7 @@
 //!
 //! A linked stage mirrors its prompt's text in `Step::instruction`, so everything that reads
 //! a stage's instructions, including a run's frozen copy of its template, needs no lookup.
-use super::{Error, Library, Template, recipe::unique_name};
+use super::{Error, Library, Template, recipe::copy_name};
 use serde::{Deserialize, Serialize};
 
 /// First id given to a prompt the user creates. Built-in prompts own the ids below it, so
@@ -80,10 +80,7 @@ impl Library {
     /// Adds a copy of a prompt under a free "… copy" name and returns the copy's id.
     pub fn duplicate_prompt(&mut self, id: u64) -> Result<u64, Error> {
         let source = self.prompt_mut(id)?.clone();
-        let name = unique_name(
-            &format!("{} copy", source.name),
-            self.prompts.iter().map(|p| p.name.as_str()),
-        );
+        let name = copy_name(&source.name, self.prompts.iter().map(|p| p.name.as_str()));
         self.save_prompt(None, &name, &source.text)
     }
 
