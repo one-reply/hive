@@ -70,12 +70,43 @@ pub fn reviewed_paths(id: u64, lanes: &[Lane], trees: &[String]) -> Result<Vec<S
             "Incomplete stored review snapshot.".into(),
         ));
     }
-    let files = read_files(id, lanes, &[], trees)?
-        .into_iter()
-        .flat_map(|repository| repository.files);
-    Ok(files
-        .flat_map(|file| std::iter::once(file.path).chain(file.old_path))
-        .collect())
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    for (lane, tree) in lanes
+        .iter()
+        .zip(trees)
+        .filter(|(l, _)| seen.insert(&l.worktree))
+    {
+        verify(id, lane)?;
+        let base = pinned_base(lane)?;
+        if !is_object_name(tree) {
+            return Err(GitError::Invalid("Invalid stored review snapshot.".into()));
+        }
+        // A rename counts as both paths. Disabling detection gives both without reading blobs.
+        let output = git::bytes(
+            &Host::Local,
+            &lane.worktree,
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+                &base,
+                tree,
+                "--",
+            ],
+            None,
+            16 * 1024 * 1024,
+            false,
+        )?;
+        let names = std::str::from_utf8(&output)
+            .map_err(|_| GitError::Invalid("A changed path is not UTF-8.".into()))?;
+        paths.extend(names.split_terminator('\0').map(str::to_owned));
+    }
+    Ok(paths)
 }
 
 fn read_files(

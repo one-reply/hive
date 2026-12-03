@@ -31,12 +31,20 @@ pub(crate) fn rows(files: &[ReviewedFile]) -> Vec<String> {
     let mut rows = Vec::new();
     for file in files {
         rows.push(file.path.display().to_string());
+        let (mut offset, mut line, mut column) = (0, 1usize, 1usize);
         for (range, new) in &file.edits {
-            let Some(head) = file.before.get(..range.start) else {
+            let Some(skipped) = file.before.get(offset..range.start) else {
                 continue;
             };
-            let line = head.matches('\n').count() + 1;
-            let column = head.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+            for ch in skipped.chars() {
+                if ch == '\n' {
+                    line += 1;
+                    column = 1;
+                } else {
+                    column += 1;
+                }
+            }
+            offset = range.start;
             let old = file.before.get(range.clone()).unwrap_or_default();
             rows.push(format!(
                 "  {line}:{column}   {} → {}",

@@ -24,6 +24,21 @@ fn rows_list_each_file_then_its_edits_by_line_and_column() {
     );
 }
 
+#[test]
+fn review_positions_follow_the_original_text_across_multiline_edits_and_insertions() {
+    let file = ReviewedFile {
+        path: "a.txt".into(),
+        disk: Disk::parse(Path::new("a.txt"), b"").unwrap(),
+        before: "😀a\nbλc".into(),
+        after: String::new(),
+        edits: vec![(4..7, "x".into()), (7..7, "!".into()), (7..9, "L".into())],
+    };
+    assert_eq!(
+        rows(&[file]),
+        ["a.txt", "  1:2   a↵b → x", "  2:2   ∅ → !", "  2:2   λ → L"]
+    );
+}
+
 struct Harness;
 impl Render for Harness {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

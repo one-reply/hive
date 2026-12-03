@@ -21,8 +21,10 @@ use std::{
 };
 
 mod lines;
+mod replacement;
 mod selection;
 mod worktree;
+pub use replacement::apply_replacements;
 pub use selection::selection_occurrences;
 pub use worktree::{BufferPath, WorktreeQuery, WorktreeSummary};
 
@@ -107,6 +109,9 @@ pub enum Error {
     /// The regular expression does not compile.
     #[error("Invalid regular expression: {0}")]
     InvalidPattern(String),
+    /// The changed file would exceed the review budget.
+    #[error("Too many matches to review at once. Narrow the search.")]
+    ReplaceLimit,
     /// The owner cancelled the search.
     #[error("Search cancelled")]
     Cancelled,
@@ -167,38 +172,6 @@ impl Matcher {
             .map(|found| found.range())
             .collect()
     }
-
-    /// Each non-empty match in `text` with what replaces it, in order. Empty matches are
-    /// skipped as [`Self::ranges`] skips them, so a replace changes exactly what was shown.
-    /// A literal query inserts `replacement` as typed, `$` included.
-    pub fn replacements(&self, text: &str, replacement: &str) -> Vec<(Range<usize>, String)> {
-        self.regex
-            .captures_iter(text)
-            .filter_map(|captures| {
-                let found = captures.get(0).filter(|found| !found.is_empty())?;
-                let mut new = String::new();
-                if self.expand {
-                    captures.expand(replacement, &mut new);
-                } else {
-                    new.push_str(replacement);
-                }
-                Some((found.range(), new))
-            })
-            .collect()
-    }
-}
-
-/// `text` with sorted, non-overlapping byte `edits` applied.
-pub fn apply_replacements(text: &str, edits: &[(Range<usize>, String)]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (range, new) in edits {
-        out.push_str(&text[copied..range.start]);
-        out.push_str(new);
-        copied = range.end;
-    }
-    out.push_str(&text[copied..]);
-    out
 }
 
 /// Searches an immutable snapshot of open editor buffers before falling back to disk.

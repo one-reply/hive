@@ -17,8 +17,19 @@ impl<'a> Access<'a> {
     }
     /// Read one text snapshot.
     pub fn read(&self, root: &Path, path: &Path) -> Result<Snapshot, FileError> {
+        self.read_snapshot(root, path, None)
+    }
+
+    /// Read one text snapshot, sharing its previous storage if the local disk bytes still match.
+    pub fn read_snapshot(
+        &self,
+        root: &Path,
+        path: &Path,
+        previous: Option<&Snapshot>,
+    ) -> Result<Snapshot, FileError> {
         if self.host.is_local() {
-            super::read(self.host, root, path)
+            let path = super::resolve(self.host, root, path)?;
+            super::read_path(&path, previous)
         } else {
             crate::remote::read(self.host, root, path, self.cancellation)
         }

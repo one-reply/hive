@@ -77,7 +77,7 @@ fn creation_failure(error: &pull_request::Error) -> String {
 
 impl PullRequests {
     pub(crate) fn is_opening(&self, target: &Target) -> bool {
-        self.opening.contains(&key(target))
+        self.requests.contains_key(&key(target))
     }
 
     /// What the request dialog starts from: the text of an attempt that did not go through,
@@ -125,7 +125,7 @@ impl PullRequests {
         cx: &mut Context<Self>,
     ) {
         let key = key(&target);
-        if self.opening.contains(&key) {
+        if self.requests.contains_key(&key) {
             return;
         }
         // Kept until the request exists, so a failure does not cost the user their text.
@@ -143,7 +143,6 @@ impl PullRequests {
             None if git.read(cx).is_busy_at(&target) => return,
             None => None,
         };
-        self.opening.insert(key.clone());
         let work = cx.spawn(async move |this, cx| {
             let result = match pushed {
                 // `git` has already told the user why the push failed.
@@ -171,7 +170,7 @@ impl PullRequests {
         cx: &mut Context<Self>,
     ) {
         let key = key(target);
-        self.opening.remove(&key);
+        self.requests.remove(&key);
         match result {
             None => {}
             Some(Ok(Opened { branch, url })) => {

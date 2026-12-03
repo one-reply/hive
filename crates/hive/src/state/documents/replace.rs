@@ -6,11 +6,15 @@ use crate::state::documents::reviewed_edit::{
     self, EDIT_LIMIT, FILE_LIMIT, PREVIEW_BYTES, ReviewedFile,
 };
 use crate::state::file_io;
+use gpui_kit::component::input::Rope;
 use hive_core::files::{
     self, Snapshot as Disk,
     content_search::{Matcher, Query, apply_replacements},
 };
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 const STALE: &str = "A file changed since the preview. Search again to review the new matches.";
 
@@ -40,7 +44,7 @@ impl ReplacePreview {
 
 /// An open buffer's text and the disk version it was loaded from.
 struct OpenText {
-    text: String,
+    text: Rope,
     disk: Disk,
 }
 
@@ -54,13 +58,17 @@ impl Documents {
         replacement: String,
         cx: &App,
     ) -> Task<Result<Arc<ReplacePreview>, String>> {
+        let listed: HashSet<_> = paths.iter().collect();
         let open: BTreeMap<_, _> = self
             .in_path(&target, Path::new(""), cx)
             .into_iter()
             .filter_map(|doc| {
                 let d = doc.read(cx);
+                if !listed.contains(&d.path) {
+                    return None;
+                }
                 let disk = d.base.clone()?;
-                let text = d.editor.read(cx).text().to_string();
+                let text = d.editor.read(cx).text().clone();
                 Some((d.path.clone(), OpenText { text, disk }))
             })
             .collect();
@@ -99,19 +107,29 @@ fn preview_files(
                     path.display()
                 ));
             }
-            Some(buffer) => buffer.text.clone(),
+            Some(buffer) => buffer.text.to_string(),
             None => disk.text(),
         };
-        let edits = matcher.replacements(&before, replacement);
-        let after = apply_replacements(&before, &edits);
-        if after == before {
+        let room = PREVIEW_BYTES - size;
+        let edit_limit = if files.len() == FILE_LIMIT || before.len() > room {
+            0
+        } else {
+            EDIT_LIMIT - count
+        };
+        let edits = matcher
+            .replacements(
+                &before,
+                replacement,
+                edit_limit,
+                room.saturating_sub(before.len()),
+            )
+            .map_err(|error| error.to_string())?;
+        if edits.is_empty() {
             continue;
         }
+        let after = apply_replacements(&before, &edits);
         count += edits.len();
         size += before.len() + after.len();
-        if files.len() == FILE_LIMIT || count > EDIT_LIMIT || size > PREVIEW_BYTES {
-            return Err("Too many matches to review at once. Narrow the search.".into());
-        }
         files.push(ReviewedFile {
             path: path.clone(),
             disk,

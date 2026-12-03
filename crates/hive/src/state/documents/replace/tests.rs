@@ -90,3 +90,30 @@ fn no_match_left_and_a_failed_read_are_errors_not_empty_previews() {
     );
     assert_eq!(unreadable.unwrap_err(), "denied");
 }
+
+#[test]
+fn an_exactly_full_preview_skips_an_unchanged_file_and_refuses_one_more_edit() {
+    let full = "X".repeat(super::EDIT_LIMIT);
+    let unchanged = "x".repeat(super::EDIT_LIMIT + 1);
+    let read = |path: &Path| {
+        Ok(disk(match path.to_str().unwrap() {
+            "full" => &full,
+            "same" => &unchanged,
+            _ => "X",
+        }))
+    };
+    let open = BTreeMap::new();
+    let matcher = matcher("x");
+    let files = preview_files(&paths(&["full", "same"]), &open, read, &matcher, "x").unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].edits.len(), super::EDIT_LIMIT);
+    let error = preview_files(
+        &paths(&["full", "same", "extra"]),
+        &open,
+        read,
+        &matcher,
+        "x",
+    )
+    .unwrap_err();
+    assert!(error.contains("Too many matches"));
+}
