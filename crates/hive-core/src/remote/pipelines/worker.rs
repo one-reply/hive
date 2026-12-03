@@ -299,7 +299,7 @@ fn advance(journal: &Journal, record: &Record) -> Result<Work, String> {
                 }
             })
             .map_err(journal::io_message)?;
-        let result = execution::advance(&record.run, &cancel);
+        let result = execution::advance(&record.run, &cancel, &Default::default());
         drop(done);
         watcher
             .join()

@@ -94,7 +94,7 @@ fn multi_repo_checks_and_acceptance_use_task_worktrees_and_report_new_files() {
     }
     // The checks run before any reviewer: the red one returns only its own lane.
     assert_eq!(run.phase, Phase::Commands(0));
-    let first = checks(&run.lanes, &Cancellation::default());
+    let first = checks(&run.lanes, &Cancellation::default(), &CheckProgress::default());
     assert!(first[0].success);
     assert_eq!(first[1].exit_code, Some(1));
     run.command_results(first).unwrap();
@@ -108,7 +108,7 @@ fn multi_repo_checks_and_acceptance_use_task_worktrees_and_report_new_files() {
         },
     )
     .unwrap();
-    run.command_results(checks(&run.lanes, &Cancellation::default()))
+    run.command_results(checks(&run.lanes, &Cancellation::default(), &CheckProgress::default()))
         .unwrap();
     assert_eq!(run.phase, Phase::Review(0));
     run.report(
@@ -310,7 +310,8 @@ fn unassigned_scripts_and_cancelled_commands_do_not_run() {
         command: "touch marker".into(),
         ..Lane::default()
     };
-    assert!(checks(std::slice::from_ref(&lane), &Cancellation::default()).is_empty());
+    let progress = CheckProgress::default();
+    assert!(checks(std::slice::from_ref(&lane), &Cancellation::default(), &progress).is_empty());
     let cancel = Cancellation::default();
     cancel.cancel();
     assert!(
@@ -319,11 +320,13 @@ fn unassigned_scripts_and_cancelled_commands_do_not_run() {
                 assignment: "run".into(),
                 ..lane
             }],
-            &cancel
+            &cancel,
+            &progress
         )
         .is_empty()
     );
     assert!(!dir.0.join("marker").exists());
+    assert_eq!(progress.current(), None);
 }
 
 #[test]
@@ -811,7 +814,7 @@ fn passing_test_names_survive_a_log_longer_than_the_saved_tail() {
         ..Lane::default()
     };
     let lanes = [lane(harness.clone()), lane(format!("{harness}; exit 1"))];
-    let results = checks(&lanes, &Cancellation::default());
+    let results = checks(&lanes, &Cancellation::default(), &CheckProgress::default());
     let [passed, failed] = results.as_slice() else {
         panic!("one result per lane: {results:?}");
     };
@@ -837,7 +840,12 @@ fn a_check_that_never_finishes_keeps_its_last_output() {
         command: "echo 'test result: ok. 1 passed'; echo 'test suite::waits_for_a_lock has been running for over 60 seconds'; echo 'still holding the lock' >&2; exec sleep 600".into(),
         ..Lane::default()
     };
-    let results = checks_within(&[lane], &Cancellation::default(), Duration::from_secs(3));
+    let results = checks_within(
+        &[lane],
+        &Cancellation::default(),
+        Duration::from_secs(3),
+        &CheckProgress::default(),
+    );
     let [hung] = results.as_slice() else {
         panic!("one result: {results:?}");
     };

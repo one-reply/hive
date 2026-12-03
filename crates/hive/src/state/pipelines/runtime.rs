@@ -1,6 +1,7 @@
 //! What Hive holds for one run while the app is open. None of it is saved, so cancelling a run
 //! drops all of it in one step instead of one cleanup per field.
 use super::*;
+use hive_core::pipeline::workspace::{CheckProgress, RunningCheck};
 use hive_core::terminal::TerminalControl;
 
 /// Why a run stopped and waits for the user, which decides what a retry repeats.
@@ -33,6 +34,8 @@ pub(super) struct RunRuntime {
     pub(super) error: Option<Failure>,
     /// Cancels the background step in flight.
     pub(super) worker: Option<Arc<Cancellation>>,
+    /// The required check the step in flight is running, read by the run view as it repaints.
+    pub(super) checks: Arc<CheckProgress>,
     /// Terminals of reported attempts that are still shutting down.
     pub(super) closing: Vec<TerminalControl>,
     pub(super) review: Option<Result<Vec<ReviewRepo>, String>>,
@@ -60,6 +63,11 @@ impl Pipelines {
     pub(super) fn next_job(&mut self) -> u64 {
         self.next_job = self.next_job.wrapping_add(1);
         self.next_job
+    }
+
+    /// The required check this run is executing now and what it has printed so far.
+    pub(crate) fn running_check(&self, id: u64) -> Option<RunningCheck> {
+        self.runtime(id)?.checks.current()
     }
 
     /// The changed files of the run's worktrees, once read.

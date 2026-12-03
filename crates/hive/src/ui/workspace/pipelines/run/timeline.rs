@@ -62,6 +62,12 @@ impl Render for WorkingIcon {
     }
 }
 
+/// The turning icon of something at work, kept under `key` so it turns on across repaints.
+pub(super) fn working_icon(key: impl Into<ElementId>, w: &mut Window, cx: &mut App) -> AnyElement {
+    w.use_keyed_state(key, cx, |_, cx| WorkingIcon(SteppedSpinner::new(cx)))
+        .into_any_element()
+}
+
 fn stripes(color: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -151,10 +157,7 @@ impl RunView {
                 None => format!("{title}, {subtitle}"),
             };
             let icon = if working {
-                w.use_keyed_state(("working-stage-icon", i), cx, |_, cx| {
-                    WorkingIcon(SteppedSpinner::new(cx))
-                })
-                .into_any_element()
+                working_icon(("working-stage-icon", i), w, cx)
             } else {
                 Icon::new(stage.icon(run))
                     .size_4()
