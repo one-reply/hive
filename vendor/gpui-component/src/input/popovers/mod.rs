@@ -11,7 +11,7 @@ pub(crate) use diagnostic_popover::*;
 pub(crate) use hover_popover::*;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement as _, SharedString, Stateful, StyleRefinement,
+    App, Div, ElementId, Empty, InteractiveElement as _, SharedString, Stateful, StyleRefinement,
     Styled as _, Window, div, px, rems,
 };
 
@@ -38,10 +38,14 @@ pub(super) fn render_markdown(
                 .code_block(
                     StyleRefinement::default()
                         .bg(cx.theme().transparent)
+                        .border_0()
                         .p_0()
                         .text_size(px(11.)),
                 ),
         )
+        // A block with no padding has no room for the language label in its corner, so the
+        // label would cover the signature. Actions replace the label; empty ones hide it.
+        .code_block_actions(|_, _, _| Empty)
         .selectable(true)
 }
 
@@ -50,8 +54,8 @@ pub(super) fn editor_popover(id: impl Into<ElementId>, cx: &App) -> Stateful<Div
         .id(id)
         .flex_none()
         .occlude()
+        // Its shadow carries the ring that edges the surface; `shadow_md` would replace it.
         .popover_style(cx)
-        .shadow_md()
         .text_xs()
         .p_1()
 }
