@@ -2,7 +2,14 @@
 //! note, or, for a finding, accept it as it is.
 use super::*;
 use crate::ui::segmented::tinted_segmented;
+use gpui_kit::base::motion::{MotionReveal, Transition, transition};
 use hive_core::pipeline::{Resolution, Verdict};
+use std::time::Duration;
+
+/// How long a note takes to unfold under its choice.
+const NOTE_UNFOLD: Duration = Duration::from_millis(220);
+/// Room around a note for its focus ring, which the reveal would otherwise clip.
+const RING_ROOM: Pixels = px(4.);
 
 /// What happens to one open issue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +43,8 @@ const FINDING_CHOICES: [(Choice, Lucide, &str); 3] = [
 pub(super) struct Answers {
     findings: usize,
     choices: Vec<Choice>,
+    /// The choice that last asked for each note, so a field folding away keeps its label.
+    asked: Vec<Choice>,
     notes: Vec<Entity<TextareaState>>,
 }
 
@@ -46,6 +55,7 @@ impl Answers {
         Self {
             findings,
             choices: vec![Choice::Fix; issues],
+            asked: vec![Choice::Note; issues],
             notes: (0..issues)
                 .map(|_| cx.new(|cx| TextareaState::new(window, cx).rows(2)))
                 .collect(),
@@ -126,11 +136,13 @@ pub(super) fn consequence(resolution: &Resolution) -> &'static str {
     }
 }
 
-/// The choice for open issue `ix` and, once that choice takes one, its note.
+/// The choice for open issue `ix` and, once that choice takes one, its note, which unfolds
+/// under it.
 pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx: &mut App) -> Div {
     let state = answers.read(cx);
     let finding = ix < state.findings;
     let current = state.choices[ix];
+    let asked = state.asked[ix];
     let note = state.notes[ix].clone();
     let offered = if finding {
         &FINDING_CHOICES[..]
@@ -146,6 +158,9 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
         move |choice, window: &mut Window, cx: &mut App| {
             answers.update(cx, |answers, cx| {
                 answers.choices[ix] = choice;
+                if choice != Choice::Fix {
+                    answers.asked[ix] = choice;
+                }
                 cx.notify();
             });
             if choice != Choice::Fix {
@@ -153,7 +168,14 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
             }
         }
     };
-    let mut controls = v_flex().gap_2().child(div().flex().child(tinted_segmented(
+    let unfolded = transition(
+        ElementId::from(("decision-note-unfolded", ix)),
+        if current == Choice::Fix { 0. } else { 1.0_f32 },
+        Transition::new(NOTE_UNFOLD).ease(ease_in_out),
+        w,
+        cx,
+    );
+    let controls = v_flex().child(div().flex().child(tinted_segmented(
         format!("decision-verdict-{ix}"),
         tinted,
         current,
@@ -161,18 +183,31 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
         w,
         cx,
     )));
-    let label = match current {
-        Choice::Fix => return controls,
-        Choice::Note => h_flex().child(subtle("Note for the developer", cx)),
+    // Once folded the field leaves the tree, so Tab never lands on something invisible.
+    if unfolded == 0. {
+        return controls;
+    }
+    let label = match asked {
         Choice::Dismiss => h_flex()
             .gap_0p5()
             .child(subtle("Why it can stay as it is", cx))
             .child(required_mark(cx)),
+        Choice::Fix | Choice::Note => h_flex().child(subtle("Note for the developer", cx)),
     };
-    controls = controls.child(v_flex().gap_1().child(label).child(TextField::textarea(
-        Textarea::new(&note),
-        &note,
-        cx,
-    )));
-    controls
+    // The reveal lays its child out as its own root and clips it: the full width keeps the
+    // field from shrinking to its text, and the padding leaves room for the focus ring.
+    let field = v_flex()
+        .w_full()
+        .px(RING_ROOM)
+        .pt_2()
+        .pb(RING_ROOM)
+        .gap_1()
+        .opacity(unfolded)
+        .child(label)
+        .child(TextField::textarea(Textarea::new(&note), &note, cx));
+    controls.child(div().mx(-RING_ROOM).child(MotionReveal::new(
+        ("decision-note", ix),
+        unfolded,
+        field.into_any_element(),
+    )))
 }
