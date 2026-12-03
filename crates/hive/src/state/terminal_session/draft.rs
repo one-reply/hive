@@ -4,7 +4,8 @@ use hive_core::agent::{AgentKind, ProcessTable};
 use hive_core::terminal::TermMode;
 use std::time::Instant;
 
-const STARTUP_DEADLINE: Duration = Duration::from_secs(15);
+/// How long an automatic insertion keeps waiting for the agent to start or pause.
+const DELIVERY_DEADLINE: Duration = Duration::from_secs(15);
 const READINESS_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone)]
@@ -75,7 +76,7 @@ impl TerminalSession {
         draft.status = DraftStatus::Checking;
         let agent = draft.agent;
         self.draft_task = Some(cx.spawn(async move |this, cx| {
-            let deadline = Instant::now() + STARTUP_DEADLINE;
+            let deadline = Instant::now() + DELIVERY_DEADLINE;
             loop {
                 let Ok((ready, failed)) = this.update(cx, |this, cx| (this.draft_ready(delivery, cx), matches!(this.status, SessionStatus::Failed(_)) || this.exited)) else { return };
                 let result = match ready {
@@ -100,10 +101,15 @@ impl TerminalSession {
                     }
                     Err(reason) => Err(reason),
                 };
-                if result.is_ok() || delivery != Delivery::Startup || failed || Instant::now() >= deadline {
-                    let _ = this.update(cx, |this, cx| this.finish_agent_draft(result, cx));
-                    return;
-                }
+                let reason = match result {
+                    Err(reason) if keeps_waiting(delivery, failed, Instant::now(), deadline) => reason,
+                    result => {
+                        let _ = this.update(cx, |this, cx| this.finish_agent_draft(result, cx));
+                        return;
+                    }
+                };
+                // The reason shows while it waits, and Insert draft stays clickable.
+                let Ok(()) = this.update(cx, |this, cx| this.show_draft_wait(reason, cx)) else { return };
                 cx.background_executor().timer(READINESS_POLL).await;
             }
         }));
@@ -152,6 +158,13 @@ impl TerminalSession {
         Ok(())
     }
 
+    fn show_draft_wait(&mut self, reason: String, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.agent_draft {
+            draft.status = DraftStatus::Waiting(reason.into());
+            cx.notify();
+        }
+    }
+
     fn finish_agent_draft(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         self.draft_task = None;
         if let Some(draft) = &mut self.agent_draft {
@@ -161,5 +174,35 @@ impl TerminalSession {
             };
             cx.notify();
         }
+    }
+}
+
+/// Whether an insertion the agent is not ready for tries again. An automatic one waits for a
+/// starting agent and for a running one to pause: an agent that only just went idle (see
+/// `Recipient::has_paused`) is ready a moment later. A manual one reports at once.
+fn keeps_waiting(delivery: Delivery, failed: bool, now: Instant, deadline: Instant) -> bool {
+    delivery != Delivery::Manual && !failed && now < deadline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DELIVERY_DEADLINE, Delivery, keeps_waiting};
+    use std::time::Instant;
+
+    #[test]
+    fn automatic_insertions_wait_for_a_pause_and_manual_ones_report_at_once() {
+        let now = Instant::now();
+        let deadline = now + DELIVERY_DEADLINE;
+        assert!(keeps_waiting(Delivery::Automatic, false, now, deadline));
+        assert!(keeps_waiting(Delivery::Startup, false, now, deadline));
+        assert!(!keeps_waiting(Delivery::Manual, false, now, deadline));
+        assert!(
+            !keeps_waiting(Delivery::Automatic, true, now, deadline),
+            "spawn failed"
+        );
+        assert!(
+            !keeps_waiting(Delivery::Startup, false, deadline, deadline),
+            "deadline"
+        );
     }
 }

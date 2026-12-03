@@ -167,6 +167,9 @@ pub struct Input {
     /// Like `context_menu_builder`, given what the input can offer.
     capable_context_menu: Option<Rc<CapableContextMenu>>,
 
+    /// Laid over a multi-line input's text area, below its search panel.
+    text_overlay: Option<AnyElement>,
+
     /// An optional paste handler. If set, it is invoked with the clipboard item
     /// before the default text insertion. Return `true` if handled.
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
@@ -275,6 +278,7 @@ impl Input {
             aria_label: None,
             context_menu_builder: None,
             capable_context_menu: None,
+            text_overlay: None,
             paste_handler: None,
             token_renderer: None,
             token_click_listener: None,
@@ -419,6 +423,14 @@ impl Input {
         self
     }
 
+    /// Lays `overlay` over a multi-line input's text area, positioned against it
+    /// rather than the whole input, so that the search panel above the text stays
+    /// uncovered.
+    pub fn text_overlay(mut self, overlay: impl IntoElement) -> Self {
+        self.text_overlay = Some(overlay.into_any_element());
+        self
+    }
+
     /// Intercept paste payloads (images, files) before the default text insertion.
     ///
     /// The handler receives the clipboard item and returns whether it took the
@@ -543,13 +555,15 @@ impl Input {
     fn render_editor(
         input_state: TextInputState,
         search_panel: Option<AnyElement>,
+        text_overlay: Option<AnyElement>,
         _: &Window,
     ) -> impl IntoElement {
         v_flex().size_full().children(search_panel).child(
             div()
                 .relative()
                 .flex_1()
-                .child(input_state.into_any_element()),
+                .child(input_state.into_any_element())
+                .children(text_overlay),
         )
     }
 }
@@ -750,6 +764,7 @@ impl RenderOnce for Input {
         };
         let prefix = self.prefix;
         let suffix = self.suffix;
+        let text_overlay = self.text_overlay;
         let show_clear_button = self.cleanable
             && presentation.is_editable()
             && !presentation.is_loading()
@@ -841,7 +856,12 @@ impl RenderOnce for Input {
                     .child(p)
             }))
             .when(presentation.is_multi_line(), |this| {
-                this.child(Self::render_editor(state.clone(), overlays.search, window))
+                this.child(Self::render_editor(
+                    state.clone(),
+                    overlays.search,
+                    text_overlay,
+                    window,
+                ))
             })
             .when(!presentation.is_multi_line(), |this| {
                 this.child(state.clone().into_any_element())

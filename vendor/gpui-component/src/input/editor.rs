@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, DefiniteLength, Entity, IntoElement, RenderOnce, SharedString, StyleRefinement, Styled,
-    Window, prelude::FluentBuilder as _, relative,
+    AnyElement, App, DefiniteLength, Entity, IntoElement, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, prelude::FluentBuilder as _, relative,
 };
 
 use super::{EditorState, Input};
@@ -47,6 +47,9 @@ pub struct Editor {
     >,
 
     paste_handler: Option<Rc<dyn Fn(&gpui::ClipboardItem, &mut Window, &mut App) -> bool>>,
+
+    /// See [`Input::text_overlay`].
+    text_overlay: Option<AnyElement>,
 }
 
 impl Editor {
@@ -66,6 +69,7 @@ impl Editor {
             context_menu_builder: None,
             capable_context_menu: None,
             paste_handler: None,
+            text_overlay: None,
         }
     }
 
@@ -144,6 +148,13 @@ impl Editor {
         self
     }
 
+    /// Lays `overlay` over the text area, below the search panel; see
+    /// [`Input::text_overlay`].
+    pub fn text_overlay(mut self, overlay: impl IntoElement) -> Self {
+        self.text_overlay = Some(overlay.into_any_element());
+        self
+    }
+
     /// Intercept paste payloads (images, files) before the default text insertion.
     ///
     /// `true` consumes the paste so nothing is inserted, `false` falls through
@@ -205,6 +216,9 @@ impl RenderOnce for Editor {
             })
             .when_some(self.paste_handler, |this, handler| {
                 this.on_paste(move |item, window, cx| handler(item, window, cx))
+            })
+            .when_some(self.text_overlay, |this, overlay| {
+                this.text_overlay(overlay)
             })
             .refine_style(&self.style)
     }
