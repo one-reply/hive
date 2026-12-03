@@ -16,7 +16,7 @@ repository = "https://github.com/one-reply/hive"
 publish = false
 
 [workspace.dependencies]
-notify = { version = "8.2.1", default-features = false, features = ["macos_kqueue"] }
+notify = { version = "9.0.0", default-features = false, features = ["macos_kqueue"] }
 hive-core = { path = "crates/hive-core" }
 
 # Every gpui-kit grammar except C#, Kotlin, Scala and Swift: those four are 19 MB of parse
