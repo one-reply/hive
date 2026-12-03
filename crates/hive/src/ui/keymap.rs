@@ -172,6 +172,18 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         || Box::new(crate::ui::editor_panel::DuplicateLinesDown),
     ),
     workspace_shortcut(
+        "Uppercase selection",
+        "cmd-shift-u",
+        FILE_EDITOR_INPUT_CONTEXT,
+        || Box::new(crate::ui::editor_panel::UppercaseSelection),
+    ),
+    workspace_shortcut(
+        "Lowercase selection",
+        "cmd-u",
+        FILE_EDITOR_INPUT_CONTEXT,
+        || Box::new(crate::ui::editor_panel::LowercaseSelection),
+    ),
+    workspace_shortcut(
         "Add cursor above",
         "cmd-alt-up",
         FILE_EDITOR_INPUT_CONTEXT,

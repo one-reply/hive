@@ -1,6 +1,9 @@
 use super::{Command, Document, Indentation, OpenFile, Snapshot, Store, next_occurrence};
 use crate::ui::{
-    editor_panel::{DuplicateLinesDown, MoveLinesUp, SelectNextOccurrence},
+    editor_panel::{
+        DuplicateLinesDown, LowercaseSelection, MoveLinesUp, SelectNextOccurrence,
+        UppercaseSelection,
+    },
     keymap::{FILE_EDITOR_INPUT_CONTEXT, SHORTCUTS},
 };
 use gpui::{
@@ -11,7 +14,7 @@ use gpui::{
 use gpui_kit as gpui;
 use gpui_kit::base::input::AddCursorBelow;
 use gpui_kit::component::input::{Editor, InputEditsEvent};
-use hive_core::{host::Host, projects::Target};
+use hive_core::{host::Host, line_edit::Case, projects::Target};
 use std::path::Path;
 
 struct Harness(Entity<Document>);
@@ -45,6 +48,12 @@ impl Render for Harness {
             .on_action(cx.listener(|this, _: &DuplicateLinesDown, w, cx| {
                 this.0
                     .update(cx, |d, cx| d.edit_lines(Command::DuplicateDown, w, cx))
+            }))
+            .on_action(cx.listener(|this, _: &UppercaseSelection, w, cx| {
+                this.0.update(cx, |d, cx| d.change_case(Case::Upper, w, cx))
+            }))
+            .on_action(cx.listener(|this, _: &LowercaseSelection, w, cx| {
+                this.0.update(cx, |d, cx| d.change_case(Case::Lower, w, cx))
             }))
             .child(Editor::new(&self.0.read(cx).editor).size_full())
     }
@@ -301,4 +310,36 @@ fn reverting_a_changed_block_restores_the_commit_as_one_undo_step(cx: &mut TestA
     assert_eq!(text(cx), committed);
     cx.simulate_keystrokes("cmd-z");
     assert_eq!(text(cx), edited);
+}
+
+#[gpui::test]
+fn case_shortcuts_convert_the_selection_or_the_caret_word_as_one_undo(cx: &mut TestAppContext) {
+    let (d, cx) = setup(cx, "let BRONZE_TOKEN_new = 1;\nnext", 6);
+    let text =
+        |cx: &mut VisualTestContext| cx.read(|cx| d.read(cx).editor.read(cx).text().to_string());
+    cx.simulate_keystrokes("cmd-shift-u");
+    assert_eq!(text(cx), "let BRONZE_TOKEN_NEW = 1;\nnext");
+    cx.read(|cx| assert_eq!(d.read(cx).editor.read(cx).selected_range(), 6..6));
+    cx.update(|_, cx| {
+        d.update(cx, |d, cx| {
+            d.editor.update(cx, |e, cx| e.set_selected_range(4..10, cx))
+        })
+    });
+    cx.simulate_keystrokes("cmd-u");
+    assert_eq!(text(cx), "let bronze_TOKEN_NEW = 1;\nnext");
+    cx.read(|cx| assert_eq!(d.read(cx).editor.read(cx).selected_range(), 4..10));
+    cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(cx), "let BRONZE_TOKEN_NEW = 1;\nnext");
+    cx.update(|_, cx| {
+        d.update(cx, |d, cx| {
+            d.editor
+                .update(cx, |e, cx| e.set_selected_range(26..26, cx))
+        })
+    });
+    cx.simulate_keystrokes("cmd-u");
+    assert_eq!(
+        text(cx),
+        "let BRONZE_TOKEN_NEW = 1;\nnext",
+        "an already lowercase word changes nothing"
+    );
 }

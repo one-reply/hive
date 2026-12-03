@@ -230,21 +230,63 @@ impl Document {
         cx.notify();
     }
 
+    /// Whether a command that edits the one selection gpui-base exposes may run now.
+    fn edits_single_selection(
+        &self,
+        refusal: &'static str,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if self.loading || self.path_busy || self.base.is_none() || self.content.shows_preview() {
+            return false;
+        }
+        if self.selection_commands.native_multiple || self.selection_commands.occurrence_count > 1 {
+            use gpui_kit::component::{WindowExt as _, notification::Notification};
+            window.push_notification(Notification::info(refusal), cx);
+            return false;
+        }
+        true
+    }
+
+    /// Converts the selection, or the word at the caret, to `case` as one undo step.
+    pub(crate) fn change_case(
+        &mut self,
+        case: line_edit::Case,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.edits_single_selection("Select one range to change its case.", window, cx) {
+            return;
+        }
+        let editor = self.editor.read(cx);
+        let selection = editor.selected_range();
+        let reversed = editor.is_selection_reversed();
+        let text = editor.text();
+        // The word at a caret never spans lines, so the selected lines are all it needs.
+        let start = text.line_start_offset(text.offset_to_point(selection.start).row);
+        let end = text.line_start_offset(text.offset_to_point(selection.end).row + 1);
+        let family = hive_core::completion::Family::for_path(&self.path);
+        let Some(mut edit) = line_edit::change_case(
+            case,
+            &text.slice(start..end).to_string(),
+            selection.start - start..selection.end - start,
+            family,
+        ) else {
+            return;
+        };
+        edit.range = edit.range.start + start..edit.range.end + start;
+        edit.selection = edit.selection.start + start..edit.selection.end + start;
+        self.editor
+            .update(cx, |e, cx| apply_edit(e, edit, reversed, window, cx));
+    }
+
     pub(crate) fn edit_lines(
         &mut self,
         command: Command,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.loading || self.path_busy || self.base.is_none() || self.content.shows_preview() {
-            return;
-        }
-        if self.selection_commands.native_multiple || self.selection_commands.occurrence_count > 1 {
-            use gpui_kit::component::{WindowExt as _, notification::Notification};
-            window.push_notification(
-                Notification::info("Select one block of lines for this command."),
-                cx,
-            );
+        if !self.edits_single_selection("Select one block of lines for this command.", window, cx) {
             return;
         }
         let editor = self.editor.read(cx);
