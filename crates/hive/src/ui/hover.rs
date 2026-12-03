@@ -23,10 +23,10 @@ const PRIMARY_HOVER_WEIGHT: f32 = 0.85;
 const SEGMENT_HOVER_OPACITY: f32 = 0.06;
 const SEGMENT_ACTIVE_OPACITY: f32 = 0.1;
 /// Soft semantic pill surfaces (status/retry/diagnostic buttons).
-const SOFT_IDLE_OPACITY: f32 = 0.12;
+pub(crate) const SOFT_IDLE_OPACITY: f32 = 0.12;
 const SOFT_HOVER_OPACITY: f32 = 0.20;
 const SOFT_ACTIVE_OPACITY: f32 = 0.26;
-const SOFT_BORDER_OPACITY: f32 = 0.24;
+pub(crate) const SOFT_BORDER_OPACITY: f32 = 0.24;
 
 /// The eased hover state of one element, sampled for the frame being rendered.
 #[derive(Clone)]
@@ -164,6 +164,8 @@ pub(crate) enum ButtonLook {
     /// The chosen segment of a control whose raised backdrop is drawn beneath it and slides
     /// between choices, so the button itself stays clear.
     SegmentOnBackdrop,
+    /// The chosen segment over a backdrop tinted with its color: the label wears it too.
+    SegmentOnTint(Hsla),
     /// Softly tinted pill for semantic statuses (errors, warnings, info, retry).
     Soft(Hsla),
 }
@@ -237,6 +239,14 @@ impl ButtonLook {
                 active_bg: theme.transparent,
                 border: Some(theme.transparent),
             },
+            Self::SegmentOnTint(tint) => ButtonColors {
+                idle_bg: theme.transparent,
+                hover_bg: theme.transparent,
+                idle_fg: tint,
+                hover_fg: tint,
+                active_bg: theme.transparent,
+                border: Some(theme.transparent),
+            },
             // The transparent border keeps every segment the size of the selected one, so the
             // labels do not shift when the choice moves.
             Self::Segment { selected: false } => ButtonColors {
@@ -266,7 +276,9 @@ impl ButtonLook {
             Self::Danger => button.danger(),
             Self::Info => button.info(),
             Self::Segment { selected: true } => button.outline(),
-            Self::Segment { selected: false } | Self::SegmentOnBackdrop => button.ghost(),
+            Self::Segment { selected: false }
+            | Self::SegmentOnBackdrop
+            | Self::SegmentOnTint(_) => button.ghost(),
             Self::Soft(_) => button.ghost(),
         }
     }

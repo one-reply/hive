@@ -117,10 +117,8 @@ pub enum Decision {
     Replan(String),
     /// Ask developers to address feedback on a review.
     RequestChanges(String),
-    /// Retry after a blocking finding.
-    RetryGate(String),
-    /// Dismiss a specific finding with the user's reason.
-    Dismiss(usize, String),
+    /// Answer a repair decision: fix or dismiss each open finding, with notes.
+    Resolve(crate::pipeline::Resolution),
     /// Rerun QA on the current checkout.
     Recheck,
     /// Choose a regression test result.
@@ -162,8 +160,7 @@ impl Decision {
             }
             Self::Replan(note) => run.replan(&note)?,
             Self::RequestChanges(note) => run.request_changes(&note)?,
-            Self::RetryGate(note) => run.retry_gate(&note)?,
-            Self::Dismiss(index, reason) => run.dismiss_finding(index, &reason)?,
+            Self::Resolve(resolution) => run.resolve(resolution)?,
             Self::Recheck => run.recheck()?,
             Self::ChooseRegression(line) => run.choose_regression(&line)?,
             Self::RetryRegression(blob) => run.retry_regression(blob.as_deref())?,

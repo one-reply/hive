@@ -1,4 +1,5 @@
 //! Every transition that may authorize more work lives here. Inputs are validated before mutation.
+use super::gate::RepairNotes;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -397,7 +398,7 @@ impl Run {
     /// Clean, the run moves past the group. Otherwise each review that asked for fixes spends
     /// one of its rounds on a single repair, unless one of them has none left: then the user
     /// decides, and nobody is charged.
-    fn finish_review(&mut self, ix: usize) {
+    pub(super) fn finish_review(&mut self, ix: usize) {
         let issues = !self.findings.is_empty() || self.commands.iter().any(|r| !r.success);
         if !issues {
             if self.qa_focus.take().is_some() {
@@ -421,7 +422,7 @@ impl Run {
             for &review in &askers {
                 self.rounds[review] += 1;
             }
-            self.repair(ix, "");
+            self.repair(ix, &RepairNotes::default());
         }
     }
 
@@ -486,8 +487,8 @@ impl Run {
         }
     }
 
-    fn repair(&mut self, ix: usize, note: &str) {
-        let (feedback, briefs) = self.repair_handoff(ix, note);
+    pub(super) fn repair(&mut self, ix: usize, notes: &RepairNotes) {
+        let (feedback, briefs) = self.repair_handoff(ix, notes);
         self.history.push(feedback.clone());
         self.review_brief.clone_from(&feedback);
         if !self.review_trees.is_empty() {
@@ -498,39 +499,6 @@ impl Run {
         self.briefs = briefs;
         self.develop(destinations);
         self.continue_conversations();
-    }
-
-    /// Authorize one additional repair round after the automatic budget is exhausted.
-    pub fn retry_gate(&mut self, note: &str) -> Result<(), Error> {
-        let Phase::Decision(ix) = self.phase else {
-            return Err(Error::WrongStage("No review is awaiting a decision"));
-        };
-        self.history
-            .push(format!("User authorized another repair: {note}"));
-        self.repair(ix, note);
-        Ok(())
-    }
-
-    /// Dismiss one identified reviewer finding. Mandatory test failures stay blocking.
-    pub fn dismiss_finding(&mut self, index: usize, reason: &str) -> Result<(), Error> {
-        let Phase::Decision(ix) = self.phase else {
-            return Err(Error::WrongStage("No review is awaiting a decision"));
-        };
-        if index >= self.findings.len() || reason.trim().is_empty() {
-            return Err(Error::InvalidInput("Select a finding and enter a reason"));
-        }
-        let finding = self.findings.remove(index);
-        self.history.push(format!(
-            "User dismissed “{}”: {reason}",
-            finding.description
-        ));
-        // Remembered for the review that reported it, so that review does not raise it again.
-        let review = self.reviewer(&finding).unwrap_or(ix);
-        self.dismissed.push((review, finding));
-        if self.findings.is_empty() && self.commands.iter().all(|r| r.success) {
-            self.finish_review(ix);
-        }
-        Ok(())
     }
 
     /// Reopen QA when the worktree changed outside the pipeline after the last review.

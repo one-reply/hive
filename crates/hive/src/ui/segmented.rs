@@ -4,10 +4,14 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Colorize as _, Icon, Selectable as _, Sizable as _, h_flex,
+};
 use gpui_kit::*;
 
-use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
+use crate::ui::hover::{
+    ButtonLook, Hover, SOFT_BORDER_OPACITY, SOFT_IDLE_OPACITY, SmoothButton as _,
+};
 
 /// Room between the track's border and its segments.
 const TRACK_PADDING: Pixels = px(2.);
@@ -32,7 +36,7 @@ struct Track {
 /// The track carries a border because several palettes paint `muted` exactly like the card
 /// it sits on.
 pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     choices: impl IntoIterator<Item = (T, &'static str)>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
@@ -41,13 +45,13 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
 ) -> Div {
     let choices = choices
         .into_iter()
-        .map(|(choice, label)| (choice, None, label));
+        .map(|(choice, label)| (choice, None, label, None));
     track(id, choices.collect(), current, set, window, cx)
 }
 
 /// A [`segmented`] control with an icon before each label.
 pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     choices: impl IntoIterator<Item = (T, Lucide, &'static str)>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
@@ -56,7 +60,23 @@ pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
 ) -> Div {
     let choices = choices
         .into_iter()
-        .map(|(choice, icon, label)| (choice, Some(icon), label));
+        .map(|(choice, icon, label)| (choice, Some(icon), label, None));
+    track(id, choices.collect(), current, set, window, cx)
+}
+
+/// An [`icon_segmented`] control whose choices differ in meaning enough to need a color each:
+/// every icon wears its color, and the backdrop takes on the chosen one's as it slides.
+pub(crate) fn tinted_segmented<T: Copy + PartialEq + 'static>(
+    id: impl Into<SharedString>,
+    choices: impl IntoIterator<Item = (T, Lucide, &'static str, Hsla)>,
+    current: T,
+    set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let choices = choices
+        .into_iter()
+        .map(|(choice, icon, label, tint)| (choice, Some(icon), label, Some(tint)));
     track(id, choices.collect(), current, set, window, cx)
 }
 
@@ -64,13 +84,14 @@ pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
 /// the old choice to the new one. Until the segments have been laid out once, the chosen
 /// button raises itself instead.
 fn track<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    choices: Vec<(T, Option<Lucide>, &'static str)>,
+    id: impl Into<SharedString>,
+    choices: Vec<(T, Option<Lucide>, &'static str, Option<Hsla>)>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let id: SharedString = id.into();
     let chosen = choices.iter().position(|(choice, ..)| *choice == current);
     let state = window.use_keyed_state(SharedString::from(format!("{id}-track")), cx, |_, _| {
         Track::default()
@@ -83,27 +104,33 @@ fn track<T: Copy + PartialEq + 'static>(
         }
         (track.segments.clone(), track.previous, track.moves)
     });
+    let tints: Vec<_> = choices.iter().map(|(.., tint)| *tint).collect();
     let target = chosen.and_then(|ix| laid_out.get(ix).copied());
     let segments: Vec<_> = choices
         .into_iter()
         .enumerate()
-        .map(|(ix, (choice, icon, label))| {
-            let hover = Hover::new((id, ix), window, cx);
+        .map(|(ix, (choice, icon, label, tint))| {
+            let hover = Hover::new((id.clone(), ix), window, cx);
             let set = set.clone();
             let selected = choice == current;
-            let look = if selected && target.is_some() {
-                ButtonLook::SegmentOnBackdrop
-            } else {
-                ButtonLook::Segment { selected }
+            let look = match (tint, selected && target.is_some()) {
+                (Some(tint), true) => ButtonLook::SegmentOnTint(tint),
+                (Some(tint), false) if selected => ButtonLook::Soft(tint),
+                (None, true) => ButtonLook::SegmentOnBackdrop,
+                _ => ButtonLook::Segment { selected },
             };
-            let mut button = Button::new((id, ix))
+            let mut button = Button::new((id.clone(), ix))
                 .cursor_pointer()
                 .small()
                 .label(label)
                 .selected(selected)
                 .toggled(selected);
             if let Some(icon) = icon {
-                button = button.icon(icon);
+                let icon = Icon::new(icon);
+                button = button.icon(match tint {
+                    Some(tint) => icon.text_color(tint),
+                    None => icon,
+                });
             }
             button
                 .on_click(move |_, window, cx| set(choice, window, cx))
@@ -116,22 +143,37 @@ fn track<T: Copy + PartialEq + 'static>(
             let from = previous
                 .and_then(|ix| laid_out.get(ix).copied())
                 .unwrap_or(to);
+            let tint_of = |ix: Option<usize>| ix.and_then(|ix| tints.get(ix).copied().flatten());
+            let to_tint = tint_of(chosen);
+            let from_tint = tint_of(previous).or(to_tint);
+            let (background, border) = (theme.background, theme.border);
             div()
                 .absolute()
                 .rounded(theme.radius)
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
                 .with_animation(
                     SharedString::from(format!("{id}-backdrop-{moves}")),
                     Animation::new(SLIDE).with_easing(ease_out_quint()),
                     move |backdrop, t| {
                         let at = slide(from, to, t);
+                        let (fill, edge) = match (from_tint, to_tint) {
+                            (Some(from), Some(to)) => {
+                                // The factor weighs the receiver: `to` grows as the slide ends.
+                                let tint = to.mix_oklab(from, t);
+                                (
+                                    tint.opacity(SOFT_IDLE_OPACITY),
+                                    tint.opacity(SOFT_BORDER_OPACITY),
+                                )
+                            }
+                            _ => (background, border),
+                        };
                         backdrop
                             .left(at.origin.x)
                             .top(at.origin.y)
                             .w(at.size.width)
                             .h(at.size.height)
+                            .bg(fill)
+                            .border_color(edge)
                     },
                 )
                 .into_any_element()

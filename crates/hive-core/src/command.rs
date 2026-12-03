@@ -109,15 +109,21 @@ impl Log {
     /// Standard output followed by standard error, as one text for people and agents.
     #[cfg(any(feature = "desktop", feature = "remote-helper"))]
     pub(crate) fn text(&self) -> String {
-        let mut text = String::from_utf8_lossy(&self.stdout).into_owned();
-        if !self.stderr.is_empty() {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&String::from_utf8_lossy(&self.stderr));
-        }
-        text
+        output_text(&self.stdout, &self.stderr)
     }
+}
+
+/// Standard output followed by standard error, as one text for people and agents.
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+pub(crate) fn output_text(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(stdout).into_owned();
+    if !stderr.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&String::from_utf8_lossy(stderr));
+    }
+    text
 }
 
 /// Thread-safe cancellation; a registered child is killed immediately, including at app quit.
@@ -371,11 +377,13 @@ pub(crate) fn run_with_log_tail(
     timeout: Duration,
     limit: usize,
 ) -> Result<Log, Error> {
-    run_with_observed_log_tail(command, cancellation, timeout, limit, |_| {})
+    run_with_observed_log_tail(command, cancellation, timeout, limit, |_| {}, |_, _| {})
 }
 
 /// Like [`run_with_log_tail`], handing every stdout chunk to `observe` before the tail drops
 /// it: a report at the start of a long log is otherwise gone by the time the command exits.
+/// `progress` gets the retained tails of stdout and stderr whenever the command prints, so
+/// someone can watch it while it runs.
 #[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub(crate) fn run_with_observed_log_tail(
     command: Command,
@@ -383,6 +391,7 @@ pub(crate) fn run_with_observed_log_tail(
     timeout: Duration,
     limit: usize,
     mut observe: impl FnMut(&[u8]),
+    progress: impl FnMut(&[u8], &[u8]),
 ) -> Result<Log, Error> {
     supervise(
         command,
@@ -397,7 +406,7 @@ pub(crate) fn run_with_observed_log_tail(
             observe(bytes);
             Capture::LogTail(limit).append(output, bytes)
         },
-        |_, _| {},
+        progress,
     )
 }
 
@@ -658,12 +667,17 @@ fn collect(
         if cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        let previous = (output.len(), errors.len());
-        drain(&mut pipes.stdout, |chunk| consume(&mut output, chunk))?;
+        // Counted by what was read, not by length: a full tail keeps its length as it moves.
+        let mut printed = false;
+        drain(&mut pipes.stdout, |chunk| {
+            printed = true;
+            consume(&mut output, chunk)
+        })?;
         drain(&mut pipes.stderr, |chunk| {
+            printed = true;
             capture.append(&mut errors, chunk)
         })?;
-        if previous != (output.len(), errors.len()) {
+        if printed {
             progress(&output, &errors);
         }
         if let Some(pipe) = &mut pipes.stdin {
@@ -790,6 +804,36 @@ mod tests {
         assert_eq!(result.end, End::Exited(Some(19)));
         assert_eq!(result.stdout, b"def");
         assert_eq!(result.stderr, b"456");
+    }
+
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+    #[test]
+    fn progress_follows_output_after_the_tail_is_full() {
+        let dir = std::env::temp_dir().join(format!("hive-full-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gate = dir.join("gate");
+        // The command waits on a FIFO between its prints, so the second one arrives only after
+        // the first was reported, when the 8-byte tail is already full and keeps its length.
+        let script = "mkfifo gate && printf abcdefgh && cat gate && printf ijkl";
+        let mut reports = Vec::new();
+        let log = run_with_observed_log_tail(
+            Host::Local.command("/bin/sh", &["-c", script], Some(&dir)),
+            &Cancellation::default(),
+            Duration::from_secs(10),
+            8,
+            |_| {},
+            |stdout, _| {
+                if reports.is_empty() {
+                    // Opening the write end waits for `cat`; closing it lets the command go on.
+                    drop(std::fs::OpenOptions::new().write(true).open(&gate).unwrap());
+                }
+                reports.push(stdout.to_vec());
+            },
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(log.unwrap().stdout, b"efghijkl");
+        assert_eq!(reports.first().map(Vec::as_slice), Some(&b"abcdefgh"[..]));
+        assert_eq!(reports.last().map(Vec::as_slice), Some(&b"efghijkl"[..]));
     }
 
     #[cfg(any(feature = "desktop", feature = "remote-helper"))]

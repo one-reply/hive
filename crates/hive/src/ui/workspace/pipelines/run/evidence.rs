@@ -3,6 +3,70 @@ use super::*;
 use crate::ui::hover::SmoothHoverBg as _;
 use hive_core::pipeline::{Finding, readable_history};
 
+/// Lines of a running check's output shown under its row: its newest, as a terminal shows.
+const LIVE_OUTPUT_LINES: usize = 12;
+
+/// Where a required check stands, as its row in the Checks tab shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckState {
+    /// Hive is executing it now.
+    Running,
+    Passed,
+    Failed,
+    /// Not run yet in this pass.
+    Pending,
+}
+
+impl CheckState {
+    /// A check running again after a repair is running, whatever its last pass left.
+    fn of(running: bool, succeeded: Option<bool>) -> Self {
+        match (running, succeeded) {
+            (true, _) => Self::Running,
+            (false, Some(true)) => Self::Passed,
+            (false, Some(false)) => Self::Failed,
+            (false, None) => Self::Pending,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Passed => "Passed",
+            Self::Failed => "Failed",
+            Self::Pending => "Pending",
+        }
+    }
+}
+
+/// The newest `count` lines of `output`, without the line break that ends it.
+fn last_lines(output: &str, count: usize) -> &str {
+    if count == 0 {
+        return "";
+    }
+    let output = output.trim_end_matches('\n');
+    let start = output
+        .rmatch_indices('\n')
+        .nth(count - 1)
+        .map_or(0, |(at, _)| at + 1);
+    &output[start..]
+}
+
+/// The newest output of the check running in `lane`, under its row while it runs. A command
+/// that never ends shows here what it waits for, such as a test runner in watch mode.
+fn live_output(lane: usize, output: &str, cx: &App) -> Stateful<Div> {
+    let text = match last_lines(output, LIVE_OUTPUT_LINES) {
+        "" => "No output yet".to_owned(),
+        lines => lines.to_owned(),
+    };
+    div()
+        .id(("live-check-output", lane))
+        .rounded_md()
+        .p_2()
+        .bg(cx.theme().muted)
+        .text_xs()
+        .child(SelectableText::new(("live-check-log", lane), text))
+}
+
 /// A review's result as the Checks tab words it, and whether it let the run continue: only
 /// blocking findings hold a run, the rest are notes for the user.
 fn review_outcome(findings: &[Finding]) -> (String, bool) {
@@ -31,6 +95,7 @@ impl RunView {
                 .child(heading("Independent regression test"))
                 .child(subtle(regression.description(), cx));
         }
+        let running = AppState::get(cx).pipelines.read(cx).running_check(self.id);
         let mut count = 0;
         for (i, lane) in r
             .lanes()
@@ -39,14 +104,29 @@ impl RunView {
             .filter(|(_, l)| r.shows_check(l))
         {
             count += 1;
+            let live = running.as_ref().filter(|check| check.lane == i);
+            // While the check runs again, the result of its last pass no longer stands.
             let result = r
                 .commands()
                 .iter()
-                .find(|c| c.lane == i && c.command == lane.command);
-            let (label, color) = match result {
-                Some(c) if c.success => ("Passed", cx.theme().success),
-                Some(_) => ("Failed", cx.theme().danger),
-                None => ("Pending", cx.theme().muted_foreground),
+                .find(|c| c.lane == i && c.command == lane.command)
+                .filter(|_| live.is_none());
+            let state = CheckState::of(live.is_some(), result.map(|c| c.success));
+            let label = state.label();
+            let color = match state {
+                CheckState::Running => cx.theme().info,
+                CheckState::Passed => cx.theme().success,
+                CheckState::Failed => cx.theme().danger,
+                CheckState::Pending => cx.theme().muted_foreground,
+            };
+            let still = |icon: Lucide| Icon::new(icon).size_4().text_color(color);
+            let icon = match state {
+                CheckState::Running => {
+                    super::timeline::working_icon(("working-check-icon", i), w, cx)
+                }
+                CheckState::Passed => still(Lucide::CircleCheck).into_any_element(),
+                CheckState::Failed => still(Lucide::CircleX).into_any_element(),
+                CheckState::Pending => still(Lucide::Clock).into_any_element(),
             };
             let open = self.expanded_checks.contains(&i);
             let hover = Hover::new(("check-hover", i), w, cx);
@@ -56,17 +136,7 @@ impl RunView {
                 .py_2()
                 .gap_3()
                 .rounded_sm()
-                .child(
-                    Icon::new(if result.is_some_and(|c| c.success) {
-                        Lucide::CircleCheck
-                    } else if result.is_some() {
-                        Lucide::CircleX
-                    } else {
-                        Lucide::Clock
-                    })
-                    .size_4()
-                    .text_color(color),
-                )
+                .child(icon)
                 .child(
                     v_flex()
                         .flex_1()
@@ -104,6 +174,9 @@ impl RunView {
                     });
             }
             list = list.child(row);
+            if let Some(check) = live {
+                list = list.child(live_output(i, &check.output, cx));
+            }
             if open && let Some(check) = result {
                 list = list.child(
                     div()
@@ -287,8 +360,33 @@ impl RunView {
 #[cfg(test)]
 mod tests {
     // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::review_outcome;
+    use super::{CheckState, last_lines, review_outcome};
     use hive_core::pipeline::{Finding, Severity};
+
+    #[test]
+    fn a_check_running_again_shows_as_running_not_as_its_last_result() {
+        assert_eq!(CheckState::of(true, None), CheckState::Running);
+        assert_eq!(CheckState::of(true, Some(false)), CheckState::Running);
+        assert_eq!(CheckState::of(true, Some(true)), CheckState::Running);
+        assert_eq!(CheckState::of(false, Some(true)), CheckState::Passed);
+        assert_eq!(CheckState::of(false, Some(false)), CheckState::Failed);
+        assert_eq!(CheckState::of(false, None), CheckState::Pending);
+    }
+
+    #[test]
+    fn live_output_shows_the_newest_lines() {
+        let output = "PASS a\nPASS b\nPASS c\n\nWatch Usage\n";
+        assert_eq!(last_lines(output, 2), "\nWatch Usage");
+        assert_eq!(last_lines(output, 3), "PASS c\n\nWatch Usage");
+        assert_eq!(
+            last_lines(output, 9),
+            "PASS a\nPASS b\nPASS c\n\nWatch Usage"
+        );
+        assert_eq!(last_lines("one line", 3), "one line");
+        assert_eq!(last_lines("", 3), "");
+        assert_eq!(last_lines("\n\n", 3), "");
+        assert_eq!(last_lines(output, 0), "");
+    }
 
     fn finding(severity: Severity) -> Finding {
         Finding {

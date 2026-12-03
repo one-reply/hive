@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod check_choices;
+mod check_progress;
+pub use check_progress::{CheckProgress, RunningCheck};
 
 const CHECK_OUTPUT: usize = 64 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -260,15 +262,21 @@ pub fn verify(run: u64, lane: &Lane) -> Result<(), GitError> {
     Ok(())
 }
 
-/// Execute user-configured QA scripts in each indicated checkout. A command error is a failed required check.
-pub fn checks(lanes: &[Lane], cancellation: &Cancellation) -> Vec<CommandResult> {
-    checks_within(lanes, cancellation, CHECK_TIMEOUT)
+/// Execute user-configured QA scripts in each indicated checkout. A command error is a failed
+/// required check. `progress` names the check running and what it has printed meanwhile.
+pub fn checks(
+    lanes: &[Lane],
+    cancellation: &Cancellation,
+    progress: &CheckProgress,
+) -> Vec<CommandResult> {
+    checks_within(lanes, cancellation, CHECK_TIMEOUT, progress)
 }
 
 fn checks_within(
     lanes: &[Lane],
     cancellation: &Cancellation,
     timeout: Duration,
+    progress: &CheckProgress,
 ) -> Vec<CommandResult> {
     let mut results = Vec::new();
     for (index, lane) in lanes
@@ -282,7 +290,8 @@ fn checks_within(
         let command = Host::Local.command("/bin/sh", &["-c", &lane.command], Some(&lane.worktree));
         // Test names come from the start of stdout, which the saved tail no longer holds.
         let mut stdout = Vec::new();
-        let (exit_code, output) = match command::run_with_observed_log_tail(
+        progress.start(index);
+        let ran = command::run_with_observed_log_tail(
             command,
             cancellation,
             timeout,
@@ -291,7 +300,10 @@ fn checks_within(
                 let room = test_output::REPORT_STDOUT.saturating_sub(stdout.len());
                 stdout.extend_from_slice(&chunk[..chunk.len().min(room)]);
             },
-        ) {
+            |out, err| progress.printed(out, err),
+        );
+        progress.finish();
+        let (exit_code, output) = match ran {
             Ok(log) => check_log(&log),
             Err(error) => (None, error.to_string()),
         };

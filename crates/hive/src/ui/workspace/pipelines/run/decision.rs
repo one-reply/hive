@@ -3,50 +3,18 @@ use super::*;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
-use hive_core::pipeline::Severity;
+use hive_core::pipeline::{Resolution, Severity};
+
+mod answers;
+use answers::{Answers, apply_label, consequence, controls};
 
 /// Wide enough for a finding to read as a paragraph, not a column of words.
 const DIALOG_WIDTH: Pixels = px(560.);
 /// Lines of a failed check's output the dialog shows; the Checks tab has all of it.
 const OUTPUT_TAIL_LINES: usize = 12;
 
-type Picker = Entity<SelectState<SearchableVec<String>>>;
-/// Applies a choice with its reason and says whether the dialog closes.
-type Apply = Rc<dyn Fn(Choice, String, &mut App) -> bool>;
-
-/// What the user can decide at the gate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Choice {
-    Repair,
-    /// Index into the run's open findings.
-    Dismiss(usize),
-}
-
-impl Choice {
-    fn label(self) -> String {
-        match self {
-            Self::Repair => "Send back for one more repair".into(),
-            Self::Dismiss(ix) => format!("Dismiss finding {}", ix + 1),
-        }
-    }
-
-    /// What applying the choice does, shown under the picker.
-    fn consequence(self, failed_checks: bool) -> String {
-        match self {
-            Self::Repair => "The developer gets the open issues with your reason, \
-                             then the checks and the review run again."
-                .into(),
-            Self::Dismiss(ix) if failed_checks => format!(
-                "Finding {} is accepted as it is. The failed check still has to be repaired.",
-                ix + 1
-            ),
-            Self::Dismiss(ix) => format!(
-                "Finding {} is accepted as it is, and the reviewer is asked not to raise it again.",
-                ix + 1
-            ),
-        }
-    }
-}
+/// Applies the resolution and says whether the dialog closes.
+type Apply = Rc<dyn Fn(Resolution, &mut App) -> bool>;
 
 struct FindingCard {
     title: String,
@@ -135,12 +103,6 @@ impl Brief {
             failed,
         }
     }
-
-    fn choices(&self) -> Vec<Choice> {
-        std::iter::once(Choice::Repair)
-            .chain((0..self.findings.len()).map(Choice::Dismiss))
-            .collect()
-    }
 }
 
 /// One sentence on why the run stopped here.
@@ -172,13 +134,8 @@ fn tail(output: &str, lines: usize) -> (&str, bool) {
     (&output[start..], start > 0)
 }
 
-fn chosen(picker: &Picker, choices: &[Choice], cx: &App) -> Option<Choice> {
-    let label = picker.read(cx).selected_value()?;
-    choices.iter().copied().find(|c| &c.label() == label)
-}
-
-/// The findings and failed checks, one card each.
-fn evidence(brief: &Brief, cx: &App) -> Div {
+/// The findings and failed checks, one card each, with the choice for each under it.
+fn evidence(brief: &Brief, answers: &Entity<Answers>, w: &mut Window, cx: &mut App) -> Div {
     // The dialog's body is the only scroller. A scroller nested in it is a flex child that
     // shrinks below its text, which then paints over whatever follows; this column keeps
     // its height and overflows the body instead (`wiki/gotchas/gpui-scroll-content-shrink`).
@@ -201,7 +158,8 @@ fn evidence(brief: &Brief, cx: &App) -> Div {
                 .child(div().text_sm().child(SelectableText::new(
                     ("decision-finding", i),
                     finding.description.clone(),
-                ))),
+                )))
+                .child(controls(answers, i, w, cx)),
         );
     }
     for (i, check) in brief.failed.iter().enumerate() {
@@ -224,49 +182,54 @@ fn evidence(brief: &Brief, cx: &App) -> Div {
             failed = failed.child(subtle("Earlier output is on the Checks tab.", cx));
         }
         column = column.child(
-            failed.child(
-                div()
-                    .p_2()
-                    .rounded_md()
-                    .bg(cx.theme().muted)
-                    .text_xs()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(SelectableText::new(
-                        ("decision-check-log", i),
-                        if check.output.is_empty() {
-                            "No output".to_owned()
-                        } else {
-                            check.output.clone()
-                        },
-                    )),
-            ),
+            failed
+                .child(
+                    div()
+                        .p_2()
+                        .rounded_md()
+                        .bg(cx.theme().muted)
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .child(SelectableText::new(
+                            ("decision-check-log", i),
+                            if check.output.is_empty() {
+                                "No output".to_owned()
+                            } else {
+                                check.output.clone()
+                            },
+                        )),
+                )
+                .child(subtle("A failed check is always repaired.", cx))
+                .child(controls(answers, brief.findings.len() + i, w, cx)),
         );
     }
     column
 }
 
-/// Lays the decision out on `alert`: the evidence scrolls in the dialog's body, while the
-/// choice, its reason and the buttons stay in view below it. `apply` gets the choice once
-/// it has a reason and says whether the dialog closes.
+/// Lays the decision out on `alert`: the issues and the choice for each scroll in the
+/// dialog's body, while what applying does and the buttons stay in view below it. `apply`
+/// gets the resolution once every dismissal has a reason and says whether the dialog closes.
 fn form(
     alert: AlertDialog,
     brief: &Brief,
-    picker: &Picker,
-    note: &Entity<TextareaState>,
+    answers: &Entity<Answers>,
     apply: Apply,
-    cx: &App,
+    w: &mut Window,
+    cx: &mut App,
 ) -> AlertDialog {
-    let choices = brief.choices();
-    let choice = chosen(picker, &choices, cx);
-    let ready = choice.is_some() && !note.read(cx).value().trim().is_empty();
+    let resolution = answers.read(cx).resolution(cx);
+    let (label, outcome) = match &resolution {
+        Ok(resolution) => (apply_label(resolution), consequence(resolution).to_owned()),
+        Err(ix) => (
+            "Apply decision".to_owned(),
+            format!("Say why finding {} can stay as it is.", ix + 1),
+        ),
+    };
     let submit = Rc::new({
-        let (picker, note) = (picker.clone(), note.clone());
-        move |cx: &mut App| {
-            let reason = note.read(cx).value().trim().to_owned();
-            match chosen(&picker, &choices, cx) {
-                Some(choice) if !reason.is_empty() => apply(choice, reason, cx),
-                _ => false,
-            }
+        let answers = answers.clone();
+        move |cx: &mut App| match answers.read(cx).resolution(cx) {
+            Ok(resolution) => apply(resolution, cx),
+            Err(_) => false,
         }
     });
     let by_button = submit.clone();
@@ -275,24 +238,7 @@ fn form(
         .pt_3()
         .border_t_1()
         .border_color(cx.theme().border)
-        .child(
-            v_flex()
-                .gap_1()
-                .child(subtle("Decision", cx))
-                .child(Select::new(picker).w_full())
-                .children(choice.map(|c| subtle(c.consequence(!brief.failed.is_empty()), cx))),
-        )
-        .child(
-            v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_0p5()
-                        .child(subtle("Reason", cx))
-                        .child(required_mark(cx)),
-                )
-                .child(TextField::textarea(Textarea::new(note), note, cx)),
-        )
+        .child(subtle(outcome, cx))
         .child(
             DialogFooter::new()
                 .child(
@@ -306,8 +252,8 @@ fn form(
                         .debug_selector(|| "decision-apply".into())
                         .cursor_pointer()
                         .primary()
-                        .label("Apply decision")
-                        .disabled(!ready)
+                        .label(label)
+                        .disabled(resolution.is_err())
                         .on_click(move |_, window, cx| {
                             if by_button(cx) {
                                 window.close_dialog(cx);
@@ -319,7 +265,7 @@ fn form(
         .width(DIALOG_WIDTH)
         .title("Review needs a decision")
         .description(brief.summary.clone())
-        .child(evidence(brief, cx))
+        .child(evidence(brief, answers, w, cx))
         // What Enter triggers, wherever the focus is.
         .on_ok(move |_, _, cx| submit(cx))
         .footer(fields)
@@ -360,28 +306,15 @@ impl RunView {
         let id = self.id;
         let findings = r.findings().to_vec();
         let brief = Brief::read(r, review);
-        let labels: Vec<_> = brief.choices().into_iter().map(Choice::label).collect();
-        let picker = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(labels),
-                Some(IndexPath::default()),
-                w,
-                cx,
-            )
-        });
-        let note = area("", "Explain the decision. The agents will read it.", w, cx);
+        let answers = cx.new(|cx| Answers::new(brief.findings.len(), brief.failed.len(), w, cx));
         let view = cx.weak_entity();
-        let apply: Apply = Rc::new(move |choice, reason, cx| {
+        let apply: Apply = Rc::new(move |resolution, cx| {
             let result = AppState::get(cx).pipelines.clone().update(cx, |p, cx| {
                 let run = p.run(id, cx)?;
                 if run.phase() != gate || run.findings() != findings {
                     return Err("Findings changed. Reopen the decision.".into());
                 }
-                let decision = match choice {
-                    Choice::Repair => Decision::RetryGate(reason),
-                    Choice::Dismiss(index) => Decision::Dismiss(index, reason),
-                };
-                p.decide(id, decision, cx)
+                p.decide(id, Decision::Resolve(resolution), cx)
             });
             let _ = view.update(cx, |this, cx| {
                 this.error = result.err();
@@ -389,8 +322,8 @@ impl RunView {
             });
             true
         });
-        w.open_alert_dialog(cx, move |alert, _, cx| {
-            form(alert, &brief, &picker, &note, apply.clone(), cx)
+        w.open_alert_dialog(cx, move |alert, w, cx| {
+            form(alert, &brief, &answers, apply.clone(), w, cx)
         });
     }
 }

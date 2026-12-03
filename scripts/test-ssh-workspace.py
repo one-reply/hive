@@ -270,6 +270,18 @@ def smoke(root, binary, ssh, previous_helper=None):
         proc.stdin.close()
         assert proc.wait(timeout=10) == 0
 
+    if os.geteuid() != 0:
+        unreadable = repo / "unreadable"
+        unreadable.mkdir(mode=0)
+        try:
+            watch = subprocess.run(command(binary, "--watch"), input=frame(b64(repo)),
+                                   capture_output=True, timeout=10)
+            assert watch.returncode == 1 and MARKER not in watch.stdout, (
+                "incomplete recursive watch advertised readiness", watch)
+        finally:
+            unreadable.chmod(0o700)
+            unreadable.rmdir()
+
     name = "fixture.bin"
     upload = frame({"Upload": {"root": b64(repo), "directory": "", "name": b64(name)}})
     download = frame({"Download": {"root": b64(repo), "path": b64(name)}})

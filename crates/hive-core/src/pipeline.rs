@@ -12,6 +12,8 @@ mod delivery;
 pub mod draft;
 pub mod execution;
 mod feedback;
+mod gate;
+pub use gate::{Resolution, Verdict};
 mod handoff;
 pub mod images;
 mod outcome;
