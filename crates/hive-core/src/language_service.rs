@@ -295,7 +295,9 @@ impl Family {
     /// every worktree of the host: a project's own `node_modules` is not Hive's to change.
     pub fn install_command(self) -> &'static str {
         match self {
-            Self::TypeScript => "npm install --global typescript-language-server typescript",
+            // TypeScript 7 is the native port without `lib/tsserver.js`, which
+            // typescript-language-server needs; 6 is the last release that ships it.
+            Self::TypeScript => "npm install --global typescript-language-server typescript@6",
             Self::Rust => "rustup component add rust-analyzer",
         }
     }
