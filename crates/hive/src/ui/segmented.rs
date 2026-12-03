@@ -32,7 +32,7 @@ struct Track {
 /// The track carries a border because several palettes paint `muted` exactly like the card
 /// it sits on.
 pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     choices: impl IntoIterator<Item = (T, &'static str)>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
@@ -47,7 +47,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
 
 /// A [`segmented`] control with an icon before each label.
 pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     choices: impl IntoIterator<Item = (T, Lucide, &'static str)>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
@@ -64,13 +64,14 @@ pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
 /// the old choice to the new one. Until the segments have been laid out once, the chosen
 /// button raises itself instead.
 fn track<T: Copy + PartialEq + 'static>(
-    id: &'static str,
+    id: impl Into<SharedString>,
     choices: Vec<(T, Option<Lucide>, &'static str)>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
+    let id: SharedString = id.into();
     let chosen = choices.iter().position(|(choice, ..)| *choice == current);
     let state = window.use_keyed_state(SharedString::from(format!("{id}-track")), cx, |_, _| {
         Track::default()
@@ -88,7 +89,7 @@ fn track<T: Copy + PartialEq + 'static>(
         .into_iter()
         .enumerate()
         .map(|(ix, (choice, icon, label))| {
-            let hover = Hover::new((id, ix), window, cx);
+            let hover = Hover::new((id.clone(), ix), window, cx);
             let set = set.clone();
             let selected = choice == current;
             let look = if selected && target.is_some() {
@@ -96,7 +97,7 @@ fn track<T: Copy + PartialEq + 'static>(
             } else {
                 ButtonLook::Segment { selected }
             };
-            let mut button = Button::new((id, ix))
+            let mut button = Button::new((id.clone(), ix))
                 .cursor_pointer()
                 .small()
                 .label(label)
