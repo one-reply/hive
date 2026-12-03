@@ -2,7 +2,8 @@
 use gpui_kit as gpui;
 use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, TestAppContext, Window,
+    IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
+    Window,
     base::Root,
     component::{
         WindowExt as _,
@@ -114,4 +115,58 @@ function last() {
             .collect();
         assert_eq!(starts, [0, 3, 4, 5, 11]);
     });
+}
+
+struct OverlaidPane {
+    editor: Entity<EditorState>,
+}
+
+impl Render for OverlaidPane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            Editor::new(&self.editor).text_overlay(
+                div()
+                    .debug_selector(|| "overlay".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(gpui::px(10.)),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) {
+    cx.update(gpui::init);
+    let mut handle = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .searchable(true)
+                .default_value("fn main() {}")
+        });
+        handle = Some(editor.clone());
+        OverlaidPane { editor }
+    });
+    let editor = handle.unwrap();
+    let overlay_top = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("overlay")
+            .expect("the overlay must lay out")
+            .top()
+    };
+    let closed = overlay_top(cx);
+    cx.update(|_, cx| editor.update(cx, |editor, cx| editor.open_search(false, cx)));
+    let open = overlay_top(cx);
+    let text_top = cx.read(|cx| editor.read(cx).input_bounds().top());
+    assert!(
+        open > closed,
+        "the search panel pushes it down: {closed:?} -> {open:?}"
+    );
+    assert!(
+        open <= text_top,
+        "and it starts at the text area: {open:?} vs {text_top:?}"
+    );
 }

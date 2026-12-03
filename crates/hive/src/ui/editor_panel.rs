@@ -52,6 +52,8 @@ actions!(
         MoveLinesDown,
         DuplicateLinesUp,
         DuplicateLinesDown,
+        UppercaseSelection,
+        LowercaseSelection,
         SaveFile,
         CloseFile,
         OpenFileSearch,

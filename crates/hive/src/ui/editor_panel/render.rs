@@ -270,6 +270,11 @@ impl Render for EditorPanel {
                     .child(
                         Editor::new(&editor)
                             .readonly(!ready)
+                            // Against the text area, so the search panel above it stays clear.
+                            .when_some(
+                                sticky::render(&self.document, window, cx),
+                                Editor::text_overlay,
+                            )
                             .bordered(false)
                             .capable_context_menu(move |menu, offers, _, cx| {
                                 let document = menu_document.read(cx);
@@ -291,7 +296,6 @@ impl Render for EditorPanel {
                             self.package_hover.clone(),
                         ))
                     })
-                    .children(sticky::render(&self.document, window, cx))
                     .children(self.render_blame_card(window, cx))
                     .children(self.render_signature(window, cx))
                     .children(self.render_imports(window, cx))

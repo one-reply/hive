@@ -1,6 +1,7 @@
 //! Persist the next intent before a checkout, command or terminal is allowed to start.
 use super::*;
 use hive_core::pipeline::execution::{self, Work};
+use hive_core::pipeline::workspace::CheckProgress;
 use runtime::Failure;
 
 /// Whether the run has a step for Hive to start: an agent's attempt or a command of its own.
@@ -82,6 +83,9 @@ impl Pipelines {
         }
         runtime.closing.retain(|pty| !pty.is_closed());
         let closing = runtime.closing.clone();
+        // A fresh one per step: a cancelled step still finishing must not overwrite it.
+        let checks = Arc::new(CheckProgress::default());
+        runtime.checks = checks.clone();
         let work = cx.background_executor().spawn(async move {
             // A reporting agent may still have children writing while its PTY shuts down.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -91,7 +95,7 @@ impl Pipelines {
                         .into(),
                 );
             }
-            execution::advance(&run, &cancel)
+            execution::advance(&run, &cancel, &checks)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;

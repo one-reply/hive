@@ -94,7 +94,11 @@ fn multi_repo_checks_and_acceptance_use_task_worktrees_and_report_new_files() {
     }
     // The checks run before any reviewer: the red one returns only its own lane.
     assert_eq!(run.phase, Phase::Commands(0));
-    let first = checks(&run.lanes, &Cancellation::default());
+    let first = checks(
+        &run.lanes,
+        &Cancellation::default(),
+        &CheckProgress::default(),
+    );
     assert!(first[0].success);
     assert_eq!(first[1].exit_code, Some(1));
     run.command_results(first).unwrap();
@@ -108,8 +112,12 @@ fn multi_repo_checks_and_acceptance_use_task_worktrees_and_report_new_files() {
         },
     )
     .unwrap();
-    run.command_results(checks(&run.lanes, &Cancellation::default()))
-        .unwrap();
+    run.command_results(checks(
+        &run.lanes,
+        &Cancellation::default(),
+        &CheckProgress::default(),
+    ))
+    .unwrap();
     assert_eq!(run.phase, Phase::Review(0));
     run.report(
         &run.pending()[0],
@@ -310,7 +318,15 @@ fn unassigned_scripts_and_cancelled_commands_do_not_run() {
         command: "touch marker".into(),
         ..Lane::default()
     };
-    assert!(checks(std::slice::from_ref(&lane), &Cancellation::default()).is_empty());
+    let progress = CheckProgress::default();
+    assert!(
+        checks(
+            std::slice::from_ref(&lane),
+            &Cancellation::default(),
+            &progress
+        )
+        .is_empty()
+    );
     let cancel = Cancellation::default();
     cancel.cancel();
     assert!(
@@ -319,11 +335,13 @@ fn unassigned_scripts_and_cancelled_commands_do_not_run() {
                 assignment: "run".into(),
                 ..lane
             }],
-            &cancel
+            &cancel,
+            &progress
         )
         .is_empty()
     );
     assert!(!dir.0.join("marker").exists());
+    assert_eq!(progress.current(), None);
 }
 
 #[test]
@@ -811,7 +829,7 @@ fn passing_test_names_survive_a_log_longer_than_the_saved_tail() {
         ..Lane::default()
     };
     let lanes = [lane(harness.clone()), lane(format!("{harness}; exit 1"))];
-    let results = checks(&lanes, &Cancellation::default());
+    let results = checks(&lanes, &Cancellation::default(), &CheckProgress::default());
     let [passed, failed] = results.as_slice() else {
         panic!("one result per lane: {results:?}");
     };
@@ -828,6 +846,60 @@ fn passing_test_names_survive_a_log_longer_than_the_saved_tail() {
 }
 
 #[test]
+fn a_running_check_is_shown_with_its_lane_and_output_until_it_ends() {
+    let dir = Scratch::new("live-check");
+    let check = |command: &str| Lane {
+        name: "api".into(),
+        assignment: "Fix".into(),
+        worktree: dir.0.clone(),
+        command: command.into(),
+        ..Lane::default()
+    };
+    // The first lane has no work, so the check that runs is the second lane's. It waits on a
+    // FIFO, which the test opens once it has seen the output, so nothing depends on timing.
+    let lanes = [
+        Lane {
+            assignment: String::new(),
+            ..check("true")
+        },
+        check("mkfifo gate && printf 'Watch Usage' && cat gate"),
+    ];
+    let progress = CheckProgress::default();
+    let results = std::thread::scope(|scope| {
+        let running = scope.spawn(|| checks(&lanes, &Cancellation::default(), &progress));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let seen = loop {
+            let current = progress.current();
+            if current.as_ref().is_some_and(|c| !c.output.is_empty())
+                || std::time::Instant::now() > deadline
+            {
+                break current;
+            }
+            std::thread::yield_now();
+        };
+        // Opening the write end waits for `cat`; closing it ends the check.
+        drop(
+            fs::OpenOptions::new()
+                .write(true)
+                .open(dir.0.join("gate"))
+                .unwrap(),
+        );
+        (seen, running.join().unwrap())
+    });
+    let (seen, results) = results;
+    assert_eq!(
+        seen,
+        Some(RunningCheck {
+            lane: 1,
+            output: "Watch Usage".into()
+        })
+    );
+    assert_eq!(results.len(), 1);
+    assert!(results[0].success);
+    assert_eq!(progress.current(), None);
+}
+
+#[test]
 fn a_check_that_never_finishes_keeps_its_last_output() {
     let dir = Scratch::new("hung-check");
     let lane = Lane {
@@ -837,7 +909,12 @@ fn a_check_that_never_finishes_keeps_its_last_output() {
         command: "echo 'test result: ok. 1 passed'; echo 'test suite::waits_for_a_lock has been running for over 60 seconds'; echo 'still holding the lock' >&2; exec sleep 600".into(),
         ..Lane::default()
     };
-    let results = checks_within(&[lane], &Cancellation::default(), Duration::from_secs(3));
+    let results = checks_within(
+        &[lane],
+        &Cancellation::default(),
+        Duration::from_secs(3),
+        &CheckProgress::default(),
+    );
     let [hung] = results.as_slice() else {
         panic!("one result: {results:?}");
     };

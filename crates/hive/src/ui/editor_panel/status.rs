@@ -245,7 +245,7 @@ fn problems_button(
         (
             button
                 .icon(Icon::new(Lucide::CircleAlert).text_color(theme.muted_foreground))
-                .label("Problems"),
+                .accessibility_label("Problems in this worktree"),
             ButtonLook::Ghost,
             "Problems in this worktree".to_owned(),
         )

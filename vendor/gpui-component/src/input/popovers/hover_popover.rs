@@ -166,8 +166,8 @@ impl Element for Popover {
                 .occlude()
                 .p_1()
                 .text_xs()
+                // Its shadow carries the ring that edges the surface; `shadow_md` would replace it.
                 .popover_style(cx)
-                .shadow_md()
                 .max_w(max_width)
                 .max_h(max_height)
                 .overflow_y_scroll()

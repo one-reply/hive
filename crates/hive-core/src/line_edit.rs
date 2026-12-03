@@ -70,6 +70,51 @@ pub fn edit(command: Command, path: &Path, text: &str, selection: Range<usize>) 
     })
 }
 
+/// The letter case [`change_case`] converts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    /// `str::to_uppercase`.
+    Upper,
+    /// `str::to_lowercase`.
+    Lower,
+}
+
+/// Converts the selection, or the word at an empty one, to `case`. A selection stays on the
+/// converted text, which may change length (`ß` becomes `SS`); a caret stays where it was.
+/// `None` when nothing would change.
+pub fn change_case(
+    case: Case,
+    text: &str,
+    selection: Range<usize>,
+    family: crate::completion::Family,
+) -> Option<Edit> {
+    let range = if selection.is_empty() {
+        crate::completion::word_range(text, selection.start, family)?
+    } else {
+        selection.clone()
+    };
+    let original = text.get(range.clone())?;
+    let converted = match case {
+        Case::Upper => original.to_uppercase(),
+        Case::Lower => original.to_lowercase(),
+    };
+    if converted == original {
+        return None;
+    }
+    let end = range.start + converted.len();
+    let selection = if selection.is_empty() {
+        let caret = selection.start.min(end);
+        caret..caret
+    } else {
+        range.start..end
+    };
+    Some(Edit {
+        range,
+        text: converted,
+        selection,
+    })
+}
+
 fn line_start(text: &str, offset: usize) -> usize {
     text[..offset].rfind('\n').map_or(0, |n| n + 1)
 }
@@ -229,6 +274,45 @@ mod tests {
         let mut output = source.to_owned();
         output.replace_range(edit.range, &edit.text);
         (output, edit.selection)
+    }
+
+    #[test]
+    fn change_case_converts_the_selection_or_the_word_at_the_caret() {
+        use crate::completion::Family;
+        let convert = |case, source: &str, selection: Range<usize>| {
+            let edit = change_case(case, source, selection, Family::Script)?;
+            let mut output = source.to_owned();
+            output.replace_range(edit.range, &edit.text);
+            Some((output, edit.selection))
+        };
+        let source = "const { BRONZE_TOKEN_new } = cfg;";
+        let token = 8..24;
+        assert_eq!(
+            convert(Case::Upper, source, token.clone()),
+            Some(("const { BRONZE_TOKEN_NEW } = cfg;".into(), token.clone()))
+        );
+        assert_eq!(
+            convert(Case::Lower, source, token.clone()),
+            Some(("const { bronze_token_new } = cfg;".into(), token))
+        );
+        assert_eq!(
+            convert(Case::Lower, source, 12..12),
+            Some(("const { bronze_token_new } = cfg;".into(), 12..12)),
+            "a caret converts its word and stays put"
+        );
+        assert_eq!(
+            convert(Case::Upper, "straße x", 0..7),
+            Some(("STRASSE x".into(), 0..7)),
+            "the selection covers the longer result"
+        );
+        assert_eq!(convert(Case::Upper, "ABC", 0..3), None, "already upper");
+        assert_eq!(
+            convert(Case::Upper, "a  b", 2..2),
+            None,
+            "no word at the caret"
+        );
+        assert_eq!(convert(Case::Upper, "β", 1..1), None, "not a char boundary");
+        assert_eq!(convert(Case::Upper, "ab", 1..9), None, "out of range");
     }
 
     #[test]

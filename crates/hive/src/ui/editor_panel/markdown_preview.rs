@@ -27,13 +27,15 @@ pub(super) fn render(document: &Entity<Document>, cx: &App) -> impl IntoElement 
         .selectable(true)
         .image_source(move |uri| image(uri, image_root.as_deref(), &image_document))
         .on_link_click(move |link, _, _, cx| follow(link, &link_target, &link_document, cx))
-        .size_full();
+        .size_full()
+        // On the view, not around it: its scrollbar overlays the view's padding box, so the
+        // track lands in this margin instead of over code blocks and text.
+        .px(PADDING_X);
     div()
         .id("markdown-preview")
         .flex_1()
         .min_h_0()
         .min_w_0()
-        .px(PADDING_X)
         .py(PADDING_Y)
         .child(view)
 }

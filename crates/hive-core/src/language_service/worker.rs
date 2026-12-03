@@ -89,7 +89,8 @@ pub(super) fn run(
 }
 
 /// Why the server of this session stopped, as the user is told. A program the shell could not
-/// find is [`Error::NotInstalled`]; anything else is a failure that a new process may not repeat.
+/// find, or a server that found no runtime it needs, is [`Error::NotInstalled`]; anything else
+/// is a failure that a new process may not repeat.
 fn stopped_server(
     host: &Host,
     root: &Path,
@@ -98,13 +99,19 @@ fn stopped_server(
     output: Option<String>,
     ended: Option<ExitStatus>,
 ) -> Error {
+    let not_installed = |output: String| Error::NotInstalled {
+        host: host.clone(),
+        root: root.into(),
+        family,
+        output,
+    };
     if super::process::is_not_installed(ended) {
-        return Error::NotInstalled {
-            host: host.clone(),
-            root: root.into(),
-            family,
-            output: output.unwrap_or_else(|| format!("{} was not found", family.server())),
-        };
+        return not_installed(
+            output.unwrap_or_else(|| format!("{} was not found", family.server())),
+        );
+    }
+    if let Some(message) = missing_runtime(family, &error) {
+        return not_installed(message.to_owned());
     }
     let message = match output {
         Some(output) => format!("{family:?}: {error}: {output}"),
@@ -114,6 +121,20 @@ fn stopped_server(
         host: host.clone(),
         root: root.into(),
         message,
+    }
+}
+
+/// The server's own words when it declined `initialize` because a runtime it loads is missing:
+/// typescript-language-server without a `typescript` that ships `tsserver.js`. Only the
+/// `initialize` reply ends a session with [`Error::Request`]; later replies go to their callers.
+fn missing_runtime(family: Family, error: &Error) -> Option<&str> {
+    match (family, error) {
+        (Family::TypeScript, Error::Request { message, .. })
+            if message.contains("Could not find a valid TypeScript installation") =>
+        {
+            Some(message)
+        }
+        _ => None,
     }
 }
 
@@ -487,6 +508,45 @@ mod tests {
             assert!(
                 matches!(&error, Error::Session { message, .. } if message.ends_with(": panic")),
                 "{ended:?}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_typescript_server_without_typescript_is_reported_as_not_installed() {
+        use std::os::unix::process::ExitStatusExt;
+        // Captured from typescript-language-server 6.1.0 with only TypeScript 7 installed.
+        let message = "Request initialize failed with message: Could not find a valid \
+            TypeScript installation. Please ensure that the \"typescript\" dependency is \
+            installed in the workspace or that a valid `tsserver.path` is specified. Exiting.";
+        let stop = |family: Family, message: &str| {
+            stopped_server(
+                &Host::Local,
+                Path::new("/work"),
+                family,
+                Error::Request {
+                    code: -32603,
+                    message: message.into(),
+                },
+                None,
+                Some(ExitStatus::from_raw(1 << 8)),
+            )
+        };
+        let Error::NotInstalled { family, output, .. } = stop(Family::TypeScript, message) else {
+            panic!("a missing typescript is something to install");
+        };
+        assert_eq!((family, output.as_str()), (Family::TypeScript, message));
+        for (family, message) in [
+            (
+                Family::TypeScript,
+                "Request initialize failed with message: boom",
+            ),
+            (Family::Rust, message),
+        ] {
+            let error = stop(family, message);
+            assert!(
+                matches!(error, Error::Session { .. }),
+                "{family:?}: {error}"
             );
         }
     }

@@ -38,7 +38,12 @@ pub enum Work {
 
 /// Prepare and inspect the checkouts, run a check, or release the pending attempts to their owner.
 /// The caller persists the intent before entering and the result before the next step.
-pub fn advance(run: &Run, cancel: &Cancellation) -> Result<Work, String> {
+/// `checks` names the required check running meanwhile, for whoever shows the run.
+pub fn advance(
+    run: &Run,
+    cancel: &Cancellation,
+    checks: &workspace::CheckProgress,
+) -> Result<Work, String> {
     if let Some(folder) = run.test_folder() {
         return prepare_test_folder(run, folder).map(|()| Work::Dispatch);
     }
@@ -76,9 +81,9 @@ pub fn advance(run: &Run, cancel: &Cancellation) -> Result<Work, String> {
     }
     if matches!(run.phase(), Phase::Commands(_)) {
         let before = workspace::revision(id, run.lanes(), cancel).map_err(|e| e.to_string())?;
-        let checks = workspace::checks(run.lanes(), cancel);
+        let results = workspace::checks(run.lanes(), cancel, checks);
         let after = workspace::revision(id, run.lanes(), cancel).map_err(|e| e.to_string())?;
-        return Ok(Work::Checked(checks, (before == after).then_some(after)));
+        return Ok(Work::Checked(results, (before == after).then_some(after)));
     }
     Ok(Work::Dispatch)
 }

@@ -3,7 +3,7 @@ use crate::state::documents::Indentation;
 use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow};
 use gpui_kit::component::input::{Escape, Redo, SelectAll, Undo};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use hive_core::line_edit::Command;
+use hive_core::line_edit::{Case, Command};
 
 pub(super) fn bind(body: Stateful<Div>, cx: &mut Context<EditorPanel>) -> Stateful<Div> {
     body.on_action(cx.listener(|this, _: &SelectNextOccurrence, _, cx| {
@@ -26,6 +26,21 @@ pub(super) fn bind(body: Stateful<Div>, cx: &mut Context<EditorPanel>) -> Statef
     }))
     .on_action(cx.listener(|this, _: &DuplicateLinesDown, w, cx| {
         this.apply_line_edit(Command::DuplicateDown, w, cx)
+    }))
+    .on_action(cx.listener(|this, _: &UppercaseSelection, w, cx| {
+        this.document
+            .update(cx, |d, cx| d.change_case(Case::Upper, w, cx));
+    }))
+    .on_action(cx.listener(|this, _: &LowercaseSelection, w, cx| {
+        this.document
+            .update(cx, |d, cx| d.change_case(Case::Lower, w, cx));
+    }))
+    // Bubbles here only after the editor found nothing of its own to dismiss (a menu,
+    // extra cursors, an inline suggestion), so those still go first.
+    .on_action(cx.listener(|this, _: &Escape, _, cx| {
+        if !this.document.update(cx, |d, cx| d.close_search(cx)) {
+            cx.propagate();
+        }
     }))
     .capture_action(cx.listener(|this, _: &AddCursorAbove, _, cx| {
         this.document

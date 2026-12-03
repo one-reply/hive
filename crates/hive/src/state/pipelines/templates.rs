@@ -1,6 +1,6 @@
 //! Template drafts outlive project switches and may be open in two projects at once.
 use super::*;
-use hive_core::pipeline::{Library, unique_name};
+use hive_core::pipeline::{Library, copy_name};
 
 impl Pipelines {
     pub(crate) fn duplicate_template(
@@ -11,8 +11,8 @@ impl Pipelines {
         let library = &self.store.read(cx).state.pipelines;
         library.template_index(source)?;
         let mut copy = source.clone();
-        copy.name = unique_name(
-            &format!("{} copy", source.name),
+        copy.name = copy_name(
+            &source.name,
             library.templates.iter().map(|t| t.name.as_str()),
         );
         self.save_template(None, copy.clone(), cx)?;
