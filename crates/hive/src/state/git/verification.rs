@@ -30,7 +30,7 @@ impl Git {
         let Some(target) = self.target.clone().filter(|t| self.unverified.contains(t)) else {
             return;
         };
-        if !self.busy.insert(target.clone()) {
+        if self.operations.contains_key(&target) {
             return;
         }
         let action = self.interrupted_actions.get(&target).cloned().flatten();
@@ -42,7 +42,7 @@ impl Git {
                 .spawn(async move { git::verification::inspect(&t.host, &t.path, action.as_ref()) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy.remove(&task_target);
+                this.operations.remove(&task_target);
                 match result {
                     Ok(report) => {
                         this.inspected.insert(task_target.clone());

@@ -37,7 +37,7 @@ gpui-kit = { version = "0.9", features = [
 gpui-pre = "=0.3.11"
 # Compare editor snapshots in constant time using the rope already linked by GPUI.
 ropey = { version = "=2.0.0-beta.1", default-features = false }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 # Official MCP lifecycle, JSON-RPC validation and cancellation; only the window-less app mode.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
@@ -76,6 +76,8 @@ tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 # Already built for tree-sitter; hive-core's content search compiles queries with it.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
+# Use regex's own replacement parser to budget capture expansion before allocating it.
+regex-automata = { version = "0.4", default-features = false, features = ["alloc"] }
 # Use the search engine's Unicode case-folding table for literal editor selections of any length.
 regex-syntax = { version = "0.8", default-features = false, features = ["unicode-case"] }
 # Same version gpui-component uses for its DefinitionProvider contract.

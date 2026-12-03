@@ -3071,6 +3071,7 @@ dependencies = [
  "notify 9.0.0",
  "polling",
  "regex",
+ "regex-automata",
  "regex-syntax",
  "resvg 0.46.0",
  "rustix",

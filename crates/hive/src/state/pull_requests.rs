@@ -81,11 +81,9 @@ pub(crate) struct PullRequests {
     _poll: Task<()>,
     refresh_generations: HashMap<Provider, u64>,
     retry: HashSet<Key>,
-    /// Worktrees whose request is being opened right now.
-    opening: HashSet<Key>,
     /// What the user wrote for a request that has not been opened yet.
     drafts: HashMap<Key, Draft>,
-    /// The work behind `opening`; a worktree's entry is replaced by its next request.
+    /// One task per worktree while its request is being opened.
     requests: HashMap<Key, Task<()>>,
 }
 impl PullRequests {
@@ -208,7 +206,6 @@ impl PullRequests {
             _poll: poll,
             refresh_generations: HashMap::new(),
             retry: HashSet::new(),
-            opening: HashSet::new(),
             drafts: HashMap::new(),
             requests: HashMap::new(),
         }
@@ -290,7 +287,6 @@ mod tests {
             _poll: gpui_kit::Task::ready(()),
             refresh_generations: Default::default(),
             retry: Default::default(),
-            opening: Default::default(),
             drafts: Default::default(),
             requests: Default::default(),
         });

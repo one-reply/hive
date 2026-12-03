@@ -95,7 +95,7 @@ impl Git {
         hunk: Option<(DiffRequest, std::sync::Arc<FileDiff>, usize)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.unverified.contains(&target) || !self.busy.insert(target.clone()) {
+        if self.unverified.contains(&target) || self.operations.contains_key(&target) {
             return false;
         }
         if self.target.as_ref() == Some(&target) {
@@ -137,7 +137,7 @@ impl Git {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy.remove(&target);
+                this.operations.remove(&target);
                 this.stops.remove(&target);
                 let (result, synced) = match result {
                     Ok(synced) => (Ok(()), synced),

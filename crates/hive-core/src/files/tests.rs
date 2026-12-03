@@ -26,6 +26,30 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn polling_shares_an_unchanged_snapshot_and_reads_changes_after_the_first_chunk() {
+    let f = Fixture::new();
+    let relative = Path::new("source.txt");
+    let path = f.0.join(relative);
+    let mut bytes = vec![b'a'; 128 * 1024];
+    fs::write(&path, &bytes).unwrap();
+    let base = f.read("source.txt").unwrap();
+    let cancellation = crate::command::Cancellation::default();
+    let access = Access::new(&Host::Local, &cancellation);
+    let poll = || access.read_snapshot(&f.0, relative, Some(&base));
+
+    assert!(Arc::ptr_eq(&base.raw, &poll().unwrap().raw));
+    *bytes.last_mut().unwrap() = b'b';
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(poll().unwrap().bytes(), bytes);
+    fs::write(&path, &bytes[..12]).unwrap();
+    assert_eq!(poll().unwrap().bytes(), &bytes[..12]);
+    fs::write(&path, [0xff]).unwrap();
+    assert!(matches!(poll(), Err(FileError::Unsupported { .. })));
+    fs::remove_file(&path).unwrap();
+    assert!(matches!(poll(), Err(FileError::Io { .. })));
+}
+
+#[test]
 fn preserves_bom_crlf_permissions_and_missing_final_newline() {
     let f = Fixture::new();
     let path = f.0.join("code.rs");

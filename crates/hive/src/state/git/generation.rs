@@ -22,7 +22,7 @@ impl Git {
         cx: &mut Context<Self>,
         generator: impl FnOnce(&Cancellation) -> Result<String, commit_message::Error> + Send + 'static,
     ) {
-        if self.is_busy_at(&target) || !self.busy.insert(target.clone()) {
+        if self.is_busy_at(&target) {
             return;
         }
         self._refresh = None;
@@ -39,7 +39,7 @@ impl Git {
                 .spawn(async move { generator(&cancellation) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.busy.remove(&target);
+                this.operations.remove(&target);
                 this.generations.remove(&target);
                 match result {
                     Ok(message) => {
@@ -78,7 +78,6 @@ impl Git {
         cancellation.cancel();
         // The worktree was busy with the generation alone, so this is its task.
         self.operations.remove(target);
-        self.busy.remove(target);
         if self.target.as_ref() == Some(target) {
             self.refresh(true, cx);
         }
@@ -158,6 +157,7 @@ mod tests {
         git.read_with(cx, |git, _| {
             assert!(!git.is_generating() && !git.can_stop());
             assert_eq!(git.draft(&target), "second attempt");
+            assert!(git.operations.is_empty());
         });
         let _ = std::fs::remove_dir_all(&repo);
     }

@@ -368,7 +368,10 @@ fn query_tolerates_missing_fields() {
 }
 
 fn replaced(query: &Query, text: &str, replacement: &str) -> (String, usize) {
-    let edits = Matcher::new(query).unwrap().replacements(text, replacement);
+    let edits = Matcher::new(query)
+        .unwrap()
+        .replacements(text, replacement, usize::MAX, usize::MAX)
+        .unwrap();
     (apply_replacements(text, &edits), edits.len())
 }
 
@@ -412,4 +415,90 @@ fn empty_matches_and_whole_word_misses_are_left_alone() {
         ("dog concat cat_".into(), 1)
     );
     assert_eq!(replaced(&literal("zz"), "", "y"), (String::new(), 0));
+}
+
+#[test]
+fn unchanged_output_needs_no_review_budget_even_across_match_boundaries() {
+    let matcher = Matcher::new(&Query {
+        regex: true,
+        ..literal("aaa|a")
+    })
+    .unwrap();
+    // Two individually different edits still produce the original four bytes.
+    assert!(matcher.replacements("aaaa", "aa", 0, 0).unwrap().is_empty());
+    assert!(
+        matcher
+            .replacements("aaaa!", "aa", 1, 0)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        matcher.replacements("aaaaa", "aa", 1, 20),
+        Err(Error::ReplaceLimit)
+    ));
+}
+
+#[test]
+fn changed_output_counts_identical_matches_and_the_unmatched_tail() {
+    let matcher = Matcher::new(&literal("x")).unwrap();
+    assert!(matches!(
+        matcher.replacements("xX.", "x", 1, 3),
+        Err(Error::ReplaceLimit)
+    ));
+    assert!(matches!(
+        matcher.replacements("xX.", "x", 2, 2),
+        Err(Error::ReplaceLimit)
+    ));
+    let edits = matcher.replacements("xX.", "x", 2, 3).unwrap();
+    assert_eq!(edits.len(), 2);
+    assert_eq!(apply_replacements("xX.", &edits), "xx.");
+}
+
+#[test]
+fn capture_expansion_obeys_the_byte_budget_and_regex_interpolation_rules() {
+    let query = Query {
+        regex: true,
+        ..literal(r"(?<word>é+)(?<optional>!)?")
+    };
+    let matcher = Matcher::new(&query).unwrap();
+    let text = format!("{} ét é!", "é".repeat(1024));
+    for replacement in [
+        "${word}${1}$$${missing}$0",
+        "${optional}|${unknown}|$2",
+        "$1suffix ${1}suffix ${oops $${word} $$$1",
+        "$0",
+    ] {
+        let expected = matcher.regex.replace_all(&text, replacement);
+        let edits = matcher
+            .replacements(&text, replacement, 3, expected.len())
+            .unwrap();
+        assert_eq!(apply_replacements(&text, &edits), expected, "{replacement}");
+        let below_budget = matcher.replacements(&text, replacement, 3, expected.len() - 1);
+        if expected == text {
+            assert!(below_budget.unwrap().is_empty());
+        } else {
+            assert!(matches!(below_budget, Err(Error::ReplaceLimit)));
+        }
+    }
+}
+
+#[test]
+fn the_whole_match_reference_is_an_identity_only_in_regex_mode() {
+    let query = literal("x");
+    let regex = Matcher::new(&Query {
+        regex: true,
+        ..query.clone()
+    })
+    .unwrap();
+    let literal = Matcher::new(&query).unwrap();
+    for replacement in ["$0", "${0}"] {
+        assert!(
+            regex
+                .replacements("xX", replacement, 0, 0)
+                .unwrap()
+                .is_empty()
+        );
+        let edits = literal.replacements("xX", replacement, 2, 10).unwrap();
+        assert_eq!(apply_replacements("xX", &edits), replacement.repeat(2));
+    }
 }
