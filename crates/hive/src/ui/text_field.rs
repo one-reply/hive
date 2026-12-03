@@ -100,7 +100,6 @@ impl RenderOnce for TextField {
         );
         let scrollbar = self.scrollbar.map(|build| build(self.key, window, cx));
         let theme = cx.theme();
-        let resting = theme.input.mix_oklab(theme.foreground, BORDER_CONTRAST);
         let accent = if self.invalid {
             theme.danger
         } else {
@@ -109,7 +108,7 @@ impl RenderOnce for TextField {
         let border = if self.invalid {
             theme.danger
         } else {
-            resting.mix_oklab(accent, t)
+            frame_border(theme.input, theme.foreground, accent, t)
         };
         let ring = accent.alpha(RING_OPACITY * t);
         let radius = theme.radius;
@@ -141,6 +140,14 @@ impl RenderOnce for TextField {
                 )
             })
     }
+}
+
+/// The frame's border at focus progress `t`: the resting border at 0, `accent` at 1. The
+/// resting border is `input` moved [`BORDER_CONTRAST`] of the way towards `foreground`.
+/// `mix_oklab` weighs its receiver, so each mix starts from the color the factor measures.
+fn frame_border(input: Hsla, foreground: Hsla, accent: Hsla, t: f32) -> Hsla {
+    let resting = foreground.mix_oklab(input, BORDER_CONTRAST);
+    accent.mix_oklab(resting, t)
 }
 
 /// The editor's scroll geometry from its latest prepaint. The editor reports it through its
@@ -202,4 +209,28 @@ fn frame_scrollbar<M: InputModeKind>(
     Scrollbar::vertical(&scroll)
         .id(("text-field-scrollbar", key))
         .viewport_from_layout()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BORDER_CONTRAST, frame_border};
+    use gpui_kit::{Hsla, hsla};
+
+    fn close(a: Hsla, b: Hsla) -> bool {
+        let near = |x: f32, y: f32| (x - y).abs() < 0.02;
+        near(a.l, b.l) && near(a.s, b.s) && near(a.a, b.a) && (a.s < 0.02 || near(a.h, b.h))
+    }
+
+    #[test]
+    fn a_resting_field_keeps_a_border_near_input_and_focus_turns_it_to_the_accent() {
+        let input = hsla(0., 0., 0.25, 1.);
+        let foreground = hsla(0., 0., 0.95, 1.);
+        let ring = hsla(0.6, 0.8, 0.55, 1.);
+        let resting = frame_border(input, foreground, ring, 0.);
+        // A little lighter than the input, nowhere near the foreground, and not the accent.
+        assert!(resting.l > input.l, "{resting:?}");
+        assert!(resting.l < input.l + (foreground.l - input.l) * 2. * BORDER_CONTRAST);
+        assert!(resting.s < 0.02, "{resting:?}");
+        assert!(close(frame_border(input, foreground, ring, 1.), ring));
+    }
 }

@@ -845,6 +845,23 @@ fn passing_test_names_survive_a_log_longer_than_the_saved_tail() {
     assert!(failed.passed.is_empty());
 }
 
+/// Lets a command blocked in `cat gate` go on: opening the write end without blocking fails
+/// until `cat` opens the read end, and closing it gives `cat` its end of file. Stops trying
+/// once the command has `ended` some other way, so a failed check cannot hang the test.
+fn release(gate: &std::path::Path, ended: impl Fn() -> bool) {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    while !ended() {
+        let writer = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(gate);
+        if writer.is_ok() {
+            return;
+        }
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn a_running_check_is_shown_with_its_lane_and_output_until_it_ends() {
     let dir = Scratch::new("live-check");
@@ -856,34 +873,29 @@ fn a_running_check_is_shown_with_its_lane_and_output_until_it_ends() {
         ..Lane::default()
     };
     // The first lane has no work, so the check that runs is the second lane's. It waits on a
-    // FIFO, which the test opens once it has seen the output, so nothing depends on timing.
+    // FIFO that the test releases once it has seen the output, so nothing depends on timing:
+    // the test waits for the output or for the check to end, never for a clock.
+    let gate = dir.0.join("gate");
+    let made = std::process::Command::new("mkfifo").arg(&gate).status();
+    assert!(made.is_ok_and(|status| status.success()));
     let lanes = [
         Lane {
             assignment: String::new(),
             ..check("true")
         },
-        check("mkfifo gate && printf 'Watch Usage' && cat gate"),
+        check("printf 'Watch Usage' && cat gate"),
     ];
     let progress = CheckProgress::default();
     let results = std::thread::scope(|scope| {
         let running = scope.spawn(|| checks(&lanes, &Cancellation::default(), &progress));
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let seen = loop {
             let current = progress.current();
-            if current.as_ref().is_some_and(|c| !c.output.is_empty())
-                || std::time::Instant::now() > deadline
-            {
+            if current.as_ref().is_some_and(|c| !c.output.is_empty()) || running.is_finished() {
                 break current;
             }
             std::thread::yield_now();
         };
-        // Opening the write end waits for `cat`; closing it ends the check.
-        drop(
-            fs::OpenOptions::new()
-                .write(true)
-                .open(dir.0.join("gate"))
-                .unwrap(),
-        );
+        release(&gate, || running.is_finished());
         (seen, running.join().unwrap())
     });
     let (seen, results) = results;
