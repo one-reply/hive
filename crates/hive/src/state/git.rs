@@ -134,7 +134,6 @@ pub(crate) struct Git {
     review_notes: HashMap<Target, Vec<git::review_notes::Note>>,
     failures: HashMap<Target, String>,
     operations: HashMap<Target, Task<()>>,
-    busy: std::collections::HashSet<Target>,
     /// Worktrees a confirmation is being prepared for.
     preparing: std::collections::HashSet<Target>,
     unverified: std::collections::HashSet<Target>,
@@ -210,7 +209,6 @@ impl Git {
             review_notes: HashMap::new(),
             failures: HashMap::new(),
             operations: HashMap::new(),
-            busy: Default::default(),
             preparing: Default::default(),
             unverified: Default::default(),
             inspected: Default::default(),
@@ -339,7 +337,9 @@ impl Git {
     }
 
     pub(crate) fn is_running(&self) -> bool {
-        self.target.as_ref().is_some_and(|t| self.busy.contains(t))
+        self.target
+            .as_ref()
+            .is_some_and(|t| self.operations.contains_key(t))
     }
 
     /// Whether what runs on the active worktree is something the user can stop: a mutation
@@ -373,7 +373,7 @@ impl Git {
         self.target.as_ref().is_some_and(|t| self.is_busy_at(t))
     }
     pub(crate) fn is_busy_at(&self, target: &Target) -> bool {
-        self.busy.contains(target)
+        self.operations.contains_key(target)
             || self.unverified.contains(target)
             || self.preparing.contains(target)
     }
@@ -461,7 +461,7 @@ impl Git {
         if self.has_no_repository() {
             return;
         }
-        if self.loading || self.target.as_ref().is_some_and(|t| self.busy.contains(t)) {
+        if self.loading || self.is_running() {
             self.pending_refresh = Some(self.pending_refresh.unwrap_or(false) || force);
             return;
         }
@@ -658,6 +658,25 @@ mod tests {
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let git = cx.new(|cx| Git::new(projects.clone(), cx));
         (projects, git)
+    }
+
+    #[gpui::test]
+    fn finished_worktrees_release_their_mutation_tasks(cx: &mut TestAppContext) {
+        let (_, git) = source_control(cx);
+        git.update(cx, |git, cx| {
+            for i in 0..128 {
+                let target = Target {
+                    host: Host::Local,
+                    project: "/unused".into(),
+                    path: format!("/unused/{i}").into(),
+                };
+                // Empty staging completes without spawning Git.
+                git.perform_at(target, hive_core::git::changes::Action::Stage(vec![]), cx);
+            }
+            assert_eq!(git.operations.len(), 128);
+        });
+        cx.run_until_parked();
+        git.read_with(cx, |git, _| assert_eq!(git.operations.len(), 0));
     }
 
     #[gpui::test]
@@ -971,6 +990,7 @@ mod tests {
         git.update(cx, |git, cx| {
             let report = git.error.clone().unwrap_or_default();
             assert!(git.result_inspected(), "{report}");
+            assert!(git.operations.is_empty());
             assert!(report.contains("A rebase is unfinished"), "{report}");
             git.acknowledge_outcome(cx);
             assert!(!git.needs_verification());

@@ -98,10 +98,15 @@ impl Document {
         }
         self.loading = true;
         let (target, path) = (self.target.clone(), self.path.clone());
+        let previous = self.conflict.as_ref().or(self.base.as_ref()).cloned();
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             let result =
                 crate::state::file_io::run(cx.background_executor().clone(), move |cancellation| {
-                    files::Access::new(&target.host, cancellation).read(&target.path, &path)
+                    files::Access::new(&target.host, cancellation).read_snapshot(
+                        &target.path,
+                        &path,
+                        previous.as_ref(),
+                    )
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -121,8 +126,9 @@ impl Document {
         cx: &mut Context<Self>,
     ) {
         self.missing = false;
-        let text = self.dirty.then(|| self.text(cx));
-        match disk_update(self.base.as_ref(), text.as_deref(), &snapshot) {
+        match disk_update(self.base.as_ref(), &snapshot, || {
+            self.dirty.then(|| self.text(cx))
+        }) {
             DiskUpdate::Reload => self.install(snapshot, window, cx),
             DiskUpdate::MatchesBuffer => {
                 self.error = None;
@@ -287,13 +293,17 @@ enum DiskUpdate {
     Conflict,
 }
 
-fn disk_update(base: Option<&Snapshot>, dirty_text: Option<&str>, disk: &Snapshot) -> DiskUpdate {
+fn disk_update(
+    base: Option<&Snapshot>,
+    disk: &Snapshot,
+    dirty_text: impl FnOnce() -> Option<String>,
+) -> DiskUpdate {
     if base == Some(disk) {
         return DiskUpdate::Unchanged;
     }
-    match dirty_text {
+    match dirty_text() {
         None => DiskUpdate::Reload,
-        Some(text) if disk.matches(text) => DiskUpdate::MatchesBuffer,
+        Some(text) if disk.matches(&text) => DiskUpdate::MatchesBuffer,
         Some(_) => DiskUpdate::Conflict,
     }
 }
@@ -387,18 +397,23 @@ mod tests {
     fn disk_refresh_preserves_unsaved_svg_and_recognizes_external_save() {
         let old = Snapshot::parse(Path::new("a.svg"), b"<svg/>").unwrap();
         let external = Snapshot::parse(Path::new("a.svg"), b"<svg width=\"10\"/>").unwrap();
-        assert_eq!(disk_update(None, None, &old), DiskUpdate::Reload);
-        assert_eq!(disk_update(Some(&old), None, &external), DiskUpdate::Reload);
+        assert_eq!(disk_update(None, &old, || None), DiskUpdate::Reload);
         assert_eq!(
-            disk_update(Some(&old), Some("mine"), &external),
+            disk_update(Some(&old), &external, || None),
+            DiskUpdate::Reload
+        );
+        assert_eq!(
+            disk_update(Some(&old), &external, || Some("mine".into())),
             DiskUpdate::Conflict
         );
         assert_eq!(
-            disk_update(Some(&old), Some("mine"), &old),
+            disk_update(Some(&old), &old, || panic!(
+                "unchanged disk should not copy the editor buffer"
+            )),
             DiskUpdate::Unchanged
         );
         assert_eq!(
-            disk_update(Some(&old), Some(&external.text()), &external),
+            disk_update(Some(&old), &external, || Some(external.text())),
             DiskUpdate::MatchesBuffer
         );
     }

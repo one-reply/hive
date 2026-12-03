@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod content_search;
@@ -126,10 +127,10 @@ pub(super) fn unsupported(path: &Path, reason: &'static str) -> FileError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     #[serde(deserialize_with = "snapshot_raw")]
-    raw: String,
+    raw: Arc<str>,
 }
 
-fn snapshot_raw<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+fn snapshot_raw<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Arc<str>, D::Error> {
     let raw = String::deserialize(deserializer)?;
     Snapshot::parse(Path::new("snapshot"), raw.as_bytes())
         .map(|snapshot| snapshot.raw)
@@ -144,7 +145,7 @@ impl Snapshot {
     /// Parse bounded UTF-8 source bytes, preserving their exact disk representation.
     pub fn parse(path: &Path, bytes: &[u8]) -> Result<Self, FileError> {
         document_text(path, bytes).map(|raw| Self {
-            raw: raw.to_owned(),
+            raw: Arc::from(raw),
         })
     }
 
@@ -251,25 +252,20 @@ pub(super) fn resolve_within(root: &Path, relative: &Path) -> Result<PathBuf, Fi
 
 /// Read a regular UTF-8 document without lossy decoding or unbounded allocation.
 pub fn read(host: &Host, root: &Path, relative: &Path) -> Result<Snapshot, FileError> {
-    if !host.is_local() {
-        return crate::remote::read(
-            host,
-            root,
-            relative,
-            &crate::command::Cancellation::default(),
-        );
-    }
-    let path = resolve(host, root, relative)?;
-    read_path(&path)
+    Access::new(host, &crate::command::Cancellation::default()).read(root, relative)
 }
 
-fn read_path(path: &Path) -> Result<Snapshot, FileError> {
-    let bytes = read_bytes(
+fn read_path(path: &Path, previous: Option<&Snapshot>) -> Result<Snapshot, FileError> {
+    let bytes = read_bytes_reusing(
         path,
         MAX_FILE_BYTES,
         "files larger than 1 MiB are not supported",
+        previous.map(Snapshot::bytes),
     )?;
-    Snapshot::parse(path, &bytes)
+    match (bytes, previous) {
+        (Cow::Borrowed(_), Some(previous)) => Ok(previous.clone()),
+        (bytes, _) => Snapshot::parse(path, &bytes),
+    }
 }
 
 pub(super) fn read_bytes(
@@ -372,7 +368,7 @@ pub fn save(
             "the edited text exceeds the document limits",
         ));
     }
-    if read_path(&path)? != *expected {
+    if read_path(&path, Some(expected))? != *expected {
         return Err(FileError::Conflict(path));
     }
     let metadata = fs::metadata(&path).map_err(|e| io_error("read permissions", &path, e))?;
@@ -380,12 +376,13 @@ pub fn save(
         return Err(unsupported(&path, "the file is read-only"));
     }
     atomic_write(&path, raw.as_bytes(), Some(metadata.permissions()), || {
-        if resolve(host, root, relative)? != path || read_path(&path)? != *expected {
+        if resolve(host, root, relative)? != path || read_path(&path, Some(expected))? != *expected
+        {
             return Err(FileError::Conflict(path.clone()));
         }
         Ok(())
     })?;
-    Ok(Snapshot { raw })
+    Ok(Snapshot { raw: raw.into() })
 }
 
 pub(super) fn atomic_write(

@@ -420,10 +420,10 @@ fn reviewed_paths_list_committed_uncommitted_new_and_renamed_files() {
     git(&lane.worktree, &["mv", "contract", "agreement"]);
     write("src/unstaged.rs");
     git(&lane.worktree, &["add", "src/unstaged.rs"]);
-    write("notes/todo.md");
-    let lanes = std::slice::from_ref(&lane);
-    let (_, trees) = reviewed_trees(1, lanes, &Cancellation::default()).unwrap();
-    let mut paths = reviewed_paths(1, lanes, &trees).unwrap();
+    write("notes/with\nnewline\t.md");
+    let lanes = [lane.clone(), lane];
+    let (_, trees) = reviewed_trees(1, &lanes, &Cancellation::default()).unwrap();
+    let mut paths = reviewed_paths(1, &lanes, &trees).unwrap();
     paths.sort();
     assert_eq!(
         paths,
@@ -431,11 +431,41 @@ fn reviewed_paths_list_committed_uncommitted_new_and_renamed_files() {
             "agreement",
             "contract",
             "crates/auth/token.rs",
-            "notes/todo.md",
+            "notes/with\nnewline\t.md",
             "src/unstaged.rs",
         ]
     );
-    assert!(reviewed_paths(1, lanes, &[]).is_err());
+    assert!(reviewed_paths(1, &lanes, &[]).is_err());
+}
+
+#[test]
+fn review_conditions_read_tree_names_without_blobs_and_require_every_name_to_be_utf8() {
+    let dir = Scratch::new("reviewed-byte-path");
+    let mut lane = dir.lane("repo");
+    lane.worktree = prepare(1, &lane, &Cancellation::default()).unwrap();
+    // A missing blob catches content diffs. Writing the tree directly also allows byte paths on APFS.
+    let paths = |name: &[u8]| {
+        let absent_blob = "9".repeat(lane.base.len());
+        let mut entry = format!("100644 blob {absent_blob}\t").into_bytes();
+        entry.extend_from_slice(name);
+        entry.push(0);
+        let tree = git::bytes(
+            &Host::Local,
+            &lane.project,
+            &["mktree", "--missing", "-z"],
+            Some(&entry),
+            128,
+            false,
+        )
+        .unwrap();
+        let tree = std::str::from_utf8(&tree).unwrap().trim().to_owned();
+        reviewed_paths(1, std::slice::from_ref(&lane), &[tree])
+    };
+    assert_eq!(paths(b"new").unwrap(), ["contract", "new"]);
+    assert!(matches!(
+        paths(b"bad-\xff"),
+        Err(GitError::Invalid(message)) if message.contains("UTF-8")
+    ));
 }
 
 #[test]

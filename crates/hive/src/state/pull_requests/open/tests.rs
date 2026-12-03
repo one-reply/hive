@@ -81,6 +81,27 @@ fn events(
 }
 
 #[gpui::test]
+fn completed_requests_release_their_tasks_across_worktrees(cx: &mut TestAppContext) {
+    let (git, requests) = states(cx);
+    requests.update(cx, |requests, cx| {
+        for i in 0..128 {
+            let (_, hosting) = hosting(Ok("https://example.invalid/pull/1"));
+            requests.open_with(
+                git.clone(),
+                worktree(&format!("/unused/{i}")),
+                draft("Title"),
+                None,
+                hosting,
+                cx,
+            );
+        }
+        assert_eq!(requests.requests.len(), 128);
+    });
+    cx.run_until_parked();
+    requests.read_with(cx, |requests, _| assert_eq!(requests.requests.len(), 0));
+}
+
+#[gpui::test]
 fn an_opened_request_is_announced_and_its_draft_is_spent(cx: &mut TestAppContext) {
     let (git, requests) = states(cx);
     let target = worktree("/unused/worktree");
