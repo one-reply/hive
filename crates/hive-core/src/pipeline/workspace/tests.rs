@@ -845,21 +845,27 @@ fn passing_test_names_survive_a_log_longer_than_the_saved_tail() {
     assert!(failed.passed.is_empty());
 }
 
-/// Lets a command blocked in `cat gate` go on: opening the write end without blocking fails
-/// until `cat` opens the read end, and closing it gives `cat` its end of file. Stops trying
-/// once the command has `ended` some other way, so a failed check cannot hang the test.
-fn release(gate: &std::path::Path, ended: impl Fn() -> bool) {
+fn release(gate: &Path, ended: impl Fn() -> bool) -> std::io::Result<fs::File> {
+    use std::io::{Error, ErrorKind, Write as _};
     use std::os::unix::fs::OpenOptionsExt as _;
     while !ended() {
         let writer = fs::OpenOptions::new()
             .write(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(gate);
-        if writer.is_ok() {
-            return;
+        match writer {
+            Ok(mut writer) => {
+                writer.write_all(b"\n")?;
+                return Ok(writer);
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => std::thread::yield_now(),
+            Err(error) => return Err(error),
         }
-        std::thread::yield_now();
     }
+    Err(Error::new(
+        ErrorKind::BrokenPipe,
+        "check ended before opening the gate",
+    ))
 }
 
 #[test]
@@ -883,11 +889,12 @@ fn a_running_check_is_shown_with_its_lane_and_output_until_it_ends() {
             assignment: String::new(),
             ..check("true")
         },
-        check("printf 'Watch Usage' && cat gate"),
+        check("printf 'Watch Usage' && read -r line < gate"),
     ];
     let progress = CheckProgress::default();
-    let results = std::thread::scope(|scope| {
-        let running = scope.spawn(|| checks(&lanes, &Cancellation::default(), &progress));
+    let cancel = Cancellation::default();
+    let (seen, results) = std::thread::scope(|scope| {
+        let running = scope.spawn(|| checks(&lanes, &cancel, &progress));
         let seen = loop {
             let current = progress.current();
             if current.as_ref().is_some_and(|c| !c.output.is_empty()) || running.is_finished() {
@@ -895,10 +902,15 @@ fn a_running_check_is_shown_with_its_lane_and_output_until_it_ends() {
             }
             std::thread::yield_now();
         };
-        release(&gate, || running.is_finished());
-        (seen, running.join().unwrap())
+        // Keep the FIFO connected until the shell has read the signal and exited.
+        let writer = release(&gate, || running.is_finished());
+        if writer.is_err() {
+            cancel.cancel();
+        }
+        let results = running.join().unwrap();
+        writer.unwrap();
+        (seen, results)
     });
-    let (seen, results) = results;
     assert_eq!(
         seen,
         Some(RunningCheck {
