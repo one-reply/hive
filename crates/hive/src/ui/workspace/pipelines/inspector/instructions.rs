@@ -219,12 +219,12 @@ impl TemplateEditor {
             if lane {
                 Lucide::SquareTerminal
             } else {
-                Lucide::MessageSquare
+                Lucide::MessageSquareText
             },
             if lane {
                 "Required QA command"
             } else {
-                "Instructions"
+                "Prompt"
             },
             cx,
         );
