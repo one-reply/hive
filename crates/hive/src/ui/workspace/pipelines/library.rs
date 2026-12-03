@@ -244,7 +244,7 @@ impl PipelinePanel {
                 this.selected_template = Some(name.clone());
                 cx.notify()
             };
-            let summary = recipe_summary(t);
+            let summary = summary_line(recipe_summary(t), cx);
             let accent = cx.theme().blue;
             let panel = cx.entity();
             let template = t.clone();
@@ -290,9 +290,10 @@ impl PipelinePanel {
                 )
                 .child(
                     h_flex()
-                        .justify_between()
-                        .child(subtle(summary, cx))
-                        .child(more),
+                        .items_start()
+                        .gap_2()
+                        .child(summary)
+                        .child(div().flex_none().child(more)),
                 );
             let card = v_flex()
                 .id(id)
@@ -405,30 +406,42 @@ fn confirm_delete(template: &Template, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// A recipe's shape in one line: its lanes and reviews, or for a test recipe its testers.
-/// Both kinds wait for the user twice: at the plan and at the end.
-fn recipe_summary(t: &Template) -> String {
-    let stages = match t.kind {
-        hive_core::pipeline::RecipeKind::Change => format!(
-            "{}   ·   {}",
+/// A recipe's shape: its lanes and reviews, or for a test recipe its testers. Both kinds wait
+/// for the user twice: at the plan and at the end.
+fn recipe_summary(t: &Template) -> Vec<String> {
+    let mut parts = match t.kind {
+        hive_core::pipeline::RecipeKind::Change => vec![
             count(t.lanes.len(), "lane", "lanes"),
-            count(t.reviews.len(), "review", "reviews")
-        ),
+            count(t.reviews.len(), "review", "reviews"),
+        ],
         // The bug report stage tests nothing: it is named apart from the testers.
         hive_core::pipeline::RecipeKind::Test => {
             let reports = |step: &&hive_core::pipeline::Step| {
                 step.review_role == hive_core::pipeline::ReviewRole::Report
             };
             let testers = t.reviews.iter().filter(|step| !reports(step)).count();
-            let report = if t.reviews.iter().any(|step| reports(&step)) {
-                "   ·   bug report"
-            } else {
-                ""
-            };
-            format!("Test   ·   {}{report}", count(testers, "tester", "testers"))
+            let mut parts = vec!["Test".to_owned(), count(testers, "tester", "testers")];
+            if t.reviews.iter().any(|step| reports(&step)) {
+                parts.push("bug report".to_owned());
+            }
+            parts
         }
     };
-    format!("{stages}   ·   2 decisions")
+    parts.push("2 decisions".to_owned());
+    parts
+}
+
+/// The summary under a recipe card's name. A narrow card wraps it between parts, never inside
+/// one, so every part stays readable instead of running past the card's edge.
+fn summary_line(parts: Vec<String>, cx: &App) -> Div {
+    let mut line = h_flex().flex_1().min_w_0().flex_wrap().gap_x_1p5();
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            line = line.child(subtle("·", cx));
+        }
+        line = line.child(subtle(part, cx).whitespace_nowrap());
+    }
+    line
 }
 
 #[cfg(test)]
@@ -439,15 +452,15 @@ mod tests {
     fn a_recipe_summary_names_lanes_and_reviews_or_testers() {
         assert_eq!(
             recipe_summary(&Template::default()),
-            "1 lane   ·   3 reviews   ·   2 decisions"
+            ["1 lane", "3 reviews", "2 decisions"]
         );
         assert_eq!(
             recipe_summary(&Template::exploratory_test()),
-            "Test   ·   1 tester   ·   bug report   ·   2 decisions"
+            ["Test", "1 tester", "bug report", "2 decisions"]
         );
         assert_eq!(
             recipe_summary(&Template::release_qa()),
-            "Test   ·   4 testers   ·   bug report   ·   2 decisions"
+            ["Test", "4 testers", "bug report", "2 decisions"]
         );
     }
 }
