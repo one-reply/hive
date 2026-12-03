@@ -1,7 +1,7 @@
 //! What the user answers about each open issue at a repair decision: fix it, fix it with a
 //! note, or, for a finding, accept it as it is.
 use super::*;
-use crate::ui::segmented::icon_segmented;
+use crate::ui::segmented::tinted_segmented;
 use hive_core::pipeline::{Resolution, Verdict};
 
 /// What happens to one open issue.
@@ -12,6 +12,18 @@ pub(super) enum Choice {
     Note,
     /// Accept as it is. Only a finding can be: a failed check is always repaired.
     Dismiss,
+}
+
+impl Choice {
+    /// A color apiece, so the three read apart at a glance: green fixes, blue adds a word,
+    /// red lets the finding go.
+    fn tint(self, cx: &App) -> Hsla {
+        match self {
+            Self::Fix => cx.theme().success,
+            Self::Note => cx.theme().info,
+            Self::Dismiss => cx.theme().danger,
+        }
+    }
 }
 
 const FINDING_CHOICES: [(Choice, Lucide, &str); 3] = [
@@ -125,6 +137,10 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
     } else {
         &FINDING_CHOICES[..2]
     };
+    let tinted: Vec<_> = offered
+        .iter()
+        .map(|&(choice, icon, label)| (choice, icon, label, choice.tint(cx)))
+        .collect();
     let set = {
         let (answers, note) = (answers.clone(), note.clone());
         move |choice, window: &mut Window, cx: &mut App| {
@@ -137,9 +153,9 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
             }
         }
     };
-    let mut controls = v_flex().gap_2().child(div().flex().child(icon_segmented(
+    let mut controls = v_flex().gap_2().child(div().flex().child(tinted_segmented(
         format!("decision-verdict-{ix}"),
-        offered.iter().copied(),
+        tinted,
         current,
         set,
         w,
