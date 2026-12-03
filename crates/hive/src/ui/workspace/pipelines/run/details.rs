@@ -185,38 +185,38 @@ impl RunView {
         if r.stage_reports(stage).next().is_some() {
             detail = detail.child(self.handoffs(stage, r, w, cx));
         }
-        for ticket in r
-            .pending()
-            .into_iter()
-            .filter(|t| Stage::from_phase(r.ticket_phase(t), t.lane) == Some(stage))
-        {
+        let resumable: Vec<_> = {
             let p = AppState::get(cx).pipelines.read(cx);
-            if p.session(&ticket).is_some() || p.remote_attempts(r.id()).any(|t| t == ticket) {
-                detail = detail.child(h_flex().child(button(
-                    ("open-pipeline-attempt", ticket.attempt as usize),
-                    "Open session",
-                    ButtonLook::Outline,
-                    w,
-                    cx,
-                    move |v, w, cx| v.terminal(ticket, w, cx),
-                )));
-            } else if p.error(r.id()).is_some() && r.sessions().iter().any(|(t, _)| *t == ticket) {
-                detail = detail.child(h_flex().child(button(
-                    ("resume-pipeline-attempt", ticket.attempt as usize),
-                    "Resume conversation",
-                    ButtonLook::Outline,
-                    w,
-                    cx,
-                    move |v, _, cx| {
-                        v.error = AppState::get(cx)
-                            .pipelines
-                            .clone()
-                            .update(cx, |p, cx| p.resume(&ticket, cx))
-                            .err();
-                        cx.notify();
-                    },
-                )));
+            if p.error(r.id()).is_some() {
+                r.pending()
+                    .into_iter()
+                    .filter(|t| Stage::from_phase(r.ticket_phase(t), t.lane) == Some(stage))
+                    .filter(|t| {
+                        p.session(t).is_none()
+                            && !p.remote_attempts(r.id()).any(|remote| remote == *t)
+                            && r.sessions().iter().any(|(saved, _)| saved == t)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
             }
+        };
+        for ticket in resumable {
+            detail = detail.child(h_flex().child(button(
+                ("resume-pipeline-attempt", ticket.attempt as usize),
+                "Resume conversation",
+                ButtonLook::Outline,
+                w,
+                cx,
+                move |v, _, cx| {
+                    v.error = AppState::get(cx)
+                        .pipelines
+                        .clone()
+                        .update(cx, |p, cx| p.resume(&ticket, cx))
+                        .err();
+                    cx.notify();
+                },
+            )));
         }
         detail
     }

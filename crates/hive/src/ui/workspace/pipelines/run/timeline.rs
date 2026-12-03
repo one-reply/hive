@@ -1,7 +1,6 @@
 //! A common elapsed-time scale keeps parallel attempts and repair rounds comparable.
 use super::elapsed::{duration, observed_end, span, stopwatch};
 use super::*;
-use crate::ui::hover::{SmoothHoverBg as _, WIDE_HOVER_DURATION};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::base::animation::Lerp as _;
 use gpui_kit::base::motion::{MotionReveal, Transition, transition};
@@ -44,10 +43,6 @@ fn unfolding(id: impl Into<ElementId>, progress: f32, detail: Div) -> MotionReve
 const ROW_HEIGHT: f32 = 47.;
 const TRACK_HEIGHT: f32 = 23.;
 const TRACK_OPACITY: f32 = 0.65;
-/// A hovered row lifts only partway to `muted`, and its track sinks only partway to the
-/// background, so the two separate without a hard jump in contrast.
-const ROW_HOVER_OPACITY: f32 = 0.6;
-const TRACK_HOVER_OPACITY: f32 = 0.55;
 const GRID_PARTS: usize = 4;
 const UNFOLD_DURATION: Duration = Duration::from_millis(220);
 const QUARTER_TURN: f32 = std::f32::consts::FRAC_PI_2;
@@ -92,6 +87,70 @@ fn stripes(color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
+/// The right end of a timeline row: an optional live-session button before the disclosure
+/// button. When any stage has a live session, every row reserves the button's `w_6` slot so
+/// all Gantt tracks and the time scale underneath stay aligned.
+fn row_end(
+    any_live: bool,
+    session_button: Option<Stateful<Div>>,
+    disclosure: impl IntoElement,
+) -> Div {
+    let mut end = h_flex().flex_none().gap_1p5();
+    if let Some(button) = session_button {
+        end = end.child(button);
+    } else if any_live {
+        end = end.child(div().w_6());
+    }
+    end.child(disclosure)
+}
+
+fn session_button<V: 'static>(
+    attempt: u64,
+    stage_title: &str,
+    w: &mut Window,
+    cx: &mut Context<V>,
+    open: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    let id: ElementId = ("open-pipeline-attempt", attempt as usize).into();
+    let hover = Hover::new(id.clone(), w, cx);
+    Button::new(id)
+        .cursor_pointer()
+        .small()
+        .icon(Lucide::Eye)
+        .accessibility_label(format!("Open session for {stage_title}"))
+        .tooltip("Open session")
+        .on_click(cx.listener(move |v, _, w, cx| open(v, w, cx)))
+        .smooth_hover(ButtonLook::Ghost, &hover, cx)
+}
+
+fn disclosure_button<V: 'static>(
+    index: usize,
+    stage_title: &str,
+    open: bool,
+    unfolded: f32,
+    w: &mut Window,
+    cx: &mut Context<V>,
+    toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    let id: ElementId = ("toggle-timeline-stage", index).into();
+    let hover = Hover::new(id.clone(), w, cx);
+    let verb = if open { "Hide" } else { "Show" };
+    Button::new(id)
+        .cursor_pointer()
+        .small()
+        .size_6()
+        .px_0()
+        .accessibility_label(format!("{verb} details for {stage_title}"))
+        .tooltip(if open { "Hide details" } else { "Show details" })
+        .child(
+            Icon::new(Lucide::ChevronRight)
+                .small()
+                .rotate(radians(QUARTER_TURN * unfolded)),
+        )
+        .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
+        .smooth_hover(ButtonLook::Ghost, &hover, cx)
+}
+
 impl RunView {
     pub(super) fn timeline(
         &mut self,
@@ -102,6 +161,7 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let any_live = !sessions.is_empty();
         let mut table = v_flex().min_w_0().w_full();
         for (i, stage) in Stage::recipe(run).into_iter().enumerate() {
             let rows = stage.observations(run);
@@ -110,10 +170,8 @@ impl RunView {
                 .last()
                 .copied()
                 .filter(|r| active && r.end_ms.is_none() && !r.failed);
-            let agent = sessions
-                .iter()
-                .find(|s| s.stage == stage)
-                .and_then(|s| s.status);
+            let session = sessions.iter().find(|s| s.stage == stage);
+            let agent = session.and_then(|s| s.status);
             let stage_status = stage.status(run, &rows);
             let status = agent.map_or(stage_status.label(), AgentStatus::label);
             let working = current.is_some()
@@ -129,7 +187,6 @@ impl RunView {
                 w,
                 cx,
             );
-            let hover = Hover::with_duration(("stage-hover", i), WIDE_HOVER_DURATION, w, cx);
             let failed = match agent {
                 Some(agent) => agent == AgentStatus::Failed,
                 None => stage_status.is_failure(),
@@ -152,10 +209,20 @@ impl RunView {
             };
             let clock = current.map(|row| stopwatch(now.saturating_sub(row.start_ms)));
             let title = stage.title(run);
-            let accessible = match &clock {
-                Some(clock) => format!("{title}, {subtitle}, {clock} elapsed"),
-                None => format!("{title}, {subtitle}"),
-            };
+            let open_session = session.map(|s| {
+                let ticket = s.ticket;
+                session_button(ticket.attempt, &title, w, cx, move |v, w, cx| {
+                    v.terminal(ticket, w, cx);
+                })
+            });
+            let disclosure = disclosure_button(i, &title, open, unfolded, w, cx, move |v, cx| {
+                v.selected_stage = if v.selected_stage == Some(stage) {
+                    None
+                } else {
+                    Some(stage)
+                };
+                cx.notify();
+            });
             let icon = if working {
                 working_icon(("working-stage-icon", i), w, cx)
             } else {
@@ -203,12 +270,7 @@ impl RunView {
                 .h(px(TRACK_HEIGHT))
                 .rounded_md()
                 .overflow_hidden()
-                // The row lifts toward `muted` under the pointer; a track of the same color would
-                // dissolve into it, so the track darkens toward the background instead.
-                .bg(hover.mix(
-                    cx.theme().muted.opacity(TRACK_OPACITY),
-                    cx.theme().background.opacity(TRACK_HOVER_OPACITY),
-                ));
+                .bg(cx.theme().muted.opacity(TRACK_OPACITY));
             if let Some(scale) = scale {
                 for tick in 1..GRID_PARTS {
                     track = track.child(
@@ -293,34 +355,14 @@ impl RunView {
                     .px_2()
                     .gap_3()
                     .rounded_md()
-                    .cursor_pointer()
-                    .hover_bg(
-                        &hover,
-                        if open {
-                            cx.theme().muted.opacity(0.34)
-                        } else {
-                            cx.theme().background
-                        },
-                        cx.theme().muted.opacity(ROW_HOVER_OPACITY),
-                    )
+                    .bg(if open {
+                        cx.theme().muted.opacity(0.34)
+                    } else {
+                        cx.theme().background
+                    })
                     .child(label)
                     .child(track)
-                    .child(
-                        Icon::new(Lucide::ChevronRight)
-                            .rotate(radians(QUARTER_TURN * unfolded))
-                            .size_3p5()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .map(|row| {
-                        actionable(row, accessible, Some(open), cx, move |v, cx| {
-                            v.selected_stage = if v.selected_stage == Some(stage) {
-                                None
-                            } else {
-                                Some(stage)
-                            };
-                            cx.notify();
-                        })
-                    }),
+                    .child(row_end(any_live, open_session, disclosure)),
             );
             // A detail that is still folding away renders until its height reaches zero.
             if open || unfolded > 0. {
@@ -342,7 +384,7 @@ impl RunView {
                     .gap_3()
                     .child(label_column())
                     .child(ticks)
-                    .child(div().w_3p5()),
+                    .child(row_end(any_live, None, div().w_6())),
             );
             let mut legend = h_flex().px_2().mt_4().gap_4().flex_wrap();
             for (label, color) in [
@@ -371,37 +413,4 @@ impl RunView {
 }
 
 #[cfg(test)]
-mod tests {
-    // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::unfolding;
-    use gpui_kit as gpui;
-    use gpui_kit::prelude::*;
-    use gpui_kit::{Context, Pixels, TestAppContext, Window, div, px};
-
-    const WIDTH: Pixels = px(320.);
-
-    /// An unfolded detail with a row far wider than the `WIDTH` its column has.
-    struct Column;
-    impl Render for Column {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let detail = div()
-                .debug_selector(|| "detail".into())
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex()
-                        .child(div().flex_none().w(WIDTH * 4.).h(px(10.))),
-                );
-            div().w(WIDTH).child(unfolding("detail", 1., detail))
-        }
-    }
-
-    #[gpui::test]
-    fn an_unfolded_detail_is_as_wide_as_the_timeline_whatever_it_holds(cx: &mut TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| Column);
-        cx.run_until_parked();
-        let detail = cx.debug_bounds("detail").expect("the unfolded detail");
-        assert_eq!(detail.size.width, WIDTH);
-    }
-}
+mod tests;
