@@ -1,5 +1,6 @@
 use super::*;
 
+mod gate;
 mod groups;
 mod testing;
 
@@ -149,6 +150,24 @@ fn a_recipe_that_asks_waits_for_the_user_even_with_a_plan_that_could_be_approved
     assert!(!run.plan_auto_approved());
 }
 
+/// Sends every open issue back for repair, noting `note` under each failed check.
+fn repair_all(run: &mut Run, note: &str) {
+    let resolution = Resolution {
+        findings: vec![Verdict::Fix(String::new()); run.findings.len()],
+        checks: vec![note.to_owned(); run.commands.iter().filter(|c| !c.success).count()],
+    };
+    run.resolve(resolution).unwrap();
+}
+
+/// Dismisses every open finding for `reason`.
+fn dismiss_all(run: &mut Run, reason: &str) {
+    let resolution = Resolution {
+        findings: vec![Verdict::Dismiss(reason.to_owned()); run.findings.len()],
+        checks: vec![],
+    };
+    run.resolve(resolution).unwrap();
+}
+
 fn developed() -> Report {
     Report::Developed {
         summary: "Updated the contract and tests".into(),
@@ -244,7 +263,7 @@ fn red_checks_use_the_qa_budget_before_the_code_reviewer_is_dispatched() {
     report(&mut run, developed());
     run.command_results(vec![check(false)]).unwrap();
     assert_eq!(run.phase, Phase::Decision(qa));
-    run.retry_gate("Repair the failing test").unwrap();
+    repair_all(&mut run, "Repair the failing test");
     assert!(
         run.prompt(&run.pending()[0])
             .unwrap()
@@ -268,7 +287,7 @@ fn reviews_run_in_the_recipes_order_wherever_qa_stands_and_red_checks_use_its_bu
     report(&mut run, developed());
     run.command_results(vec![check(false)]).unwrap();
     assert_eq!(run.phase, Phase::Decision(2));
-    run.retry_gate("Repair the failing test").unwrap();
+    repair_all(&mut run, "Repair the failing test");
     report(&mut run, developed());
     run.command_results(vec![check(true)]).unwrap();
     for ix in 0..3 {
@@ -538,12 +557,13 @@ fn a_red_check_returns_to_development_before_any_review_and_cannot_be_waived() {
             .any(|(_, _, report)| matches!(report, Report::Review { .. }))
     };
     assert!(!reviewed(&run), "a red check must not cost a reviewer turn");
-    assert!(run.dismiss_finding(0, "Nothing to waive").is_err());
+    // An answer that leaves the failed check out was given for other issues.
+    assert!(run.resolve(Resolution::default()).is_err());
     assert!(run.accept().is_err());
-    run.retry_gate("Fix that failing test").unwrap();
+    repair_all(&mut run, "Fix that failing test");
     let repair = run.prompt(&run.pending()[0]).unwrap();
     assert!(
-        repair.contains("Required checks failed. Fix that failing test"),
+        repair.contains("Role 0 failed: cargo test\nUser's note: Fix that failing test"),
         "{repair}"
     );
     assert!(repair.contains("expected 3, got 2"), "{repair}");
@@ -655,7 +675,7 @@ fn reviewer_prompt_bounds_the_changes_and_lists_findings_the_user_accepted() {
     assert!(!first.contains("Do not report them again"), "{first}");
     report(&mut run, review(vec![issue(0)]));
     assert_eq!(run.phase, Phase::Decision(0));
-    run.dismiss_finding(0, "Tracked separately").unwrap();
+    dismiss_all(&mut run, "Tracked separately");
     assert_eq!(run.phase, Phase::Review(1));
     let other = run.prompt(&run.pending()[0]).unwrap();
     assert!(!other.contains("Do not report them again"), "{other}");
@@ -790,8 +810,7 @@ fn review_budget_survives_an_intervening_green_qa_gate() {
         report(&mut run, review(vec![issue(0)]));
     }
     assert_eq!(run.phase, Phase::Decision(1));
-    run.dismiss_finding(0, "Accepted compatibility behavior")
-        .unwrap();
+    dismiss_all(&mut run, "Accepted compatibility behavior");
     assert!(
         run.history
             .last()

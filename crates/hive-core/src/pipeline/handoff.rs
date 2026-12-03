@@ -1,5 +1,6 @@
 //! What one stage tells the next beyond the task itself: the repair instructions a review or
 //! a red check sends back, and what a reviewer should not have to rediscover.
+use super::gate::RepairNotes;
 use super::transitions::check_excerpt;
 use super::{Phase, Run, Ticket};
 use crate::agent::launch::ResumeSession;
@@ -74,7 +75,7 @@ impl Run {
     pub(super) fn repair_handoff(
         &self,
         review: usize,
-        note: &str,
+        notes: &RepairNotes,
     ) -> (String, Vec<(usize, String)>) {
         // Each finding goes where its own review sends findings: reviews that ran together
         // may route differently.
@@ -83,7 +84,7 @@ impl Run {
             route.and_then(|name| self.lanes.iter().position(|l| l.name == *name))
         };
         // Red checks stop a pass before its first review, so no reviewer asked for anything.
-        let cause = if self.findings.is_empty() {
+        let header = if self.findings.is_empty() {
             "Required checks failed.".to_owned()
         } else {
             let names: Vec<_> = self
@@ -93,11 +94,11 @@ impl Run {
                 .collect();
             format!("{} requested fixes.", names.join(" and "))
         };
-        let header = format!("{cause} {note}").trim_end().to_owned();
         let mut routed: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         let mut record = vec![header.clone()];
-        for f in &self.findings {
-            let item = format!("{}: {}", self.lanes[f.lane].name, f.description);
+        for (ix, f) in self.findings.iter().enumerate() {
+            let mut item = format!("{}: {}", self.lanes[f.lane].name, f.description);
+            write_note(&mut item, notes.finding(ix));
             let asker = self.reviewer(f).unwrap_or(review);
             routed
                 .entry(fixed(asker).unwrap_or(f.lane))
@@ -106,13 +107,10 @@ impl Run {
             record.push(item);
         }
         if review == self.template.qa_index() {
-            for result in self.commands.iter().filter(|c| !c.success) {
-                let item = format!(
-                    "{} failed: {}\n{}",
-                    self.lanes[result.lane].name,
-                    result.command,
-                    check_excerpt(&result.output)
-                );
+            for (ix, result) in self.commands.iter().filter(|c| !c.success).enumerate() {
+                let mut item = format!("{} failed: {}", self.lanes[result.lane].name, result.command);
+                write_note(&mut item, notes.check(ix));
+                let _ = write!(item, "\n{}", check_excerpt(&result.output));
                 routed.entry(result.lane).or_default().push(item.clone());
                 record.push(item);
             }
@@ -197,5 +195,12 @@ impl Run {
                 );
             }
         }
+    }
+}
+
+/// Puts the user's note right under the issue it is about, where the developer reads it.
+fn write_note(item: &mut String, note: Option<&str>) {
+    if let Some(note) = note {
+        let _ = write!(item, "\nUser's note: {note}");
     }
 }

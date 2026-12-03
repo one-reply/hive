@@ -126,12 +126,18 @@ fn a_group_stops_for_a_decision_when_one_review_is_out_of_rounds_and_charges_nob
     assert_eq!(run.findings.len(), 2);
 
     // Each dismissed finding is remembered for the review that raised it.
-    let qa_finding = run.findings.iter().position(|f| *f == issue(0)).unwrap();
-    run.dismiss_finding(qa_finding, "Tracked separately")
-        .unwrap();
-    assert_eq!(run.phase, Phase::Decision(2));
-    run.dismiss_finding(0, "Accepted risk").unwrap();
-    assert_eq!(run.dismissed, [(1, issue(0)), (2, leak(0))]);
+    let reasons = run.findings.iter().map(|f| {
+        let reason = if *f == issue(0) { "Tracked separately" } else { "Accepted risk" };
+        Verdict::Dismiss(reason.into())
+    });
+    let resolution = Resolution {
+        findings: reasons.collect(),
+        checks: vec![],
+    };
+    run.resolve(resolution).unwrap();
+    let mut dismissed = run.dismissed.clone();
+    dismissed.sort_by_key(|(review, _)| *review);
+    assert_eq!(dismissed, [(1, issue(0)), (2, leak(0))]);
     assert_eq!(run.phase, Phase::Acceptance);
 }
 
@@ -142,7 +148,7 @@ fn another_round_after_a_decision_repairs_every_open_finding_without_a_charge() 
     report_review(&mut run, 1, vec![issue(0)]);
     report_review(&mut run, 2, vec![leak(0)]);
     assert_eq!(run.phase, Phase::Decision(1));
-    run.retry_gate("One more try").unwrap();
+    repair_all(&mut run, "");
     assert_eq!(run.phase, Phase::Development);
     assert_eq!(run.rounds, [0, 0, 0]);
     let brief = &run.briefs[0].1;
@@ -155,7 +161,7 @@ fn a_finding_the_user_accepted_is_not_raised_again_by_the_review_that_reported_i
     run.template.reviews[2].limit = 0;
     report_review(&mut run, 1, vec![]);
     report_review(&mut run, 2, vec![leak(0)]);
-    run.dismiss_finding(0, "Accepted risk").unwrap();
+    dismiss_all(&mut run, "Accepted risk");
     assert_eq!(run.phase, Phase::Acceptance);
     // A new pass: the same words from QA are a finding, from Security they are not.
     run.recheck().unwrap();

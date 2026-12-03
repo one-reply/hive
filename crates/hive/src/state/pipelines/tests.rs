@@ -4,7 +4,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use hive_core::state::ProjectRef;
 use hive_core::{
     host::Host,
-    pipeline::{Lane, Phase, Report, Run, Template},
+    pipeline::{Lane, Phase, Report, Resolution, Run, Template, Verdict},
 };
 use std::path::{Path, PathBuf};
 
@@ -466,7 +466,11 @@ fn retry_repeats_the_acceptance_check_only_when_that_check_is_what_failed(cx: &m
         });
         // The user's own decision reaches the gate; the fixture cannot save it.
         p.edit(42, cx, |run| {
-            Ok(run.dismiss_finding(0, "Tracked separately")?)
+            let resolution = Resolution {
+                findings: vec![Verdict::Dismiss("Tracked separately".into())],
+                checks: vec![],
+            };
+            Ok(run.resolve(resolution)?)
         })
         .unwrap();
         assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Acceptance);
@@ -810,7 +814,11 @@ fn a_gate_the_user_reaches_by_their_own_decision_is_not_announced(cx: &mut TestA
             *run = serde_json::from_value(saved).unwrap();
         });
         p.edit(42, cx, |run| {
-            Ok(run.dismiss_finding(0, "Tracked separately")?)
+            let resolution = Resolution {
+                findings: vec![Verdict::Dismiss("Tracked separately".into())],
+                checks: vec![],
+            };
+            Ok(run.resolve(resolution)?)
         })
         .unwrap();
         assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Acceptance);
