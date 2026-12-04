@@ -23,20 +23,34 @@ impl TerminalSession {
         };
         let directory = self.directory.as_deref();
         let input = match reference_text(&item, &self.host, self.worktree.as_deref(), directory) {
-            Some(text) => Some(Input::Text(text)),
-            None => clipboard_input(item),
+            Some(text) => Ok(Some(Input::Text(text))),
+            None => clipboard_input(item, &self.host),
         };
-        if let Some(input) = input {
-            self.enqueue_input(input, cx);
+        match input {
+            Ok(Some(input)) => self.enqueue_input(input, cx),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not paste copied files");
+                cx.emit(SessionEvent::PasteFailed(error));
+            }
         }
     }
 
+    /// Files dragged from the Files panel of any worktree on this terminal's host.
     pub(crate) fn accepts_file_drop(&self, target: &Target) -> bool {
-        same_worktree(&self.host, target, self.worktree.as_deref())
-            && !self.exited
-            && self.terminal().is_some()
+        target.host == self.host && self.is_running()
     }
 
+    /// Files dragged from Finder or the desktop live on this Mac.
+    pub(crate) fn accepts_external_drop(&self) -> bool {
+        self.host.is_local() && self.is_running()
+    }
+
+    fn is_running(&self) -> bool {
+        !self.exited && self.terminal().is_some()
+    }
+
+    /// Relative to the terminal's directory inside the same local worktree, absolute otherwise.
     pub(crate) fn insert_file_references(
         &mut self,
         target: &Target,
@@ -44,32 +58,31 @@ impl TerminalSession {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         if !self.accepts_file_drop(target) {
-            return Err("Drop the file into a running terminal in the same worktree.".into());
+            return Err("Drop the file into a running terminal on the same host.".into());
         }
-        let references = if self.host.is_local() {
-            paste::file_references(
-                &target.path,
-                paths,
-                self.directory.as_deref().unwrap_or(&target.path),
-            )
-            .map_err(|error| error.to_string())?
+        let references = if self.host.is_local()
+            && same_worktree(&self.host, target, self.worktree.as_deref())
+        {
+            let directory = self.directory.as_deref().unwrap_or(&target.path);
+            paste::file_references(&target.path, paths, directory)
         } else {
-            paths
-                .iter()
-                .map(|path| {
-                    if path.is_absolute()
-                        || path
-                            .components()
-                            .any(|part| !matches!(part, std::path::Component::Normal(_)))
-                    {
-                        return Err("Invalid worktree-relative path".to_owned());
-                    }
-                    paste::quoted_path(&target.path.join(path)).map_err(|error| error.to_string())
-                })
-                .collect::<Result<Vec<_>, _>>()?
-                .join(" ")
+            paste::absolute_references(&target.path, paths)
         };
+        let references = references.map_err(|error| error.to_string())?;
         self.enqueue_input(Input::Text(references), cx);
+        Ok(())
+    }
+
+    pub(crate) fn insert_external_paths(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if !self.is_running() {
+            return Err("Drop the file into a running terminal.".into());
+        }
+        let text = external_paths_text(paths, &self.host)?;
+        self.enqueue_input(Input::Text(text), cx);
         Ok(())
     }
 
@@ -173,19 +186,34 @@ fn reference_text(
     Some(reference.to_text_in(host, worktree, directory.unwrap_or(worktree)))
 }
 
-fn clipboard_input(item: ClipboardItem) -> Option<Input> {
+fn clipboard_input(item: ClipboardItem, host: &Host) -> Result<Option<Input>, String> {
     if item
         .entries()
         .iter()
         .any(|entry| matches!(entry, ClipboardEntry::Image(_)))
     {
-        item.into_entries().find_map(|entry| match entry {
+        return Ok(item.into_entries().find_map(|entry| match entry {
             ClipboardEntry::Image(image) => Some(Input::Image(image.bytes)),
             _ => None,
-        })
-    } else {
-        item.text().map(Input::Text)
+        }));
     }
+    // Finder also offers the bare file names as text, which no agent can resolve.
+    let copied_files = item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
+        _ => None,
+    });
+    let Some(paths) = copied_files else {
+        return Ok(item.text().map(Input::Text));
+    };
+    external_paths_text(paths, host).map(|text| Some(Input::Text(text)))
+}
+
+/// Files copied or dragged from Finder, as quoted absolute paths on this Mac.
+fn external_paths_text(paths: &[PathBuf], host: &Host) -> Result<String, String> {
+    if !host.is_local() {
+        return Err("Files from Finder are on this Mac, not on the SSH host.".into());
+    }
+    paste::quoted_paths(paths).map_err(|error| error.to_string())
 }
 
 fn discard_submissions(pending: &mut VecDeque<Input>) {
@@ -196,7 +224,7 @@ fn discard_submissions(pending: &mut VecDeque<Input>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{Image, ImageFormat};
+    use gpui_kit::{ExternalPaths, Image, ImageFormat};
     use hive_core::agent::reference::Version;
 
     #[test]
@@ -267,11 +295,38 @@ mod tests {
     #[test]
     fn snapshots_image_bytes_and_preserves_text_clipboards() {
         let item = ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
-        assert!(matches!(clipboard_input(item), Some(Input::Image(bytes)) if bytes == [1, 2, 3]));
+        assert!(
+            matches!(clipboard_input(item, &Host::Local), Ok(Some(Input::Image(bytes))) if bytes == [1, 2, 3])
+        );
         assert!(matches!(
-            clipboard_input(ClipboardItem::new_string("one\ntwo".into())),
-            Some(Input::Text(text)) if text == "one\ntwo"
+            clipboard_input(ClipboardItem::new_string("one\ntwo".into()), &Host::Local),
+            Ok(Some(Input::Text(text))) if text == "one\ntwo"
         ));
+    }
+
+    /// GPUI also adds Finder's bare file names as a string entry, which only the
+    /// macOS pasteboard can build; the paths entry is what must win over it.
+    fn finder_copy(paths: &[&str]) -> ClipboardItem {
+        let paths = paths.iter().map(PathBuf::from).collect();
+        ClipboardEntry::ExternalPaths(ExternalPaths(paths)).into()
+    }
+
+    #[test]
+    fn finder_files_paste_as_quoted_absolute_paths_instead_of_bare_names() {
+        let item = finder_copy(&["/Users/me/Desktop/Screenshot 1.png", "/tmp/notes.md"]);
+        assert!(matches!(
+            clipboard_input(item, &Host::Local),
+            Ok(Some(Input::Text(text))) if text == "'/Users/me/Desktop/Screenshot 1.png' /tmp/notes.md "
+        ));
+    }
+
+    #[test]
+    fn finder_files_are_refused_in_ssh_terminals_and_on_invalid_paths() {
+        let ssh = Host::Ssh {
+            target: "remote".into(),
+        };
+        assert!(clipboard_input(finder_copy(&["/tmp/a.png"]), &ssh).is_err());
+        assert!(clipboard_input(finder_copy(&["/tmp/line\n.png"]), &Host::Local).is_err());
     }
 
     #[test]

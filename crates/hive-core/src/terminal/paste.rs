@@ -193,14 +193,45 @@ pub fn file_references(
     paths: &[PathBuf],
     directory: &Path,
 ) -> Result<String, PasteError> {
+    paste_block(paths, |path| file_reference(root, path, directory))
+}
+
+/// Quote absolute paths copied in another app (Finder) as one paste block with a trailing
+/// space, so an agent CLI attaches the files instead of receiving bare file names.
+///
+/// An empty selection or any invalid path rejects the entire block before any input is sent.
+pub fn quoted_paths(paths: &[PathBuf]) -> Result<String, PasteError> {
+    paste_block(paths, quoted_path)
+}
+
+/// Quote worktree-relative files as absolute paths, for a terminal outside that worktree.
+///
+/// `root` must be absolute; every path must contain only normal relative components. An empty
+/// selection or any invalid path rejects the entire block before any input is sent.
+pub fn absolute_references(root: &Path, paths: &[PathBuf]) -> Result<String, PasteError> {
+    paste_block(paths, |path| {
+        if !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(PasteError::InvalidPath(path.to_path_buf()));
+        }
+        quoted_path(&root.join(path))
+    })
+}
+
+fn paste_block(
+    paths: &[PathBuf],
+    quote: impl Fn(&Path) -> Result<String, PasteError>,
+) -> Result<String, PasteError> {
     if paths.is_empty() {
         return Err(PasteError::EmptySelection);
     }
-    let references = paths
+    let quoted = paths
         .iter()
-        .map(|path| file_reference(root, path, directory))
+        .map(|path| quote(path))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(format!("{} ", references.join(" ")))
+    Ok(format!("{} ", quoted.join(" ")))
 }
 
 pub(crate) fn path_text(path: &Path) -> Result<&str, PasteError> {

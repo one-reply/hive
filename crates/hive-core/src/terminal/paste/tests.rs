@@ -217,3 +217,40 @@ fn empty_or_partially_invalid_file_groups_fail_as_a_whole() {
         assert!(file_references(Path::new("/repo"), &paths, Path::new("/repo")).is_err());
     }
 }
+
+#[test]
+fn finder_files_paste_as_one_quoted_absolute_block_without_enter() {
+    let paths = [
+        PathBuf::from("/Users/me/Desktop/Screenshot 2026-12-04 at 10.00.00.png"),
+        PathBuf::from("/tmp/plain.png"),
+    ];
+    assert_eq!(
+        quoted_paths(&paths).unwrap(),
+        "'/Users/me/Desktop/Screenshot 2026-12-04 at 10.00.00.png' /tmp/plain.png "
+    );
+    assert!(matches!(quoted_paths(&[]), Err(PasteError::EmptySelection)));
+    for invalid in ["relative.png", "/tmp/line\n.png"] {
+        let paths = [PathBuf::from("/tmp/good.png"), invalid.into()];
+        assert!(matches!(
+            quoted_paths(&paths),
+            Err(PasteError::InvalidPath(_))
+        ));
+    }
+}
+
+#[test]
+fn files_from_another_worktree_paste_as_absolute_paths_and_reject_escapes() {
+    let paths = [PathBuf::from("src/main.rs"), PathBuf::from("docs/a b.md")];
+    assert_eq!(
+        absolute_references(Path::new("/repo-worktrees/feature"), &paths).unwrap(),
+        "/repo-worktrees/feature/src/main.rs '/repo-worktrees/feature/docs/a b.md' "
+    );
+    assert!(matches!(
+        absolute_references(Path::new("/repo"), &[]),
+        Err(PasteError::EmptySelection)
+    ));
+    for invalid in ["../outside", "/absolute", "line\nfile"] {
+        let paths = [PathBuf::from("good.rs"), invalid.into()];
+        assert!(absolute_references(Path::new("/repo"), &paths).is_err());
+    }
+}
