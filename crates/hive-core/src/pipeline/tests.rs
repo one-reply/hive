@@ -1713,3 +1713,11 @@ fn a_check_result_saved_before_skipping_existed_loads_as_not_skipped() {
     let written = serde_json::to_value(check(true)).unwrap();
     assert!(written.get("skipped").is_none());
 }
+
+#[test]
+fn a_review_asks_after_one_repair_round_by_default() {
+    assert_eq!(Step::new("QA", "").limit, 1);
+    let saved: Step = serde_json::from_str(r#"{"name":"QA"}"#).unwrap();
+    assert_eq!(saved.limit, 1);
+    assert!(Template::default().reviews.iter().all(|r| r.limit == 1));
+}
