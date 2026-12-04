@@ -199,6 +199,7 @@ fn check(success: bool) -> CommandResult {
         lane: 0,
         command: "cargo test".into(),
         success,
+        skipped: false,
         exit_code: Some(i32::from(!success)),
         output: if success {
             "passed"
@@ -880,6 +881,7 @@ fn check_history_keeps_only_the_tail_of_a_long_log() {
         lane: 0,
         command: "cargo test".into(),
         success: false,
+        skipped: false,
         exit_code: Some(1),
         output: output.clone(),
         passed: vec![],
@@ -1653,4 +1655,61 @@ fn a_run_saved_before_conditions_reads_with_nothing_left_out() {
     saved.as_object_mut().unwrap().remove("skipped");
     let loaded: Run = serde_json::from_value(saved).unwrap();
     assert!(loaded.skipped_reviews().is_empty() && loaded.valid_snapshot());
+}
+
+#[test]
+fn a_skipped_check_lets_the_run_go_on_and_is_named_as_skipped() {
+    let mut run = run_with(&["/api"], 3);
+    run.lanes[0].command = "cargo test".into();
+    plan(&mut run);
+    report(&mut run, developed());
+    assert_eq!(run.phase(), Phase::Commands(0));
+    let skipped = CommandResult {
+        success: false,
+        skipped: true,
+        exit_code: None,
+        output: "Watch Usage\n[Skipped]".into(),
+        ..check(false)
+    };
+    let contradictory = CommandResult {
+        success: true,
+        exit_code: Some(0),
+        ..skipped.clone()
+    };
+    assert!(run.command_results(vec![contradictory]).is_err());
+    run.command_results(vec![skipped]).unwrap();
+    assert_eq!(run.phase(), Phase::Review(0));
+    assert!(run.history.last().unwrap().contains("cargo test · Skipped"));
+    run.record_review_trees("first".into(), vec!["a".repeat(40)], None)
+        .unwrap();
+    let prompt = run.prompt(&run.pending()[0]).unwrap();
+    assert!(prompt.contains("cargo test · skipped"), "{prompt}");
+    report(&mut run, review(vec![]));
+    report(&mut run, review(vec![]));
+    assert_eq!(run.phase(), Phase::Acceptance);
+    run.decide_criterion(
+        0,
+        "Build and tests pass",
+        "first",
+        CriterionDecision::Manual("Ran the tests by hand".into()),
+    )
+    .unwrap();
+    assert!(run.can_accept().is_ok());
+    assert_eq!(run.check_tally().passed, 0);
+}
+
+#[test]
+fn a_check_result_saved_before_skipping_existed_loads_as_not_skipped() {
+    let saved = serde_json::json!({
+        "lane": 0,
+        "command": "npm test",
+        "success": false,
+        "exit_code": 1,
+        "output": "1 failed",
+    });
+    let result: CommandResult = serde_json::from_value(saved).unwrap();
+    assert!(!result.skipped);
+    assert!(result.failed());
+    let written = serde_json::to_value(check(true)).unwrap();
+    assert!(written.get("skipped").is_none());
 }

@@ -152,6 +152,10 @@ pub struct CommandResult {
     pub command: String,
     /// Whether the command actually completed successfully.
     pub success: bool,
+    /// The user stopped the command before it ended and let the run go on without it, as
+    /// for a test runner left in watch mode. Never set together with `success`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     /// Process exit status, absent on signal, timeout or spawn failure.
     #[serde(default)]
     pub exit_code: Option<i32>,
@@ -163,7 +167,43 @@ pub struct CommandResult {
     pub passed: Vec<String>,
 }
 
+/// How a required check ended, as people and agents read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckOutcome {
+    /// The command exited with 0.
+    Passed,
+    /// The command failed, ran out of time or could not start; it holds the run.
+    Failed,
+    /// The user stopped it; it holds nothing and proves nothing.
+    Skipped,
+}
+
+impl CheckOutcome {
+    /// The outcome as one capitalised word.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "Passed",
+            Self::Failed => "Failed",
+            Self::Skipped => "Skipped",
+        }
+    }
+}
+
 impl CommandResult {
+    /// How the command ended.
+    pub fn outcome(&self) -> CheckOutcome {
+        match (self.success, self.skipped) {
+            (true, _) => CheckOutcome::Passed,
+            (false, true) => CheckOutcome::Skipped,
+            (false, false) => CheckOutcome::Failed,
+        }
+    }
+
+    /// Whether the command failed and so holds the run until it is repaired.
+    pub fn failed(&self) -> bool {
+        self.outcome() == CheckOutcome::Failed
+    }
+
     /// Whether this successful command reported `name` as a passing test.
     pub fn passed_test(&self, name: &str) -> bool {
         self.success && self.passed.iter().any(|passed| passed == name)

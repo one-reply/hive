@@ -70,6 +70,16 @@ impl Pipelines {
         self.runtime(id)?.checks.current()
     }
 
+    /// Stops the required check of `lane` the run is executing, so the run goes on without
+    /// its result: a command that never ends, such as a test runner in watch mode, otherwise
+    /// holds the run until the check times out.
+    pub(crate) fn skip_check(&self, id: u64, lane: usize) {
+        let skipped = self
+            .runtime(id)
+            .is_some_and(|runtime| runtime.checks.skip(lane));
+        tracing::info!(run = id, lane, skipped, "user skipped a required check");
+    }
+
     /// The changed files of the run's worktrees, once read.
     pub(crate) fn review(&self, id: u64) -> Option<&Result<Vec<ReviewRepo>, String>> {
         self.runtime(id)?.review.as_ref()

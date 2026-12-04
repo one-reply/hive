@@ -1,7 +1,7 @@
 //! The required check a run is executing right now, shared between the thread that runs the
 //! checks and whoever shows them while they run.
-use crate::command::output_text;
-use std::sync::Mutex;
+use crate::command::{Cancellation, output_text};
+use std::sync::{Arc, Mutex};
 
 /// Which check of a run is executing and the end of what it has printed so far. Empty while
 /// no check runs. The thread running the checks writes it; readers take a copy.
@@ -9,11 +9,20 @@ use std::sync::Mutex;
 pub struct CheckProgress(Mutex<Option<Printed>>);
 
 /// What a running check has printed, kept as the bounded tails the command runner retains.
-#[derive(Debug)]
 struct Printed {
     lane: usize,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    /// Stops this check alone, when the user skips it.
+    stop: Arc<Cancellation>,
+}
+
+impl std::fmt::Debug for Printed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Printed")
+            .field("lane", &self.lane)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A copy of the check executing now.
@@ -35,13 +44,28 @@ impl CheckProgress {
         })
     }
 
-    /// The command of `lane` has started and printed nothing yet.
-    pub(super) fn start(&self, lane: usize) {
+    /// Stops the check of `lane` if it is the one running, so the run goes on without its
+    /// result. Whether it stopped: a click on a check that just ended stops nothing.
+    pub fn skip(&self, lane: usize) -> bool {
+        let printed = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(printed) = printed.as_ref().filter(|printed| printed.lane == lane) else {
+            return false;
+        };
+        printed.stop.cancel();
+        true
+    }
+
+    /// The command of `lane` has started under `run` and printed nothing yet. It runs under
+    /// the returned part of `run`, which a skip cancels.
+    pub(super) fn start(&self, lane: usize, run: &Cancellation) -> Arc<Cancellation> {
+        let stop = run.part();
         self.set(Some(Printed {
             lane,
             stdout: Vec::new(),
             stderr: Vec::new(),
+            stop: stop.clone(),
         }));
+        stop
     }
 
     /// The running command has printed: these are its retained tails.
@@ -68,6 +92,7 @@ impl CheckProgress {
 #[cfg(test)]
 mod tests {
     use super::{CheckProgress, RunningCheck};
+    use crate::command::Cancellation;
 
     #[test]
     fn shows_the_running_check_with_what_it_printed_until_it_ends() {
@@ -76,7 +101,7 @@ mod tests {
         // Output reported before any check starts belongs to nothing.
         progress.printed(b"stray", b"");
         assert_eq!(progress.current(), None);
-        progress.start(2);
+        progress.start(2, &Cancellation::default());
         let running = |output: &str| RunningCheck {
             lane: 2,
             output: output.into(),
@@ -90,5 +115,20 @@ mod tests {
         );
         progress.finish();
         assert_eq!(progress.current(), None);
+    }
+
+    #[test]
+    fn skips_only_the_check_that_is_running() {
+        let progress = CheckProgress::default();
+        let run = Cancellation::default();
+        assert!(!progress.skip(0));
+        let check = progress.start(1, &run);
+        assert!(!progress.skip(0));
+        assert!(!check.is_cancelled());
+        assert!(progress.skip(1));
+        assert!(check.is_cancelled());
+        assert!(!run.is_cancelled());
+        progress.finish();
+        assert!(!progress.skip(1));
     }
 }

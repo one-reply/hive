@@ -1,7 +1,7 @@
 //! User-configured checks and chronological evidence, with long output disclosed on demand.
 use super::*;
 use crate::ui::hover::SmoothHoverBg as _;
-use hive_core::pipeline::{Finding, readable_history};
+use hive_core::pipeline::{CheckOutcome, Finding, readable_history};
 
 /// Lines of a running check's output shown under its row: its newest, as a terminal shows.
 const LIVE_OUTPUT_LINES: usize = 12;
@@ -13,17 +13,20 @@ enum CheckState {
     Running,
     Passed,
     Failed,
+    /// The user stopped it before it ended.
+    Skipped,
     /// Not run yet in this pass.
     Pending,
 }
 
 impl CheckState {
     /// A check running again after a repair is running, whatever its last pass left.
-    fn of(running: bool, succeeded: Option<bool>) -> Self {
-        match (running, succeeded) {
+    fn of(running: bool, outcome: Option<CheckOutcome>) -> Self {
+        match (running, outcome) {
             (true, _) => Self::Running,
-            (false, Some(true)) => Self::Passed,
-            (false, Some(false)) => Self::Failed,
+            (false, Some(CheckOutcome::Passed)) => Self::Passed,
+            (false, Some(CheckOutcome::Failed)) => Self::Failed,
+            (false, Some(CheckOutcome::Skipped)) => Self::Skipped,
             (false, None) => Self::Pending,
         }
     }
@@ -33,6 +36,7 @@ impl CheckState {
             Self::Running => "Running",
             Self::Passed => "Passed",
             Self::Failed => "Failed",
+            Self::Skipped => "Skipped",
             Self::Pending => "Pending",
         }
     }
@@ -111,13 +115,13 @@ impl RunView {
                 .iter()
                 .find(|c| c.lane == i && c.command == lane.command)
                 .filter(|_| live.is_none());
-            let state = CheckState::of(live.is_some(), result.map(|c| c.success));
+            let state = CheckState::of(live.is_some(), result.map(|c| c.outcome()));
             let label = state.label();
             let color = match state {
                 CheckState::Running => cx.theme().info,
                 CheckState::Passed => cx.theme().success,
                 CheckState::Failed => cx.theme().danger,
-                CheckState::Pending => cx.theme().muted_foreground,
+                CheckState::Skipped | CheckState::Pending => cx.theme().muted_foreground,
             };
             let still = |icon: Lucide| Icon::new(icon).size_4().text_color(color);
             let icon = match state {
@@ -126,6 +130,7 @@ impl RunView {
                 }
                 CheckState::Passed => still(Lucide::CircleCheck).into_any_element(),
                 CheckState::Failed => still(Lucide::CircleX).into_any_element(),
+                CheckState::Skipped => still(Lucide::CircleSlash).into_any_element(),
                 CheckState::Pending => still(Lucide::Clock).into_any_element(),
             };
             let open = self.expanded_checks.contains(&i);
@@ -145,6 +150,20 @@ impl RunView {
                         .child(subtle(path_name(&lane.project), cx)),
                 )
                 .child(div().text_xs().text_color(color).child(label));
+            if live.is_some() {
+                let id = self.id;
+                row = row.child(button_with_icon(
+                    ("skip-check", i),
+                    "Skip",
+                    Lucide::SkipForward,
+                    ButtonLook::Outline,
+                    w,
+                    cx,
+                    move |_, _, cx| {
+                        AppState::get(cx).pipelines.read(cx).skip_check(id, i);
+                    },
+                ));
+            }
             if let Some(check) = result {
                 if let Some(code) = check.exit_code {
                     row = row.child(subtle(format!("exit {code}"), cx));
@@ -360,16 +379,23 @@ impl RunView {
 #[cfg(test)]
 mod tests {
     // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::{CheckState, last_lines, review_outcome};
+    use super::{CheckOutcome, CheckState, last_lines, review_outcome};
     use hive_core::pipeline::{Finding, Severity};
 
     #[test]
     fn a_check_running_again_shows_as_running_not_as_its_last_result() {
         assert_eq!(CheckState::of(true, None), CheckState::Running);
-        assert_eq!(CheckState::of(true, Some(false)), CheckState::Running);
-        assert_eq!(CheckState::of(true, Some(true)), CheckState::Running);
-        assert_eq!(CheckState::of(false, Some(true)), CheckState::Passed);
-        assert_eq!(CheckState::of(false, Some(false)), CheckState::Failed);
+        for outcome in [
+            CheckOutcome::Passed,
+            CheckOutcome::Failed,
+            CheckOutcome::Skipped,
+        ] {
+            assert_eq!(CheckState::of(true, Some(outcome)), CheckState::Running);
+        }
+        let ended = |outcome| CheckState::of(false, Some(outcome));
+        assert_eq!(ended(CheckOutcome::Passed), CheckState::Passed);
+        assert_eq!(ended(CheckOutcome::Failed), CheckState::Failed);
+        assert_eq!(ended(CheckOutcome::Skipped), CheckState::Skipped);
         assert_eq!(CheckState::of(false, None), CheckState::Pending);
     }
 
