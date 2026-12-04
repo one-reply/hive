@@ -836,8 +836,9 @@ mod tests {
         let gate = dir.join("gate");
         // The command waits on a FIFO between its prints, so the second one arrives only after
         // the first was reported, when the 8-byte tail is already full and keeps its length.
-        let script = "mkfifo gate && printf abcdefgh && cat gate && printf ijkl";
+        let script = "mkfifo gate && printf abcdefgh && read -r line < gate && printf ijkl";
         let mut reports = Vec::new();
+        let mut writer = None;
         let log = run_with_observed_log_tail(
             Host::Local.command("/bin/sh", &["-c", script], Some(&dir)),
             &Cancellation::default(),
@@ -846,14 +847,19 @@ mod tests {
             |_| {},
             |stdout, _| {
                 if reports.is_empty() {
-                    // Opening the write end waits for `cat`; closing it lets the command go on.
-                    drop(std::fs::OpenOptions::new().write(true).open(&gate).unwrap());
+                    // Send a line and keep the FIFO connected until the command exits.
+                    let mut signal = std::fs::OpenOptions::new().write(true).open(&gate).unwrap();
+                    signal.write_all(b"\n").unwrap();
+                    writer = Some(signal);
                 }
                 reports.push(stdout.to_vec());
             },
         );
+        drop(writer);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(log.unwrap().stdout, b"efghijkl");
+        let log = log.unwrap();
+        assert_eq!(log.end, End::Exited(Some(0)));
+        assert_eq!(log.stdout, b"efghijkl");
         assert_eq!(reports.first().map(Vec::as_slice), Some(&b"abcdefgh"[..]));
         assert_eq!(reports.last().map(Vec::as_slice), Some(&b"efghijkl"[..]));
     }
