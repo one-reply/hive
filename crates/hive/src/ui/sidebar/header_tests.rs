@@ -1,4 +1,4 @@
-use super::{CARD_HEIGHT, ROW_GAP, Sidebar};
+use super::{CARD_HEIGHT, CREATING_HEIGHT, ROW_GAP, Sidebar, branch_y};
 use crate::state::{projects::Projects, store::Store};
 use crate::ui::hover::Hover;
 use gpui_kit as gpui;
@@ -352,4 +352,14 @@ fn active_project_line_highlights_selected_project_and_all_its_worktrees(cx: &mu
         .debug_bounds("project-active-bar-1")
         .expect("active project bar remains on collapsed beta");
     assert!(collapsed_beta_bar.size.height < beta_bar.size.height);
+}
+
+#[test]
+fn tree_branch_meets_the_title_line_of_every_row() {
+    // A title-only card is centered on its title.
+    assert_eq!(branch_y(CARD_HEIGHT), ROW_GAP + CARD_HEIGHT / 2.);
+    // Taller cards keep the branch on the title line, not the middle of the card.
+    assert_eq!(branch_y(px(200.)), branch_y(CARD_HEIGHT));
+    // A short row (worktree being created) is centered on itself.
+    assert_eq!(branch_y(CREATING_HEIGHT), ROW_GAP + CREATING_HEIGHT / 2.);
 }
