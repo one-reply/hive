@@ -138,7 +138,7 @@ impl GitPanel {
                 let button = Button::new(id)
                     .cursor_pointer()
                     .small()
-                    .icon(icon(entry))
+                    .icon(entry.icon())
                     .label(label(entry, running))
                     .tooltip(tooltip)
                     .loading(running.is_some())
@@ -247,15 +247,6 @@ fn runs(entry: Entry, operation: RemoteOperation) -> bool {
             | (Entry::Push | Entry::Publish, RemoteOperation::Push)
             | (Entry::Push | Entry::Publish, RemoteOperation::Publish)
     )
-}
-
-fn icon(entry: Entry) -> Lucide {
-    match entry {
-        Entry::Fetch => Lucide::CloudDownload,
-        Entry::Pull => Lucide::ArrowDown,
-        Entry::Publish => Lucide::CloudUpload,
-        _ => Lucide::ArrowUp,
-    }
 }
 
 /// The button's label, which names the operation it `running` while that is under way.

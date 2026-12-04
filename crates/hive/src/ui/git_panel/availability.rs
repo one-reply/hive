@@ -1,6 +1,7 @@
 //! Which Git actions the worktree allows right now and, when one is unavailable, why: one
 //! rule per action, shared by the header buttons, the commit footer and its menu.
 use crate::state::pull_requests::Status as RequestStatus;
+use gpui_kit::assets::IconName as Lucide;
 use hive_core::git::changes::Action;
 use hive_core::git::pull_request::PullRequest;
 use hive_core::git::status::{Change, Status};
@@ -58,6 +59,26 @@ impl Entry {
             Self::Merge => "Merge",
             Self::Fetch => "Fetch",
             Self::Publish => "Publish Branch",
+        }
+    }
+
+    /// The icon beside the action in the menu and on the header's buttons.
+    pub(super) fn icon(self) -> Lucide {
+        match self {
+            Self::StageAll => Lucide::Plus,
+            Self::Commit => Lucide::GitCommitHorizontal,
+            Self::CommitAndPush => Lucide::ArrowUpFromLine,
+            Self::CommitAndSync => Lucide::RefreshCcwDot,
+            Self::Push => Lucide::ArrowUp,
+            Self::ForcePush => Lucide::ArrowBigUpDash,
+            Self::CreatePullRequest => Lucide::GitPullRequestCreate,
+            Self::PushBeforePullRequest => Lucide::GitPullRequestCreateArrow,
+            Self::Pull => Lucide::ArrowDown,
+            Self::Sync => Lucide::ArrowDownUp,
+            Self::Rebase => Lucide::GitFork,
+            Self::Merge => Lucide::GitMerge,
+            Self::Fetch => Lucide::CloudDownload,
+            Self::Publish => Lucide::CloudUpload,
         }
     }
 }
