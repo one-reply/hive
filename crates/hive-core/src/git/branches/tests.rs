@@ -1,4 +1,6 @@
-use super::{Branch, default_base, default_start, is_valid_name, list, parse_list, short_name};
+use super::{
+    Branch, default_base, default_start, is_valid_name, list, parse_list, selected, short_name,
+};
 use crate::git::{GitError, testing};
 use crate::host::Host;
 use std::ffi::OsStr;
@@ -230,6 +232,44 @@ fn well_known_branches_are_found_beside_tags_of_the_same_name() {
         Some("refs/heads/develop")
     );
     assert_eq!(repo.default_base().as_deref(), Some("refs/heads/main"));
+}
+
+#[test]
+fn selected_branch_reads_only_its_literal_ref_and_reports_a_missing_object() {
+    let repo = Repo::new("one-ref");
+    repo.track("main");
+    repo.remote_head("refs/remotes/origin/main");
+    repo.git(&["branch", "feature/one"]);
+    repo.git(&["tag", "main"]);
+    let expected = repo.listed();
+    // The full listing now fails on the unrelated branch's missing commit.
+    std::fs::write(
+        repo.path.join(".git/refs/heads/broken"),
+        "1111111111111111111111111111111111111111\n",
+    )
+    .unwrap();
+    let lookup = |reference| selected(&Host::Local, &repo.path, reference);
+    for reference in ["refs/heads/main", "refs/remotes/origin/main"] {
+        assert_eq!(
+            lookup(reference).unwrap().as_ref(),
+            expected.iter().find(|b| b.reference == reference)
+        );
+    }
+    for reference in [
+        "refs/remotes/origin/HEAD",
+        "refs/heads/feature",
+        "refs/heads/absent",
+        "refs/heads/*",
+        "refs/heads/m?in",
+        "refs/tags/main",
+        "main",
+    ] {
+        assert_eq!(lookup(reference).unwrap(), None, "{reference}");
+    }
+    assert!(matches!(
+        lookup("refs/heads/broken"),
+        Err(GitError::Failed { .. })
+    ));
 }
 
 #[test]

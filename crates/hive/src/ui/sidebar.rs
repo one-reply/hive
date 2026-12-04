@@ -642,7 +642,6 @@ impl Sidebar {
         let project_path = project.path.clone();
         let project_host = project.host.clone();
         let worktree_path = worktree.map(|w| w.path.clone());
-        let menu_target = worktree.map(|w| (project.clone(), w.clone()));
         // A stable channel retargets from the current opacity on rapid selection changes.
         let selection = transition(
             format!(
@@ -697,14 +696,16 @@ impl Sidebar {
                     p.select(&project_host, &project_path, worktree_path.as_deref(), cx)
                 })
             });
-        let Some((project, worktree)) = menu_target else {
+        let Some(worktree) = worktree.cloned() else {
             return (element.into_any_element(), height);
         };
+        let project_key = (project.host.clone(), project.path.clone());
+        let is_primary = card.is_primary;
         let projects = self.projects.clone();
         (
             element
                 .context_menu(move |menu, _, _| {
-                    worktree_menu(menu, projects.clone(), &project, &worktree)
+                    worktree_menu(menu, projects.clone(), &project_key, &worktree, is_primary)
                 })
                 .into_any_element(),
             height,
@@ -927,35 +928,36 @@ fn host_badge(label: SharedString, fg: Hsla, muted_fg: Hsla) -> impl IntoElement
         .child(label)
 }
 
-/// Placeholder card while `git worktree add` runs.
-/// Indents a row under its project header and draws its branch of the tree guide: the stem
-/// continues past every row but the last, which ends the stem at its branch.
+/// Paint both segments in the gutter without making the layout engine position each line.
 fn tree_branch(row: AnyElement, height: Pixels, is_last: bool, color: Hsla) -> impl IntoElement {
     let branch_y = branch_y(height);
-    let stem = div()
-        .absolute()
-        .top_0()
-        .left(TREE_LINE_X)
-        .w(TREE_LINE_WIDTH)
-        .bg(color);
-    div()
-        .relative()
-        .pl(TREE_INDENT)
-        .child(row)
-        .child(if is_last {
-            stem.h(branch_y + TREE_LINE_WIDTH)
-        } else {
-            stem.bottom_0()
-        })
-        .child(
-            div()
-                .absolute()
-                .top(branch_y)
-                .left(TREE_LINE_X)
-                .w(TREE_INDENT - TREE_LINE_X - TREE_BRANCH_GAP)
-                .h(TREE_LINE_WIDTH)
-                .bg(color),
-        )
+    let guide = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let stem_height = if is_last {
+                branch_y + TREE_LINE_WIDTH
+            } else {
+                bounds.size.height
+            };
+            window.paint_quad(fill(
+                Bounds::new(bounds.origin, size(TREE_LINE_WIDTH, stem_height)),
+                color,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(
+                    bounds.origin + point(px(0.), branch_y),
+                    size(bounds.size.width, TREE_LINE_WIDTH),
+                ),
+                color,
+            ));
+        },
+    )
+    .absolute()
+    .top_0()
+    .bottom_0()
+    .left(TREE_LINE_X)
+    .w(TREE_INDENT - TREE_LINE_X - TREE_BRANCH_GAP);
+    div().relative().pl(TREE_INDENT).child(row).child(guide)
 }
 
 /// Where a row's branch meets it: the middle of its title line, which for a card is the
@@ -964,6 +966,7 @@ fn branch_y(row_height: Pixels) -> Pixels {
     ROW_GAP + row_height.min(CARD_HEIGHT) / 2.
 }
 
+/// Placeholder card while `git worktree add` runs.
 fn render_creating(cx: &App) -> impl IntoElement {
     h_flex()
         .h(CREATING_HEIGHT)
@@ -987,19 +990,16 @@ fn copy_item(label: &'static str, icon: Lucide, text: String) -> PopupMenuItem {
 fn worktree_menu(
     menu: PopupMenu,
     projects: Entity<Projects>,
-    project: &Project,
+    project: &(Host, PathBuf),
     worktree: &Worktree,
+    is_primary: bool,
 ) -> PopupMenu {
-    let is_primary = project.is_primary(worktree);
     let delete_label = if is_primary {
         "Primary worktree — can't be deleted"
     } else {
         "Delete Worktree"
     };
-    let (project_path, worktree) = (
-        (project.host.clone(), project.path.clone()),
-        worktree.clone(),
-    );
+    let (project_path, worktree) = (project.clone(), worktree.clone());
     let history = history_item(projects.clone(), &project_path, &worktree.path);
     menu.item(copy_item(
         "Copy Path",

@@ -56,10 +56,6 @@ pub(crate) struct Overview {
     pub(crate) groups: Vec<(Group, Vec<Entry>)>,
     /// Finished runs older than the ones listed.
     pub(crate) hidden_recent: usize,
-    /// Runs the user can open that wait for them or failed.
-    pub(crate) needs_you: usize,
-    /// Runs the user can open that are working.
-    pub(crate) running: usize,
 }
 
 impl Overview {
@@ -79,17 +75,12 @@ fn arrange(
     let mut recent = 0;
     for run in runs {
         let group = Group::of(run.status);
-        match group {
-            Group::NeedsYou if run.reachable => overview.needs_you += 1,
-            Group::Running if run.reachable => overview.running += 1,
-            Group::Recent => {
-                recent += 1;
-                if recent > RECENT_LIMIT {
-                    overview.hidden_recent += 1;
-                    continue;
-                }
+        if group == Group::Recent {
+            recent += 1;
+            if recent > RECENT_LIMIT {
+                overview.hidden_recent += 1;
+                continue;
             }
-            _ => {}
         }
         listed.push((group, Entry::Run(run)));
     }
@@ -110,6 +101,25 @@ fn arrange(
 }
 
 impl Pipelines {
+    /// Counts for the status bar while the full overview is closed.
+    pub(crate) fn active_counts(&self, cx: &App) -> (usize, usize) {
+        let mut needs_you = 0;
+        let mut running = 0;
+        for run in &self.store.read(cx).state.pipelines.runs {
+            if matches!(run.phase(), Phase::Accepted | Phase::Cancelled)
+                || !self.registered_on(run.host(), run.owner(), cx)
+            {
+                continue;
+            }
+            match Group::of(self.status(run, cx)) {
+                Group::NeedsYou => needs_you += 1,
+                Group::Running => running += 1,
+                _ => {}
+            }
+        }
+        (needs_you, running)
+    }
+
     /// What every project is running, waiting on and drafting. A draft of a project that was
     /// removed from Hive is left out: nothing could open it.
     pub(crate) fn overview(&self, cx: &App) -> Overview {
@@ -188,7 +198,6 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!((overview.needs_you, overview.running), (2, 2));
         assert_eq!(overview.hidden_recent, 0);
     }
 
@@ -208,13 +217,12 @@ mod tests {
     }
 
     #[test]
-    fn a_run_whose_project_was_removed_is_listed_but_not_counted() {
+    fn a_run_whose_project_was_removed_is_listed_as_unreachable() {
         let orphan = ListedRun {
             reachable: false,
             ..run(1, RunStatus::NeedsYou)
         };
         let overview = arrange([orphan, run(2, RunStatus::Running)], []);
-        assert_eq!((overview.needs_you, overview.running), (0, 1));
         assert_eq!(
             overview.groups[0],
             (Group::NeedsYou, vec![Entry::Run(orphan)])

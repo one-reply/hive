@@ -257,7 +257,7 @@ impl Pipelines {
         self.live
             .retain(|t, _| t.run != id || state.sessions.iter().any(|(present, _)| present == t));
         if changed {
-            self.clear_review(id);
+            self.clear_review(id, cx);
             self.store.update(cx, |store, cx| {
                 store.edit_pipelines(cx, |lib| {
                     if let Some(run) = lib.runs.iter_mut().find(|r| r.id() == id) {

@@ -76,8 +76,8 @@ impl RunView {
             Phase::Acceptance => {
                 let p = AppState::get(cx).pipelines.read(cx);
                 let accepting = p.accepting(run.id());
-                let reviewed = matches!(p.review(run.id()), Some(Ok(_)));
-                let unreadable = match p.review(run.id()) {
+                let reviewed = matches!(self.review.read(cx).repos(), Some(Ok(_)));
+                let unreadable = match self.review.read(cx).repos() {
                     Some(Err(error)) if !accepting => Some(error.clone()),
                     _ => None,
                 };

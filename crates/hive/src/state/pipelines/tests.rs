@@ -501,21 +501,23 @@ fn retry_repeats_the_acceptance_check_only_when_that_check_is_what_failed(cx: &m
 #[gpui::test]
 fn cancelling_drops_everything_held_for_the_run(cx: &mut TestAppContext) {
     let pipelines = recovering(cx);
+    let review = pipelines.update(cx, |p, cx| p.open_review(42, cx));
     pipelines.update(cx, |p, cx| {
         let worker = std::sync::Arc::new(hive_core::command::Cancellation::default());
         let runtime = p.runtime_mut(42);
         runtime.error = Some(super::runtime::Failure::Step("Checkout failed".into()));
         runtime.worker = Some(worker.clone());
-        runtime.review = Some(Err("unreadable".into()));
-        runtime.review_job = Some(7);
         runtime.accept_job = Some(1);
+        p.load_review(42, false, cx);
         p.cancel(42, cx).unwrap();
         assert!(p.runtime(42).is_none());
         assert!(worker.is_cancelled());
         assert!(p.error(42).is_none());
         assert!(!p.accepting(42));
-        assert!(p.review(42).is_none());
+        assert!(review.read(cx).repos().is_none());
     });
+    cx.run_until_parked();
+    review.read_with(cx, |review, _| assert!(review.repos().is_none()));
 }
 
 fn attach_session(
@@ -1597,7 +1599,48 @@ fn the_overview_covers_every_project_and_marks_what_a_removed_one_left_behind(
                 ),
             ]
         );
-        assert_eq!((overview.needs_you, overview.running), (1, 0));
+        assert_eq!(p.active_counts(cx), (1, 0));
+    });
+}
+
+#[gpui::test]
+fn the_status_bar_counts_live_reachable_runs_when_projects_or_phases_change(
+    cx: &mut TestAppContext,
+) {
+    recovering(cx).update(cx, |p, cx| {
+        let project = PathBuf::from("/another-project");
+        p.store.update(cx, |store, _| {
+            let seed = serde_json::to_value(&store.state.pipelines.runs[0]).unwrap();
+            for (id, phase) in [
+                (1, Phase::Review(0)),
+                (2, Phase::Acceptance),
+                (3, Phase::Accepted),
+                (4, Phase::Cancelled),
+            ] {
+                let mut record = seed.clone();
+                record["id"] = id.into();
+                record["owner"] = serde_json::to_value(&project).unwrap();
+                record["phase"] = serde_json::to_value(phase).unwrap();
+                record["outstanding"] = serde_json::json!([]);
+                store
+                    .state
+                    .pipelines
+                    .runs
+                    .push(serde_json::from_value(record).unwrap());
+            }
+        });
+        assert_eq!(p.active_counts(cx), (1, 0));
+        p.store.update(cx, |store, _| {
+            store
+                .state
+                .projects
+                .push(ProjectRef::new(project.clone(), Host::Local));
+        });
+        assert_eq!(p.active_counts(cx), (2, 1));
+        p.store.update(cx, |store, _| {
+            store.state.pipelines.runs[1].cancel().unwrap();
+        });
+        assert_eq!(p.active_counts(cx), (2, 0));
     });
 }
 
@@ -1669,8 +1712,9 @@ fn test_results_read_no_worktree_and_close_or_test_again_at_once(cx: &mut TestAp
         p.suspended.clear();
         p.store
             .update(cx, |s, _| s.state.pipelines.runs[0] = test_run_at_results());
+        let review = p.open_review(42, cx);
         p.load_review(42, false, cx);
-        assert!(p.review(42).is_none());
+        assert!(review.read(cx).repos().is_none());
         assert!(p.attention(cx)[0].2.ends_with("Read test results"));
         p.test_again(42, cx).unwrap();
         assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Review(0));

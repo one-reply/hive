@@ -57,6 +57,36 @@ pub fn list(host: &Host, cwd: &Path) -> Result<Vec<Branch>, GitError> {
     parse_list(&raw)
 }
 
+/// Looks up the full branch ref selected for a rebase or merge.
+pub(super) fn selected(
+    host: &Host,
+    cwd: &Path,
+    reference: &str,
+) -> Result<Option<Branch>, GitError> {
+    if !is_branch(reference) || !is_valid_name(reference) {
+        return Ok(None);
+    }
+    // A literal pattern also matches descendants, which Git cannot store beside an
+    // exact ref. Keep one result and check its name. Sorting by date, as in list(),
+    // also makes Git report a selected ref whose object is missing before a fetch.
+    let raw = bytes(
+        host,
+        cwd,
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--sort=-committerdate",
+            LIST_FORMAT,
+            "--",
+            reference,
+        ],
+        None,
+        READ_LIMIT,
+        false,
+    )?;
+    Ok(parse_list(&raw)?.pop().filter(|b| b.reference == reference))
+}
+
 /// Reads `for-each-ref` output in [`LIST_FORMAT`]. A ref name is text; where a branch is
 /// checked out is whatever bytes the file system holds, and costs the branch nothing.
 fn parse_list(raw: &[u8]) -> Result<Vec<Branch>, GitError> {

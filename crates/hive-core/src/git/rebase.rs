@@ -96,9 +96,7 @@ pub(super) fn fetched_base(
     reference: &str,
     stop: &Cancellation,
 ) -> Result<(branches::Branch, status::Status), GitError> {
-    let base = branches::list(host, cwd)?
-        .into_iter()
-        .find(|branch| branch.reference == reference)
+    let base = branches::selected(host, cwd, reference)?
         .ok_or_else(|| GitError::Invalid("Select an existing branch.".into()))?;
     let before = require_branch(host, cwd)?;
     if before

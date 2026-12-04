@@ -49,12 +49,12 @@ impl PipelinesOverview {
 
 impl Render for PipelinesOverview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let overview = AppState::get(cx).pipelines.read(cx).overview(cx);
+        let (needs_you, running) = AppState::get(cx).pipelines.read(cx).active_counts(cx);
         // Not a button: it does nothing on a click, like the limits next to it.
-        let trigger = counters(&overview, cx)
+        let trigger = counters(needs_you, running, cx)
             .id("pipelines-overview")
             .role(Role::Group)
-            .aria_label(summary(overview.needs_you, overview.running));
+            .aria_label(summary(needs_you, running));
         hover_card(
             "pipelines-overview-card",
             Anchor::BottomLeft,
@@ -87,9 +87,9 @@ fn summary(needs_you: usize, running: usize) -> String {
 }
 
 /// The icon, then the runs that wait for the user and the runs that work.
-fn counters(overview: &Overview, cx: &App) -> Div {
+fn counters(needs_you: usize, running: usize, cx: &App) -> Div {
     let theme = cx.theme();
-    let idle = overview.needs_you + overview.running == 0;
+    let idle = needs_you + running == 0;
     // The color of the icon buttons on both sides, so the row reads as one set.
     let icon = if idle {
         theme.muted_foreground.opacity(IDLE_ICON_OPACITY)
@@ -100,8 +100,8 @@ fn counters(overview: &Overview, cx: &App) -> Div {
         .gap_1p5()
         .items_center()
         .child(Icon::new(Lucide::Workflow).text_color(icon))
-        .children(counter(overview.needs_you, theme.warning))
-        .children(counter(overview.running, theme.info))
+        .children(counter(needs_you, theme.warning))
+        .children(counter(running, theme.info))
 }
 
 fn counter(count: usize, color: Hsla) -> Option<Div> {
