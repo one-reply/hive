@@ -278,9 +278,14 @@ fn force_push_is_offered_only_when_a_push_would_be_refused() {
 }
 
 #[test]
-fn rebase_needs_a_base_other_than_the_branch_and_a_clean_worktree() {
+fn rebase_and_merge_need_a_base_other_than_the_branch_and_a_clean_worktree() {
     let mut status = published();
-    let rebase = |facts: &Facts| blocker(Entry::Rebase, facts);
+    // Merge brings the base in on the same terms as Rebase.
+    let rebase = |facts: &Facts| {
+        let rebase = blocker(Entry::Rebase, facts);
+        assert_eq!(blocker(Entry::Merge, facts), rebase);
+        rebase
+    };
     assert_eq!(rebase(&facts(&status, "")), None);
     // Publishing is not required: the base is another branch.
     status.upstream = None;

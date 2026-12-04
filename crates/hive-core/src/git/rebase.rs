@@ -75,11 +75,31 @@ pub(super) fn onto_branch(
     reference: &str,
     stop: &Cancellation,
 ) -> Result<Option<Synced>, GitError> {
+    let (base, before) = fetched_base(host, cwd, reference, stop)?;
+    if onto(host, cwd, &base.reference, stop)? == Outcome::Paused {
+        return Ok(None);
+    }
+    let after = status::read(host, cwd)?;
+    Ok(Some(Synced::Rebased {
+        onto: base.name,
+        changed: after.oid != before.oid,
+        needs_force_push: after.tracked_upstream().is_some() && after.behind > 0,
+    }))
+}
+
+/// The branch `reference` names, which a rebase or a merge brings into the current branch,
+/// and the status of the current branch before it moves. A remote-tracking branch is fetched
+/// first, but only once the worktree is known to allow the move.
+pub(super) fn fetched_base(
+    host: &Host,
+    cwd: &Path,
+    reference: &str,
+    stop: &Cancellation,
+) -> Result<(branches::Branch, status::Status), GitError> {
     let base = branches::list(host, cwd)?
         .into_iter()
         .find(|branch| branch.reference == reference)
-        .ok_or_else(|| GitError::Invalid("Select an existing branch to rebase onto.".into()))?;
-    // Nothing is fetched for a worktree the rebase would refuse anyway.
+        .ok_or_else(|| GitError::Invalid("Select an existing branch.".into()))?;
     let before = require_branch(host, cwd)?;
     if before
         .branch
@@ -95,15 +115,7 @@ pub(super) fn onto_branch(
         let remote = remote_of(host, cwd, &base.reference)?;
         changes::fetch_remote(host, cwd, &remote, stop)?;
     }
-    if onto(host, cwd, &base.reference, stop)? == Outcome::Paused {
-        return Ok(None);
-    }
-    let after = status::read(host, cwd)?;
-    Ok(Some(Synced::Rebased {
-        onto: base.name,
-        changed: after.oid != before.oid,
-        needs_force_push: after.tracked_upstream().is_some() && after.behind > 0,
-    }))
+    Ok((base, before))
 }
 
 /// The status of a branch a replay may move: a clean worktree with no unfinished operation,
@@ -112,14 +124,10 @@ fn require_branch(host: &Host, cwd: &Path) -> Result<status::Status, GitError> {
     branches::require_clean(host, cwd)?;
     let head = status::read(host, cwd)?;
     if head.oid.is_none() {
-        return Err(GitError::Invalid(
-            "Create the first commit before rebasing.".into(),
-        ));
+        return Err(GitError::Invalid("This branch has no commits yet.".into()));
     }
     if head.branch.is_none() {
-        return Err(GitError::Invalid(
-            "Check out a branch before rebasing.".into(),
-        ));
+        return Err(GitError::Invalid("Check out a branch first.".into()));
     }
     Ok(head)
 }

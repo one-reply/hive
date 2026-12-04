@@ -19,6 +19,7 @@ pub(super) enum Entry {
     Pull,
     Sync,
     Rebase,
+    Merge,
     Fetch,
     Publish,
 }
@@ -35,6 +36,7 @@ impl Entry {
             Entry::Pull,
             Entry::Sync,
             Entry::Rebase,
+            Entry::Merge,
             Entry::Fetch,
             Entry::Publish,
         ],
@@ -53,6 +55,7 @@ impl Entry {
             Self::Pull => "Pull",
             Self::Sync => "Sync",
             Self::Rebase => "Rebase",
+            Self::Merge => "Merge",
             Self::Fetch => "Fetch",
             Self::Publish => "Publish Branch",
         }
@@ -141,7 +144,8 @@ pub(super) struct Facts<'a> {
     pub push: Option<PushTarget>,
     /// Whether a merge, rebase, cherry-pick or revert is unfinished.
     pub operation_unfinished: bool,
-    /// The review base by its full ref, which Rebase replays the branch onto.
+    /// The review base by its full ref, which Rebase replays the branch onto and Merge
+    /// merges into it.
     pub base: Option<&'a str>,
     pub request: Request,
 }
@@ -314,7 +318,7 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
         Entry::Sync => upstream(status, facts)
             .err()
             .or_else(|| replay(status, facts)),
-        Entry::Rebase => rebase(status, facts),
+        Entry::Rebase | Entry::Merge => from_base(status, facts),
         Entry::Fetch => (!facts.has_remote).then_some(Blocker::NoRemote),
     }
 }
@@ -437,7 +441,9 @@ fn request(
     })
 }
 
-fn rebase(status: &Status, facts: &Facts) -> Option<Blocker> {
+/// Rebase and Merge bring the review base into the branch, on the terms
+/// `hive_core::git::rebase::fetched_base` enforces for both.
+fn from_base(status: &Status, facts: &Facts) -> Option<Blocker> {
     let Some(branch) = &status.branch else {
         return Some(Blocker::Detached);
     };
