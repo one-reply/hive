@@ -232,6 +232,7 @@ impl Row {
                 .child(div().truncate().child(label.clone()))
                 .children(trailing)
         })
+        .icon(entry.icon())
         .disabled(blocker.is_some())
         .on_click(move |_, window, cx| {
             let _ = panel.update(cx, |this, cx| this.run_menu_entry(entry, window, cx));

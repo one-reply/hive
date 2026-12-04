@@ -75,7 +75,7 @@ impl Brief {
         let failed: Vec<_> = run
             .commands()
             .iter()
-            .filter(|c| !c.success)
+            .filter(|c| c.failed())
             .map(|c| {
                 let (output, clipped) = tail(&c.output, OUTPUT_TAIL_LINES);
                 let mut origin = lane(c.lane).map_or_else(String::new, |l| path_name(&l.project));

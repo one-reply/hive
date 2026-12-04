@@ -184,6 +184,7 @@ mod tests {
             lane: 0,
             command: "different check".into(),
             success: true,
+            skipped: false,
             output: String::new(),
             exit_code: Some(0),
             passed: vec![],

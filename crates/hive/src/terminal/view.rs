@@ -284,6 +284,27 @@ impl TerminalView {
         let result = self.session.update(cx, |session, cx| {
             session.insert_file_references(&drag.target, &drag.paths, cx)
         });
+        self.finish_drop(result, window, cx);
+    }
+
+    fn drop_external_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.session.update(cx, |session, cx| {
+            session.insert_external_paths(paths.paths(), cx)
+        });
+        self.finish_drop(result, window, cx);
+    }
+
+    fn finish_drop(
+        &mut self,
+        result: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(()) => {
                 self.restart_cursor_blink(cx);
@@ -397,14 +418,20 @@ impl Render for TerminalView {
                     .border_color(bg)
                     .cursor(CursorStyle::IBeam)
                     .can_drop(move |value, _, cx| {
-                        value.downcast_ref::<DraggedFiles>().is_some_and(|drag| {
-                            drop_session.read(cx).accepts_file_drop(&drag.target)
-                        })
+                        let session = drop_session.read(cx);
+                        match value.downcast_ref::<DraggedFiles>() {
+                            Some(drag) => session.accepts_file_drop(&drag.target),
+                            None => value.is::<ExternalPaths>() && session.accepts_external_drop(),
+                        }
                     })
                     .drag_over::<DraggedFiles>(|style, _, _, cx| {
                         style.border_color(cx.theme().drag_border)
                     })
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| {
+                        style.border_color(cx.theme().drag_border)
+                    })
                     .on_drop(cx.listener(Self::drop_file))
+                    .on_drop(cx.listener(Self::drop_external_paths))
                     .on_key_down(cx.listener(Self::key_down))
                     .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
                     .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))

@@ -14,6 +14,7 @@ mod conflicts;
 mod discard;
 mod force_push;
 mod line_stats;
+mod merge;
 mod rebase;
 mod stop;
 mod sync;

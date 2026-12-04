@@ -1,6 +1,8 @@
-//! Explicit index, commit, remote and rebase operations. No implicit staging or automatic
+//! Explicit index, commit, remote, rebase and merge operations. No implicit staging or automatic
 //! stash; the one force push is bound to the commits the user confirmed.
-use super::{GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, rebase, status};
+use super::{
+    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, merge, rebase, status,
+};
 use crate::command::Cancellation;
 use crate::host::Host;
 use serde::{Deserialize, Serialize};
@@ -63,6 +65,16 @@ pub enum Action {
     /// Replay the current branch on top of the branch `onto` names by its full ref, fetching
     /// its remote first; the caller must have confirmed rewriting the branch.
     Rebase { onto: String },
+    /// Merge the branch `from` names by its full ref into the current branch in `mode`,
+    /// fetching its remote first; a blank `message` keeps Git's. A conflict leaves the merge
+    /// unfinished.
+    Merge {
+        from: String,
+        #[serde(default)]
+        mode: merge::MergeMode,
+        #[serde(default)]
+        message: String,
+    },
     /// Resolve one unmerged path with a whole side, replacing the working file; the caller
     /// must have confirmed the loss of its content.
     ResolveWith { path: String, side: conflicts::Side },
@@ -91,12 +103,13 @@ impl Action {
                 | Action::CommitAndSync { .. }
                 | Action::ForcePush { .. }
                 | Action::Rebase { .. }
+                | Action::Merge { .. }
                 | Action::ContinueOperation
         )
     }
 }
 
-/// What a remote operation or a rebase changed, for a short confirmation once it finishes.
+/// What a remote operation, a rebase or a merge changed, for a short confirmation once it finishes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Synced {
     /// Fetched `remote`; `incoming` counts upstream commits not yet in HEAD, known only
@@ -127,6 +140,8 @@ pub enum Synced {
         /// The upstream still holds the commits as they were before the replay.
         needs_force_push: bool,
     },
+    /// Merged `from` into the branch; unchanged when the branch already contained it.
+    Merged { from: String, changed: bool },
 }
 
 impl fmt::Display for Synced {
@@ -188,6 +203,11 @@ impl fmt::Display for Synced {
             Self::Rebased { onto, .. } => {
                 write!(f, "Rebased onto {onto} · Force Push to update the remote")
             }
+            Self::Merged {
+                from,
+                changed: false,
+            } => write!(f, "Already up to date with {from}"),
+            Self::Merged { from, .. } => write!(f, "Merged {from}"),
         }
     }
 }
@@ -233,11 +253,11 @@ pub(super) fn paths(
 
 /// Execute one mutation synchronously. Call only on a background executor.
 ///
-/// Remote operations and a finished rebase report what they changed; local mutations and a
-/// replay that stopped on a conflict return `None`.
+/// Remote operations and a finished rebase or merge report what they changed; local
+/// mutations and a replay or merge that stopped on a conflict return `None`.
 ///
 /// `stop` ends the commands that run hooks or talk to a remote (commit, checkout, fetch, pull,
-/// push, sync, rebase, and aborting or continuing an operation). A command ended midway
+/// push, sync, rebase, merge, and aborting or continuing an operation). A command ended midway
 /// reports an unknown outcome; one the stop reached before it started reports that it changed
 /// nothing. The quick local mutations ignore the stop.
 pub fn execute(
@@ -272,6 +292,11 @@ pub fn execute(
             return remote::force_push(host, cwd, remote, expected, head, stop).map(Some);
         }
         Action::Rebase { onto } => return rebase::onto_branch(host, cwd, onto, stop),
+        Action::Merge {
+            from,
+            mode,
+            message,
+        } => return merge::from_branch(host, cwd, from, *mode, message, stop),
         Action::Stage(selected) => paths(host, cwd, &["add", "-A"], selected),
         Action::Unstage(selected) => {
             if status::read(host, cwd)?.oid.is_some() {
@@ -313,7 +338,12 @@ pub fn execute(
     local.map(|()| None)
 }
 
-fn commit(host: &Host, cwd: &Path, message: &str, stop: &Cancellation) -> Result<(), GitError> {
+pub(super) fn commit(
+    host: &Host,
+    cwd: &Path,
+    message: &str,
+    stop: &Cancellation,
+) -> Result<(), GitError> {
     if message.trim().is_empty() {
         return Err(GitError::Invalid("Enter a commit message.".into()));
     }

@@ -19,7 +19,7 @@ impl TerminalView {
                 }
                 SessionEvent::Exited => cx.emit(TerminalViewEvent::Exited),
                 SessionEvent::PasteFailed(error) => window.push_notification(
-                    Notification::error(error.clone()).title("Could not paste image"),
+                    Notification::error(error.clone()).title("Could not paste"),
                     cx,
                 ),
                 SessionEvent::StartAgent(agent, placement) => {

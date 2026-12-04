@@ -306,6 +306,7 @@ impl Run {
                     .get(r.lane)
                     .is_none_or(|l| r.command != l.command)
                     || (r.success && r.exit_code != Some(0))
+                    || (r.skipped && r.success)
             })
         {
             return Err(Error::InvalidInput(
@@ -319,7 +320,7 @@ impl Run {
                 "{} · {} · {} ({})\n{}",
                 self.lanes[r.lane].name,
                 r.command,
-                if r.success { "Passed" } else { "Failed" },
+                r.outcome().label(),
                 r.exit_code
                     .map_or_else(|| "no exit code".into(), |code| format!("exit {code}")),
                 check_excerpt(&r.output)
@@ -330,7 +331,7 @@ impl Run {
         // that review already saw this pass: a run saved by a build that ran the checks
         // after it. There the checks conclude the review instead of preceding it.
         let reviewed = self.review_revision.is_some();
-        if self.commands.iter().any(|r| !r.success) {
+        if self.commands.iter().any(CommandResult::failed) {
             // Check failures still use QA's repair budget when another review precedes it.
             self.finish_review(self.template.qa_index());
         } else if reviewed {
@@ -399,7 +400,7 @@ impl Run {
     /// one of its rounds on a single repair, unless one of them has none left: then the user
     /// decides, and nobody is charged.
     pub(super) fn finish_review(&mut self, ix: usize) {
-        let issues = !self.findings.is_empty() || self.commands.iter().any(|r| !r.success);
+        let issues = !self.findings.is_empty() || self.commands.iter().any(CommandResult::failed);
         if !issues {
             if self.qa_focus.take().is_some() {
                 self.phase = Phase::Acceptance;
@@ -528,7 +529,7 @@ impl Run {
                 "Send or remove your line comments before accepting.",
             ));
         }
-        if self.commands.iter().any(|c| !c.success) || self.owes_checks() {
+        if self.commands.iter().any(CommandResult::failed) || self.owes_checks() {
             return Err(Error::InvalidInput(
                 "Pass the required checks before accepting.",
             ));

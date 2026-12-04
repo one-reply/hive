@@ -9,7 +9,7 @@ use std::{
     os::{fd::AsFd, unix::process::CommandExt},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        Mutex,
+        Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -133,6 +133,8 @@ pub struct Cancellation {
     /// The process groups of the commands running under it: one operation may run several
     /// at once, and stopping it stops them all.
     groups: Mutex<Vec<Pid>>,
+    /// Parts of this operation that can also be stopped on their own.
+    parts: Mutex<Vec<Weak<Cancellation>>>,
 }
 
 impl Cancellation {
@@ -143,6 +145,26 @@ impl Cancellation {
         for group in groups.iter() {
             kill(*group, false);
         }
+        drop(groups);
+        let parts = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        for part in parts.iter().filter_map(Weak::upgrade) {
+            part.cancel();
+        }
+    }
+
+    /// A part of this operation that can be cancelled alone, such as one of several checks.
+    /// Cancelling this operation cancels the part too, also when it already is.
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+    pub(crate) fn part(&self) -> std::sync::Arc<Cancellation> {
+        let part = std::sync::Arc::new(Cancellation::default());
+        let mut parts = self.parts.lock().unwrap_or_else(|e| e.into_inner());
+        parts.retain(|part| part.strong_count() > 0);
+        parts.push(std::sync::Arc::downgrade(&part));
+        // Read under the lock: a concurrent cancel either sees this part or set the flag.
+        if self.is_cancelled() {
+            part.cancel();
+        }
+        part
     }
     /// Whether the owner has cancelled this operation.
     pub fn is_cancelled(&self) -> bool {
@@ -902,6 +924,19 @@ mod tests {
         );
         assert!(seen);
         assert!(matches!(result, Err(Error::Cancelled)));
+    }
+
+    #[cfg(any(feature = "desktop", feature = "remote-helper"))]
+    #[test]
+    fn a_cancelled_part_stops_alone_and_cancelling_the_whole_stops_every_part() {
+        let whole = Cancellation::default();
+        let (skipped, running) = (whole.part(), whole.part());
+        skipped.cancel();
+        assert!(!whole.is_cancelled());
+        assert!(!running.is_cancelled());
+        whole.cancel();
+        assert!(running.is_cancelled());
+        assert!(whole.part().is_cancelled());
     }
 
     #[test]

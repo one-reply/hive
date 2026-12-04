@@ -90,7 +90,7 @@ impl Run {
             evidence.push(format!(
                 "- `{}`: {}",
                 result.command,
-                if result.success { "passed" } else { "failed" }
+                result.outcome().label().to_lowercase()
             ));
         }
         for (index, review) in self.template.reviews.iter().enumerate() {
@@ -210,6 +210,7 @@ mod tests {
             lane: 0,
             command: "cargo test".into(),
             success: true,
+            skipped: false,
             exit_code: Some(0),
             output: String::new(),
             passed: vec![],

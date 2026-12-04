@@ -544,3 +544,28 @@ fn a_branch_tracking_another_name_can_only_be_published_under_its_own() {
         Some(Blocker::OtherName)
     );
 }
+
+#[test]
+fn merge_needs_no_base_only_a_clean_branch_with_commits() {
+    let mut status = published();
+    let merge = |facts: &Facts| blocker(Entry::Merge, facts);
+    let mut no_base = facts(&status, "");
+    no_base.base = None;
+    assert_eq!(merge(&no_base), None);
+    // On the base branch itself the dialog still offers every other branch.
+    no_base.base = Some("refs/heads/feature");
+    assert_eq!(merge(&no_base), None);
+    let mut merging = facts(&status, "");
+    merging.operation_unfinished = true;
+    assert_eq!(merge(&merging), Some(Blocker::InProgress));
+
+    status
+        .files
+        .push(file("file.rs", Some(Change::Modified), None));
+    assert_eq!(merge(&facts(&status, "")), Some(Blocker::DirtyTree));
+    status.files.clear();
+    status.oid = None;
+    assert_eq!(merge(&facts(&status, "")), Some(Blocker::NoCommits));
+    status.branch = None;
+    assert_eq!(merge(&facts(&status, "")), Some(Blocker::Detached));
+}

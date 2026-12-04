@@ -14,7 +14,7 @@ fn rebased(onto: &str, changed: bool, needs_force_push: bool) -> Option<Synced> 
 }
 
 /// A published `main` and a `feature` branch one commit ahead of it, checked out.
-fn feature() -> (Repo, Repo) {
+pub(super) fn feature() -> (Repo, Repo) {
     let (repo, remote) = published();
     repo.git(&["switch", "-c", "feature"]);
     repo.write("feature", "feature\n");
@@ -23,14 +23,14 @@ fn feature() -> (Repo, Repo) {
 }
 
 /// Pushes one more commit to the remote's `main` from another checkout.
-fn advance_main(remote: &Repo, path: &str, content: &str) {
+pub(super) fn advance_main(remote: &Repo, path: &str, content: &str) {
     let other = colleague(remote);
     other.write(path, content);
     other.commit();
     other.git(&["push", "origin", "HEAD:main"]);
 }
 
-fn contains(repo: &Repo, ancestor: &str) -> bool {
+pub(super) fn contains(repo: &Repo, ancestor: &str) -> bool {
     run(
         &Host::Local,
         &repo.0,
@@ -124,7 +124,7 @@ fn rebase_refuses_what_it_cannot_replay_before_fetching() {
 
     // Only a branch Git lists is a base: never an option, a path or an arbitrary revision.
     for unknown in ["refs/heads/missing", "--onto", "HEAD~1", "origin/main"] {
-        refused(unknown, "Select an existing branch to rebase onto");
+        refused(unknown, "Select an existing branch");
     }
     refused("refs/heads/feature", "feature is the current branch");
     repo.write("untracked", "untracked\n");
@@ -134,10 +134,7 @@ fn rebase_refuses_what_it_cannot_replay_before_fetching() {
     );
     std::fs::remove_file(repo.0.join("untracked")).unwrap();
     repo.git(&["switch", "--detach"]);
-    refused(
-        "refs/remotes/origin/main",
-        "Check out a branch before rebasing",
-    );
+    refused("refs/remotes/origin/main", "Check out a branch first");
     repo.git(&["switch", "feature"]);
 
     repo.git(&["switch", "--orphan", "unrelated"]);

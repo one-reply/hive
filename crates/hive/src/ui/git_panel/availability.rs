@@ -1,6 +1,7 @@
 //! Which Git actions the worktree allows right now and, when one is unavailable, why: one
 //! rule per action, shared by the header buttons, the commit footer and its menu.
 use crate::state::pull_requests::Status as RequestStatus;
+use gpui_kit::assets::IconName as Lucide;
 use hive_core::git::changes::Action;
 use hive_core::git::pull_request::PullRequest;
 use hive_core::git::status::{Change, Status};
@@ -19,6 +20,7 @@ pub(super) enum Entry {
     Pull,
     Sync,
     Rebase,
+    Merge,
     Fetch,
     Publish,
 }
@@ -35,6 +37,7 @@ impl Entry {
             Entry::Pull,
             Entry::Sync,
             Entry::Rebase,
+            Entry::Merge,
             Entry::Fetch,
             Entry::Publish,
         ],
@@ -53,8 +56,29 @@ impl Entry {
             Self::Pull => "Pull",
             Self::Sync => "Sync",
             Self::Rebase => "Rebase",
+            Self::Merge => "Merge…",
             Self::Fetch => "Fetch",
             Self::Publish => "Publish Branch",
+        }
+    }
+
+    /// The icon beside the action in the menu and on the header's buttons.
+    pub(super) fn icon(self) -> Lucide {
+        match self {
+            Self::StageAll => Lucide::Plus,
+            Self::Commit => Lucide::GitCommitHorizontal,
+            Self::CommitAndPush => Lucide::ArrowUpFromLine,
+            Self::CommitAndSync => Lucide::RefreshCcwDot,
+            Self::Push => Lucide::ArrowUp,
+            Self::ForcePush => Lucide::ArrowBigUpDash,
+            Self::CreatePullRequest => Lucide::GitPullRequestCreate,
+            Self::PushBeforePullRequest => Lucide::GitPullRequestCreateArrow,
+            Self::Pull => Lucide::ArrowDown,
+            Self::Sync => Lucide::ArrowDownUp,
+            Self::Rebase => Lucide::GitFork,
+            Self::Merge => Lucide::GitMerge,
+            Self::Fetch => Lucide::CloudDownload,
+            Self::Publish => Lucide::CloudUpload,
         }
     }
 }
@@ -315,6 +339,7 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
             .err()
             .or_else(|| replay(status, facts)),
         Entry::Rebase => rebase(status, facts),
+        Entry::Merge => merge(status, facts),
         Entry::Fetch => (!facts.has_remote).then_some(Blocker::NoRemote),
     }
 }
@@ -446,6 +471,15 @@ fn rebase(status: &Status, facts: &Facts) -> Option<Blocker> {
     };
     if base.strip_prefix("refs/heads/") == Some(branch.as_str()) {
         return Some(Blocker::OnBase);
+    }
+    merge(status, facts)
+}
+
+/// A merge picks its branch in its dialog, so it needs no base, only what
+/// `hive_core::git::rebase::fetched_base` enforces for both: a clean branch with commits.
+fn merge(status: &Status, facts: &Facts) -> Option<Blocker> {
+    if status.branch.is_none() {
+        return Some(Blocker::Detached);
     }
     if status.oid.is_none() {
         return Some(Blocker::NoCommits);

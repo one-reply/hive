@@ -40,6 +40,7 @@ impl GitPanel {
             Entry::PushBeforePullRequest => self.create_pull_request(true, window, cx),
             Entry::Sync => self.sync(cx),
             Entry::Rebase => self.rebase(window, cx),
+            Entry::Merge => merge_dialog::open(self.git.clone(), window, cx),
             Entry::Pull => self.git.update(cx, |git, cx| git.perform(Action::Pull, cx)),
             Entry::Fetch => self.fetch(cx),
         }

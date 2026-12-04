@@ -1,5 +1,5 @@
 //! Git section of the right sidebar. Renders snapshots and dispatches worktree-scoped intents.
-use super::git_controls;
+use super::{git_controls, merge_dialog};
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _};
 use crate::ui::text_field::TextField;
 use crate::{
