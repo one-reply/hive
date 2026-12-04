@@ -212,7 +212,15 @@ impl PipelineLaunch {
                         "Agents need an absolute UTF-8 path for the task images".into(),
                     )
                 })?;
-            folders.extend(["--add-dir".to_owned(), path.to_owned()]);
+            if agent == AgentKind::ClaudeCode {
+                // Claude Code asks to trust every `--add-dir` folder outside a trusted project,
+                // and that answer lasts one session, so each attempt stopped at the prompt. A
+                // read rule (`//` starts an absolute path) needs no trust and grants only reads.
+                // Like `--add-dir` it takes many values, so it goes with the folders.
+                folders.extend(["--allowedTools".to_owned(), format!("Read(/{path}/**)")]);
+            } else {
+                folders.extend(["--add-dir".to_owned(), path.to_owned()]);
+            }
         }
         let mode = self.profile.mode.unwrap_or(self.role.default_mode());
         let flags = mode_arguments(agent, mode).ok_or(LaunchError::Unsupported)?;
@@ -285,13 +293,20 @@ mod tests {
                     .with_known_session()
                     .local_arguments(None)
                     .unwrap();
-                let named = args
-                    .windows(2)
-                    .any(|pair| pair[0] == "--add-dir" && pair[1] == "/data/task-images");
+                let named = |flag: &str, value: &str| {
+                    args.windows(2)
+                        .any(|pair| pair[0] == flag && pair[1] == value)
+                };
+                // Claude Code gets a read rule: an added folder asks for trust every session.
                 // Codex --add-dir would grant writes, and its sandbox reads any path already.
                 assert_eq!(
-                    named,
-                    matches!(agent, AgentKind::ClaudeCode | AgentKind::Antigravity),
+                    named("--allowedTools", "Read(//data/task-images/**)"),
+                    agent == AgentKind::ClaudeCode,
+                    "{agent:?} {role:?}"
+                );
+                assert_eq!(
+                    named("--add-dir", "/data/task-images"),
+                    agent == AgentKind::Antigravity,
                     "{agent:?} {role:?}"
                 );
                 // The folder is not a worktree the agent takes part in.
@@ -327,8 +342,9 @@ mod tests {
                         .unwrap();
                     // Each folder is followed by an option or ends the command; the prompt is
                     // never the argument after one.
+                    let is_list = |arg: &str| arg == "--add-dir" || arg == "--allowedTools";
                     for (ix, arg) in args.iter().enumerate() {
-                        if arg != "--add-dir" {
+                        if !is_list(arg) {
                             continue;
                         }
                         let next = args.get(ix + 2);
@@ -338,8 +354,11 @@ mod tests {
                         );
                     }
                     let prompt = args.iter().position(|a| a.contains("hive agent report"));
-                    let first_folder = args.iter().position(|a| a == "--add-dir");
-                    assert!(prompt < first_folder, "{agent:?} {role:?} {mode:?}");
+                    let first_folder = args.iter().position(|a| is_list(a));
+                    assert!(
+                        first_folder.is_some() && prompt < first_folder,
+                        "{agent:?} {role:?} {mode:?}"
+                    );
                 }
             }
         }
