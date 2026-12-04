@@ -56,7 +56,7 @@ impl Entry {
             Self::Pull => "Pull",
             Self::Sync => "Sync",
             Self::Rebase => "Rebase",
-            Self::Merge => "Merge",
+            Self::Merge => "Merge…",
             Self::Fetch => "Fetch",
             Self::Publish => "Publish Branch",
         }
@@ -165,8 +165,7 @@ pub(super) struct Facts<'a> {
     pub push: Option<PushTarget>,
     /// Whether a merge, rebase, cherry-pick or revert is unfinished.
     pub operation_unfinished: bool,
-    /// The review base by its full ref, which Rebase replays the branch onto and Merge
-    /// merges into it.
+    /// The review base by its full ref, which Rebase replays the branch onto.
     pub base: Option<&'a str>,
     pub request: Request,
 }
@@ -339,7 +338,8 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
         Entry::Sync => upstream(status, facts)
             .err()
             .or_else(|| replay(status, facts)),
-        Entry::Rebase | Entry::Merge => from_base(status, facts),
+        Entry::Rebase => rebase(status, facts),
+        Entry::Merge => merge(status, facts),
         Entry::Fetch => (!facts.has_remote).then_some(Blocker::NoRemote),
     }
 }
@@ -462,9 +462,7 @@ fn request(
     })
 }
 
-/// Rebase and Merge bring the review base into the branch, on the terms
-/// `hive_core::git::rebase::fetched_base` enforces for both.
-fn from_base(status: &Status, facts: &Facts) -> Option<Blocker> {
+fn rebase(status: &Status, facts: &Facts) -> Option<Blocker> {
     let Some(branch) = &status.branch else {
         return Some(Blocker::Detached);
     };
@@ -473,6 +471,15 @@ fn from_base(status: &Status, facts: &Facts) -> Option<Blocker> {
     };
     if base.strip_prefix("refs/heads/") == Some(branch.as_str()) {
         return Some(Blocker::OnBase);
+    }
+    merge(status, facts)
+}
+
+/// A merge picks its branch in its dialog, so it needs no base, only what
+/// `hive_core::git::rebase::fetched_base` enforces for both: a clean branch with commits.
+fn merge(status: &Status, facts: &Facts) -> Option<Blocker> {
+    if status.branch.is_none() {
+        return Some(Blocker::Detached);
     }
     if status.oid.is_none() {
         return Some(Blocker::NoCommits);

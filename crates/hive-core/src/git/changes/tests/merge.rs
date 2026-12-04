@@ -1,9 +1,27 @@
 use super::rebase::{advance_main, contains, feature};
 use super::*;
 use crate::git::conflicts::{self, Operation};
+use crate::git::merge::MergeMode;
 
 fn merge(from: &str) -> Action {
-    Action::Merge { from: from.into() }
+    merge_as(from, MergeMode::Default, "")
+}
+
+fn merge_as(from: &str, mode: MergeMode, message: &str) -> Action {
+    Action::Merge {
+        from: from.into(),
+        mode,
+        message: message.into(),
+    }
+}
+
+/// `feature` checked out at the published `main`, with nothing of its own: a fast-forward
+/// would do once the remote's `main` moves.
+fn behind() -> (Repo, Repo) {
+    let (repo, remote) = published();
+    repo.git(&["switch", "-c", "feature"]);
+    advance_main(&remote, "theirs", "theirs\n");
+    (repo, remote)
 }
 
 fn merged(from: &str, changed: bool) -> Option<Synced> {
@@ -152,4 +170,157 @@ fn merge_takes_the_branch_when_a_tag_has_the_same_name() {
         merged("heads/main", true)
     );
     assert!(contains(&repo, &branch));
+}
+
+#[test]
+fn the_default_mode_fast_forwards_a_branch_with_nothing_of_its_own() {
+    let (repo, remote) = behind();
+
+    assert_eq!(
+        repo.action(merge("refs/remotes/origin/main")).unwrap(),
+        merged("origin/main", true)
+    );
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        remote.git(&["rev-parse", "main"])
+    );
+}
+
+#[test]
+fn no_fast_forward_always_commits_a_merge_with_the_given_message() {
+    let (repo, _remote) = behind();
+
+    assert_eq!(
+        repo.action(merge_as(
+            "refs/remotes/origin/main",
+            MergeMode::NoFastForward,
+            "  -Bring in main\n\nWith a body.  ",
+        ))
+        .unwrap(),
+        merged("origin/main", true)
+    );
+    assert_eq!(parents(&repo), 2);
+    // Trimmed, and taken as the message even though it starts with a dash.
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%B"]),
+        "-Bring in main\n\nWith a body."
+    );
+}
+
+#[test]
+fn fast_forward_only_refuses_a_branch_with_commits_of_its_own() {
+    let (repo, remote) = feature();
+    advance_main(&remote, "theirs", "theirs\n");
+    let before = repo.git(&["rev-parse", "HEAD"]);
+
+    assert!(
+        repo.action(merge_as(
+            "refs/remotes/origin/main",
+            MergeMode::FastForwardOnly,
+            ""
+        ))
+        .is_err()
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(conflicts::operation(&Host::Local, &repo.0).unwrap(), None);
+
+    let (repo, _remote) = behind();
+    assert_eq!(
+        repo.action(merge_as(
+            "refs/remotes/origin/main",
+            MergeMode::FastForwardOnly,
+            ""
+        ))
+        .unwrap(),
+        merged("origin/main", true)
+    );
+    assert_eq!(parents(&repo), 1);
+}
+
+#[test]
+fn squash_commits_the_changes_once_with_gits_message_or_the_given_one() {
+    let (repo, remote) = feature();
+    advance_main(&remote, "theirs", "theirs\n");
+    advance_main(&remote, "more", "more\n");
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    // A configured `--no-ff` would make Git refuse `--squash`.
+    repo.git(&["config", "branch.feature.mergeOptions", "--no-ff"]);
+
+    assert_eq!(
+        repo.action(merge_as("refs/remotes/origin/main", MergeMode::Squash, ""))
+            .unwrap(),
+        merged("origin/main", true)
+    );
+    // One ordinary commit on top of the branch, holding both incoming files.
+    assert_eq!(parents(&repo), 1);
+    assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), before);
+    assert_eq!(
+        repo.git(&["show", "--format=", "--name-only", "HEAD"]),
+        "more\ntheirs"
+    );
+    assert!(
+        repo.git(&["log", "-1", "--format=%B"])
+            .starts_with("Squashed commit of the following")
+    );
+    assert!(status::read(&Host::Local, &repo.0).unwrap().is_clean());
+
+    // From the same start again, with a message of its own.
+    repo.git(&["reset", "--hard", &before]);
+    assert_eq!(
+        repo.action(merge_as(
+            "refs/remotes/origin/main",
+            MergeMode::Squash,
+            "Bring in main"
+        ))
+        .unwrap(),
+        merged("origin/main", true)
+    );
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Bring in main");
+}
+
+#[test]
+fn a_squash_of_a_branch_already_contained_commits_nothing() {
+    let (repo, _remote) = feature();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+
+    assert_eq!(
+        repo.action(merge_as("refs/heads/main", MergeMode::Squash, "unused"))
+            .unwrap(),
+        merged("main", false)
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn a_squash_conflict_is_left_for_a_plain_commit() {
+    let (repo, remote) = feature();
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    advance_main(&remote, "feature", "theirs\n");
+
+    assert_eq!(
+        repo.action(merge_as("refs/remotes/origin/main", MergeMode::Squash, ""))
+            .unwrap(),
+        None
+    );
+    // A squash records no merge in progress, only the conflicted index.
+    assert_eq!(conflicts::operation(&Host::Local, &repo.0).unwrap(), None);
+    assert!(status::read(&Host::Local, &repo.0).unwrap().has_conflicts());
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+}
+
+#[test]
+fn a_merge_action_saved_before_modes_existed_still_loads() {
+    let action: Action = serde_json::from_str(r#"{"Merge":{"from":"refs/heads/main"}}"#).unwrap();
+    let Action::Merge {
+        from,
+        mode,
+        message,
+    } = action
+    else {
+        panic!("not a merge: {action:?}");
+    };
+    assert_eq!(
+        (from.as_str(), mode, message.as_str()),
+        ("refs/heads/main", MergeMode::Default, "")
+    );
 }

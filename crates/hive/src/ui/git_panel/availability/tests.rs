@@ -278,14 +278,9 @@ fn force_push_is_offered_only_when_a_push_would_be_refused() {
 }
 
 #[test]
-fn rebase_and_merge_need_a_base_other_than_the_branch_and_a_clean_worktree() {
+fn rebase_needs_a_base_other_than_the_branch_and_a_clean_worktree() {
     let mut status = published();
-    // Merge brings the base in on the same terms as Rebase.
-    let rebase = |facts: &Facts| {
-        let rebase = blocker(Entry::Rebase, facts);
-        assert_eq!(blocker(Entry::Merge, facts), rebase);
-        rebase
-    };
+    let rebase = |facts: &Facts| blocker(Entry::Rebase, facts);
     assert_eq!(rebase(&facts(&status, "")), None);
     // Publishing is not required: the base is another branch.
     status.upstream = None;
@@ -548,4 +543,29 @@ fn a_branch_tracking_another_name_can_only_be_published_under_its_own() {
         blocker(Entry::Sync, &elsewhere(&status)),
         Some(Blocker::OtherName)
     );
+}
+
+#[test]
+fn merge_needs_no_base_only_a_clean_branch_with_commits() {
+    let mut status = published();
+    let merge = |facts: &Facts| blocker(Entry::Merge, facts);
+    let mut no_base = facts(&status, "");
+    no_base.base = None;
+    assert_eq!(merge(&no_base), None);
+    // On the base branch itself the dialog still offers every other branch.
+    no_base.base = Some("refs/heads/feature");
+    assert_eq!(merge(&no_base), None);
+    let mut merging = facts(&status, "");
+    merging.operation_unfinished = true;
+    assert_eq!(merge(&merging), Some(Blocker::InProgress));
+
+    status
+        .files
+        .push(file("file.rs", Some(Change::Modified), None));
+    assert_eq!(merge(&facts(&status, "")), Some(Blocker::DirtyTree));
+    status.files.clear();
+    status.oid = None;
+    assert_eq!(merge(&facts(&status, "")), Some(Blocker::NoCommits));
+    status.branch = None;
+    assert_eq!(merge(&facts(&status, "")), Some(Blocker::Detached));
 }

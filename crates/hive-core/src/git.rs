@@ -18,7 +18,7 @@ pub mod diff;
 pub mod gutter;
 pub mod history;
 pub mod hosting;
-mod merge;
+pub mod merge;
 mod numstat;
 pub mod pull_request;
 mod rebase;

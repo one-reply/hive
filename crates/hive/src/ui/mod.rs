@@ -21,6 +21,7 @@ pub(crate) mod hover_card;
 pub(crate) mod key_hint;
 pub mod keymap;
 pub(crate) mod list_scroll;
+mod merge_dialog;
 pub(crate) mod project_badge;
 mod pull_request_dialog;
 pub(crate) mod release_notes;

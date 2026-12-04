@@ -141,11 +141,11 @@ impl GitPanel {
         cx.notify();
     }
 
-    /// The name of `entry` in the menu; Rebase and Merge name the base they bring in.
+    /// The name of `entry` in the menu; Rebase names the base it would replay onto.
     fn entry_label(&self, entry: Entry, cx: &App) -> SharedString {
         match (entry, &self.git.read(cx).base) {
-            (Entry::Rebase | Entry::Merge, Some(base)) => {
-                format!("{} from {}", entry.label(), branches::short_name(base)).into()
+            (Entry::Rebase, Some(base)) => {
+                format!("Rebase from {}", branches::short_name(base)).into()
             }
             _ => entry.label().into(),
         }

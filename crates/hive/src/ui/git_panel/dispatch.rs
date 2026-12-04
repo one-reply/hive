@@ -40,7 +40,7 @@ impl GitPanel {
             Entry::PushBeforePullRequest => self.create_pull_request(true, window, cx),
             Entry::Sync => self.sync(cx),
             Entry::Rebase => self.rebase(window, cx),
-            Entry::Merge => self.merge(window, cx),
+            Entry::Merge => merge_dialog::open(self.git.clone(), window, cx),
             Entry::Pull => self.git.update(cx, |git, cx| git.perform(Action::Pull, cx)),
             Entry::Fetch => self.fetch(cx),
         }
@@ -237,31 +237,6 @@ impl GitPanel {
             cx,
         );
     }
-
-    fn merge(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.git.read(cx);
-        let (Some(base), Some(branch)) = (
-            state.base.clone(),
-            state
-                .status
-                .as_ref()
-                .and_then(|status| status.branch.clone()),
-        ) else {
-            return;
-        };
-        git_controls::confirm(
-            self.git.clone(),
-            Action::Merge { from: base.clone() },
-            git_controls::Confirmation {
-                title: "Merge Branch",
-                description: merge_description(&branch, &base),
-                ok_text: "Merge",
-                danger: false,
-            },
-            window,
-            cx,
-        );
-    }
 }
 
 /// What the confirmation of a force push says it discards.
@@ -307,22 +282,9 @@ fn rebase_warning(branch: &str, base: &str, published: bool) -> String {
     warning
 }
 
-/// What the confirmation of a merge says will happen to `branch`.
-fn merge_description(branch: &str, base: &str) -> String {
-    let name = branches::short_name(base);
-    let merged = if base.starts_with("refs/remotes/") {
-        format!("Hive fetches {name} first, then merges it into {branch}.")
-    } else {
-        format!("Hive merges {name} into {branch}.")
-    };
-    format!(
-        "{merged} The branch keeps its commits as they are; a conflict pauses the merge until you continue or abort it."
-    )
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{force_push_warning, merge_description, rebase_warning};
+    use super::{force_push_warning, rebase_warning};
     use hive_core::git::changes::ForcePushPreview;
 
     fn preview(total: usize, discarded: &[&str]) -> ForcePushPreview {
@@ -363,18 +325,5 @@ mod tests {
         let local = rebase_warning("feature", "refs/heads/main", false);
         assert!(local.starts_with("Hive replays the commits of feature on top of main."));
         assert!(!local.contains("Force Push"));
-    }
-
-    #[test]
-    fn a_merge_says_what_it_fetches_and_that_the_branch_keeps_its_commits() {
-        let remote = merge_description("feature", "refs/remotes/origin/develop");
-        assert!(
-            remote.starts_with("Hive fetches origin/develop first, then merges it into feature.")
-        );
-        assert!(remote.contains("keeps its commits"));
-
-        let local = merge_description("feature", "refs/heads/main");
-        assert!(local.starts_with("Hive merges main into feature."));
-        assert!(!local.contains("fetches"));
     }
 }

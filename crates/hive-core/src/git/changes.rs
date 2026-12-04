@@ -65,9 +65,16 @@ pub enum Action {
     /// Replay the current branch on top of the branch `onto` names by its full ref, fetching
     /// its remote first; the caller must have confirmed rewriting the branch.
     Rebase { onto: String },
-    /// Merge the branch `from` names by its full ref into the current branch, fetching its
-    /// remote first; a conflict leaves the merge unfinished.
-    Merge { from: String },
+    /// Merge the branch `from` names by its full ref into the current branch in `mode`,
+    /// fetching its remote first; a blank `message` keeps Git's. A conflict leaves the merge
+    /// unfinished.
+    Merge {
+        from: String,
+        #[serde(default)]
+        mode: merge::MergeMode,
+        #[serde(default)]
+        message: String,
+    },
     /// Resolve one unmerged path with a whole side, replacing the working file; the caller
     /// must have confirmed the loss of its content.
     ResolveWith { path: String, side: conflicts::Side },
@@ -285,7 +292,11 @@ pub fn execute(
             return remote::force_push(host, cwd, remote, expected, head, stop).map(Some);
         }
         Action::Rebase { onto } => return rebase::onto_branch(host, cwd, onto, stop),
-        Action::Merge { from } => return merge::from_branch(host, cwd, from, stop),
+        Action::Merge {
+            from,
+            mode,
+            message,
+        } => return merge::from_branch(host, cwd, from, *mode, message, stop),
         Action::Stage(selected) => paths(host, cwd, &["add", "-A"], selected),
         Action::Unstage(selected) => {
             if status::read(host, cwd)?.oid.is_some() {
@@ -327,7 +338,12 @@ pub fn execute(
     local.map(|()| None)
 }
 
-fn commit(host: &Host, cwd: &Path, message: &str, stop: &Cancellation) -> Result<(), GitError> {
+pub(super) fn commit(
+    host: &Host,
+    cwd: &Path,
+    message: &str,
+    stop: &Cancellation,
+) -> Result<(), GitError> {
     if message.trim().is_empty() {
         return Err(GitError::Invalid("Enter a commit message.".into()));
     }
