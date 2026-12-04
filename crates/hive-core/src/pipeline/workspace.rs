@@ -305,11 +305,8 @@ fn checks_within(
             },
             |out, err| progress.printed(out, err),
         );
-        // What a skipped check printed is all it leaves: stopping it discards its log.
-        let printed = progress.current().map(|check| check.output);
-        progress.finish();
-        if check.is_cancelled() && !cancellation.is_cancelled() {
-            results.push(skipped(index, lane, printed.unwrap_or_default()));
+        if let Some(output) = progress.finish(cancellation) {
+            results.push(skipped(index, lane, output));
             continue;
         }
         let (exit_code, output) = match ran {

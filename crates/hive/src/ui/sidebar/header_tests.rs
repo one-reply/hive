@@ -363,3 +363,54 @@ fn tree_branch_meets_the_title_line_of_every_row() {
     // A short row (worktree being created) is centered on itself.
     assert_eq!(branch_y(CREATING_HEIGHT), ROW_GAP + CREATING_HEIGHT / 2.);
 }
+
+#[gpui::test]
+fn tree_guides_join_consecutive_rows_and_stop_at_the_last_title(cx: &mut TestAppContext) {
+    use super::{
+        CARD_HEIGHT_WITH_META, TREE_BRANCH_GAP, TREE_INDENT, TREE_LINE_WIDTH, TREE_LINE_X,
+    };
+    use gpui_kit::{Bounds, Hsla, rgb, size};
+
+    struct TwoRows;
+    impl Render for TwoRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex().children([CARD_HEIGHT, CARD_HEIGHT_WITH_META].map(|height| {
+                super::tree_branch(
+                    div().mt(ROW_GAP).h(height).into_any_element(),
+                    height,
+                    height == CARD_HEIGHT_WITH_META,
+                    rgb(0x1254ab).into(),
+                )
+            }))
+        }
+    }
+
+    let (_, cx) = cx.add_window_view(|_, _| TwoRows);
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let color: Hsla = rgb(0x1254ab).into();
+        let quads: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == color.into())
+            .map(|quad| quad.bounds)
+            .collect();
+        let first = CARD_HEIGHT + ROW_GAP;
+        let arm = TREE_INDENT - TREE_LINE_X - TREE_BRANCH_GAP;
+        let y = branch_y(CARD_HEIGHT);
+        let expected = [
+            (px(0.), TREE_LINE_WIDTH, first),
+            (y, arm, TREE_LINE_WIDTH),
+            (first, TREE_LINE_WIDTH, y + TREE_LINE_WIDTH),
+            (first + y, arm, TREE_LINE_WIDTH),
+        ];
+        assert_eq!(quads.len(), expected.len());
+        for (top, width, height) in expected {
+            let bounds = Bounds::new(point(TREE_LINE_X, top), size(width, height));
+            assert!(
+                quads.contains(&bounds.scale(window.scale_factor())),
+                "{bounds:?}"
+            );
+        }
+    });
+}

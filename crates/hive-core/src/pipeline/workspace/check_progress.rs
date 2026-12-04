@@ -59,12 +59,12 @@ impl CheckProgress {
     /// the returned part of `run`, which a skip cancels.
     pub(super) fn start(&self, lane: usize, run: &Cancellation) -> Arc<Cancellation> {
         let stop = run.part();
-        self.set(Some(Printed {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Printed {
             lane,
             stdout: Vec::new(),
             stderr: Vec::new(),
             stop: stop.clone(),
-        }));
+        });
         stop
     }
 
@@ -79,13 +79,12 @@ impl CheckProgress {
         }
     }
 
-    /// The running command has ended; its result now speaks for it.
-    pub(super) fn finish(&self) {
-        self.set(None);
-    }
-
-    fn set(&self, printed: Option<Printed>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = printed;
+    /// Takes the output of a skipped check. A completed command already has its log,
+    /// and cancelling the entire run takes precedence over skipping one check.
+    pub(super) fn finish(&self, run: &Cancellation) -> Option<String> {
+        let printed = self.0.lock().unwrap_or_else(|e| e.into_inner()).take()?;
+        (printed.stop.is_cancelled() && !run.is_cancelled())
+            .then(|| output_text(&printed.stdout, &printed.stderr))
     }
 }
 
@@ -101,7 +100,8 @@ mod tests {
         // Output reported before any check starts belongs to nothing.
         progress.printed(b"stray", b"");
         assert_eq!(progress.current(), None);
-        progress.start(2, &Cancellation::default());
+        let run = Cancellation::default();
+        progress.start(2, &run);
         let running = |output: &str| RunningCheck {
             lane: 2,
             output: output.into(),
@@ -113,7 +113,7 @@ mod tests {
             progress.current(),
             Some(running("PASS a.test.js\nPASS b.test.js\nWatch Usage"))
         );
-        progress.finish();
+        assert_eq!(progress.finish(&run), None);
         assert_eq!(progress.current(), None);
     }
 
@@ -128,7 +128,20 @@ mod tests {
         assert!(progress.skip(1));
         assert!(check.is_cancelled());
         assert!(!run.is_cancelled());
-        progress.finish();
+        progress.printed(b"output", b"error");
+        assert_eq!(progress.finish(&run).as_deref(), Some("output\nerror"));
         assert!(!progress.skip(1));
+    }
+
+    #[test]
+    fn stopping_the_run_while_a_check_is_skipped_does_not_save_a_skipped_result() {
+        let progress = CheckProgress::default();
+        let run = Cancellation::default();
+        progress.start(0, &run);
+        progress.printed(b"partial output", b"");
+        assert!(progress.skip(0));
+        run.cancel();
+        assert_eq!(progress.finish(&run), None);
+        assert_eq!(progress.current(), None);
     }
 }

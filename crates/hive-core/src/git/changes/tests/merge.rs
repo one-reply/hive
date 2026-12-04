@@ -78,6 +78,16 @@ fn merge_from_a_local_base_does_not_fetch() {
 }
 
 #[test]
+fn merge_treats_the_selected_branch_as_an_operand_even_when_git_lists_a_leading_dash() {
+    let (repo, _remote) = feature();
+    repo.git(&["update-ref", "refs/heads/-odd", "main"]);
+    assert_eq!(
+        repo.action(merge("refs/heads/-odd")).unwrap(),
+        merged("-odd", false)
+    );
+}
+
+#[test]
 fn merge_pauses_on_a_conflict_and_abort_restores_the_branch() {
     let (repo, remote) = feature();
     let before = repo.git(&["rev-parse", "HEAD"]);

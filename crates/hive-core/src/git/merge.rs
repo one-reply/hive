@@ -68,7 +68,7 @@ pub(super) fn from_branch(
     }
     // Git names the merge after the argument; the short name it listed is unambiguous
     // (`heads/develop` next to a tag), so the message reads like a terminal merge.
-    args.push(&base.name);
+    args.extend(["--", &base.name]);
     let merged = run_stoppable(host, cwd, &args, stop);
     if conflicts::paused(host, cwd, merged)? {
         return Ok(None);

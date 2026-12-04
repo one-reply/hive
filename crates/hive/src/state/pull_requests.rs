@@ -116,39 +116,57 @@ impl PullRequests {
                         .flat_map(|p| {
                             p.worktrees
                                 .iter()
-                                .map(move |w| (p.host.clone(), w.path.clone(), head_key(&w.head)))
+                                .map(move |w| ((p.host.clone(), w.path.clone()), head_key(&w.head)))
                         })
                         .collect::<Vec<_>>()
                 });
+                let live: HashSet<_> = targets.iter().map(|(key, _)| key).collect();
                 let _ = this.update(cx, |this, cx| {
                     let count = this.cards.len();
-                    this.cards.retain(|(host, path), _| {
-                        targets.iter().any(|(h, p, _)| h == host && p == path)
-                    });
+                    this.cards.retain(|key, _| live.contains(key));
                     if this.cards.len() != count {
                         cx.notify();
                     }
                 });
-                attempted.retain(|(host, path), _| {
-                    targets.iter().any(|(h, p, _)| h == host && p == path)
-                });
+                attempted.retain(|key, _| live.contains(key));
                 let window_active = git.read_with(cx, |git, _| git.window_active);
-                for (host, path, head) in targets.into_iter().filter(|_| window_active) {
-                    let key = (host.clone(), path.clone());
+                let mut local_cards_handled = false;
+                for (key, head) in targets.iter().filter(|_| window_active) {
                     let now = Instant::now();
-                    if !is_due(attempted.get(&key), &head, now) {
+                    if (local_cards_handled && key.0.is_local())
+                        || !is_due(attempted.get(key), head, now)
+                    {
                         continue;
                     }
                     let failures = attempted
-                        .get(&key)
-                        .filter(|attempt| attempt.head == head)
+                        .get(key)
+                        .filter(|attempt| attempt.head == *head)
                         .map_or(0, |attempt| attempt.failures);
-                    let (h, p) = (host.clone(), path.clone());
-                    let result = cx
+                    let (host, path) = key.clone();
+                    let (result, local_tools_missing) = cx
                         .background_executor()
-                        .spawn(async move { pull_request::read(&h, &p) })
+                        .spawn(async move {
+                            let result = pull_request::read(&host, &path);
+                            // An installed CLI can also return 127 for a repository-specific failure.
+                            let missing = host.is_local()
+                                && matches!(result, Err(pull_request::Error::Missing))
+                                && Provider::ALL.into_iter().all(|p| p.executable().is_none());
+                            (result, missing)
+                        })
                         .await;
-                    let stale = host == Host::Local
+                    if local_tools_missing {
+                        local_cards_handled = true;
+                        if this
+                            .update(cx, |this, cx| {
+                                this.record_missing_local_tools(&targets, &mut attempted, now, cx)
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    let stale = key.0.is_local()
                         && result
                             .as_ref()
                             .err()
@@ -173,7 +191,7 @@ impl PullRequests {
                         at: now,
                         failures,
                     };
-                    attempted.insert(key, attempt);
+                    attempted.insert(key.clone(), attempt);
                     let status = match result {
                         Ok(pr) => Status::Ready(pr),
                         Err(error) => Status::Unavailable {
@@ -183,13 +201,11 @@ impl PullRequests {
                     };
                     if this
                         .update(cx, |this, cx| {
-                            let key = (host, path);
-                            let value = (head, status);
-                            if this.cards.get(&key) != Some(&value) {
-                                if let Status::Unavailable { message: error, .. } = &value.1 {
+                            if this.card_changed(key, head, &status) {
+                                if let Status::Unavailable { message: error, .. } = &status {
                                     tracing::warn!(?key, %error, "PR/MR metadata unavailable");
                                 }
-                                this.cards.insert(key, value);
+                                this.cards.insert(key.clone(), (head.clone(), status));
                                 cx.notify();
                             }
                         })
@@ -210,6 +226,52 @@ impl PullRequests {
             requests: HashMap::new(),
         }
     }
+    fn card_changed(&self, key: &Key, head: &str, status: &Status) -> bool {
+        self.cards
+            .get(key)
+            .is_none_or(|(previous_head, previous_status)| {
+                previous_head != head || previous_status != status
+            })
+    }
+
+    /// Missing local executables are shared by all local repositories for this poll.
+    fn record_missing_local_tools(
+        &mut self,
+        targets: &[(Key, String)],
+        attempted: &mut HashMap<Key, Attempt>,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        let error = pull_request::Error::Missing;
+        let status = Status::Unavailable {
+            message: error.to_string(),
+            authentication: None,
+        };
+        let mut changed = 0;
+        for (key, head) in targets {
+            if !key.0.is_local() || !is_due(attempted.get(key), head, now) {
+                continue;
+            }
+            attempted.insert(
+                key.clone(),
+                Attempt {
+                    head: head.clone(),
+                    at: now,
+                    failures: 0,
+                },
+            );
+            if self.card_changed(key, head, &status) {
+                self.cards
+                    .insert(key.clone(), (head.clone(), status.clone()));
+                changed += 1;
+            }
+        }
+        if changed != 0 {
+            tracing::warn!(worktrees = changed, %error, "PR/MR metadata unavailable");
+            cx.notify();
+        }
+    }
+
     pub(crate) fn refresh(&mut self, provider: Provider, _: &mut Context<Self>) {
         let generation = self.refresh_generations.entry(provider).or_default();
         *generation = generation.wrapping_add(1);
@@ -237,6 +299,9 @@ pub(crate) fn can_connect(host: &Host, status: &Status) -> Option<Provider> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod missing_tests;
 
 #[cfg(test)]
 mod tests {
