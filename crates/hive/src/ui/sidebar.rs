@@ -72,6 +72,14 @@ const SELECTION_DURATION: Duration = Duration::from_millis(200);
 const HOVER_BACKGROUND_OPACITY: f32 = 0.05;
 const ACTIVE_PROJECT_LINE_WIDTH: Pixels = px(2.);
 const ACTIVE_PROJECT_LINE_INSET: Pixels = px(2.);
+/// Rows under a project header sit this far right, leaving room for the tree guide.
+const TREE_INDENT: Pixels = px(28.);
+/// The guide runs under the center of the project badge (header inset + half the badge).
+const TREE_LINE_X: Pixels = px(17.);
+/// The branch stops short of the card's border.
+const TREE_BRANCH_GAP: Pixels = px(2.);
+const TREE_LINE_WIDTH: Pixels = px(1.);
+const TREE_LINE_OPACITY: f32 = 0.2;
 
 pub struct Sidebar {
     projects: Entity<Projects>,
@@ -174,20 +182,25 @@ impl Sidebar {
             window,
             cx,
         );
-        let list = (unfolded > 0.).then(|| {
-            let rows = self.render_rows(project, window, cx);
-            v_flex()
-                .overflow_hidden()
-                .when(unfolded < 1., |list| {
-                    let height = rows
-                        .iter()
-                        .map(|(_, height)| *height + ROW_GAP)
-                        .sum::<Pixels>();
-                    list.h(height * unfolded)
-                })
-                .children(rows.into_iter().map(|(row, _)| row))
-                .into_any_element()
-        });
+        let list =
+            (unfolded > 0.).then(|| {
+                let rows = self.render_rows(project, window, cx);
+                let last = rows.len().saturating_sub(1);
+                let line = cx.theme().sidebar_foreground.opacity(TREE_LINE_OPACITY);
+                v_flex()
+                    .overflow_hidden()
+                    .when(unfolded < 1., |list| {
+                        let height = rows
+                            .iter()
+                            .map(|(_, height)| *height + ROW_GAP)
+                            .sum::<Pixels>();
+                        list.h(height * unfolded)
+                    })
+                    .children(rows.into_iter().enumerate().map(|(row_ix, (row, height))| {
+                        tree_branch(row, height, row_ix == last, line)
+                    }))
+                    .into_any_element()
+            });
         self.project_group(ix, project, open, list, window, cx)
     }
 
@@ -656,7 +669,6 @@ impl Sidebar {
             .h(height)
             .flex_none()
             .mt(ROW_GAP)
-            .ml_1()
             .pl_2()
             .pr_1p5()
             .rounded_lg()
@@ -916,12 +928,47 @@ fn host_badge(label: SharedString, fg: Hsla, muted_fg: Hsla) -> impl IntoElement
 }
 
 /// Placeholder card while `git worktree add` runs.
+/// Indents a row under its project header and draws its branch of the tree guide: the stem
+/// continues past every row but the last, which ends the stem at its branch.
+fn tree_branch(row: AnyElement, height: Pixels, is_last: bool, color: Hsla) -> impl IntoElement {
+    let branch_y = branch_y(height);
+    let stem = div()
+        .absolute()
+        .top_0()
+        .left(TREE_LINE_X)
+        .w(TREE_LINE_WIDTH)
+        .bg(color);
+    div()
+        .relative()
+        .pl(TREE_INDENT)
+        .child(row)
+        .child(if is_last {
+            stem.h(branch_y + TREE_LINE_WIDTH)
+        } else {
+            stem.bottom_0()
+        })
+        .child(
+            div()
+                .absolute()
+                .top(branch_y)
+                .left(TREE_LINE_X)
+                .w(TREE_INDENT - TREE_LINE_X - TREE_BRANCH_GAP)
+                .h(TREE_LINE_WIDTH)
+                .bg(color),
+        )
+}
+
+/// Where a row's branch meets it: the middle of its title line, which for a card is the
+/// middle of the title-only card height (a meta line sits below without moving it much).
+fn branch_y(row_height: Pixels) -> Pixels {
+    ROW_GAP + row_height.min(CARD_HEIGHT) / 2.
+}
+
 fn render_creating(cx: &App) -> impl IntoElement {
     h_flex()
         .h(CREATING_HEIGHT)
         .flex_none()
         .mt(ROW_GAP)
-        .ml_1()
         .pl_2()
         .gap_2()
         .text_size(META_TEXT)

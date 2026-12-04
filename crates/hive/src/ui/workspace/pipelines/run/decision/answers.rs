@@ -62,8 +62,8 @@ impl Answers {
         }
     }
 
-    /// The resolution the answers make, or the first finding dismissed without a reason.
-    pub(super) fn resolution(&self, cx: &App) -> Result<Resolution, usize> {
+    /// The resolution the answers make.
+    pub(super) fn resolution(&self, cx: &App) -> Resolution {
         let notes: Vec<String> = self
             .notes
             .iter()
@@ -86,13 +86,9 @@ impl Answers {
 }
 
 /// The resolution of `choices` with their `notes`, of which the first `findings` are about
-/// findings and the rest about failed checks; or the first dismissal without a reason. A
-/// note typed and then switched back to a plain fix is not sent.
-pub(super) fn resolve(
-    choices: &[Choice],
-    notes: &[String],
-    findings: usize,
-) -> Result<Resolution, usize> {
+/// findings and the rest about failed checks. A note typed and then switched back to a
+/// plain fix is not sent.
+pub(super) fn resolve(choices: &[Choice], notes: &[String], findings: usize) -> Resolution {
     let mut resolution = Resolution::default();
     for (ix, (choice, note)) in choices.iter().zip(notes).enumerate() {
         let note = match choice {
@@ -104,12 +100,11 @@ pub(super) fn resolve(
             continue;
         }
         resolution.findings.push(match choice {
-            Choice::Dismiss if note.is_empty() => return Err(ix),
             Choice::Dismiss => Verdict::Dismiss(note),
             Choice::Fix | Choice::Note => Verdict::Fix(note),
         });
     }
-    Ok(resolution)
+    resolution
 }
 
 /// How many issues `resolution` sends back to be fixed.
@@ -187,10 +182,7 @@ pub(super) fn controls(answers: &Entity<Answers>, ix: usize, w: &mut Window, cx:
         return controls;
     }
     let label = match asked {
-        Choice::Dismiss => h_flex()
-            .gap_0p5()
-            .child(subtle("Why it can stay as it is", cx))
-            .child(required_mark(cx)),
+        Choice::Dismiss => h_flex().child(subtle("Why it can stay as it is", cx)),
         Choice::Fix | Choice::Note => h_flex().child(subtle("Note for the developer", cx)),
     };
     // The reveal lays its child out as its own root and clips it: the full width keeps the

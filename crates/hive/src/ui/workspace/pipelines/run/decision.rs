@@ -1,6 +1,5 @@
 //! Explicit user decisions at a repair limit or cancellation.
 use super::*;
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
 use hive_core::pipeline::{Resolution, Severity};
@@ -208,7 +207,7 @@ fn evidence(brief: &Brief, answers: &Entity<Answers>, w: &mut Window, cx: &mut A
 
 /// Lays the decision out on `alert`: the issues and the choice for each scroll in the
 /// dialog's body, while what applying does and the buttons stay in view below it. `apply`
-/// gets the resolution once every dismissal has a reason and says whether the dialog closes.
+/// gets the resolution and says whether the dialog closes.
 fn form(
     alert: AlertDialog,
     brief: &Brief,
@@ -218,18 +217,12 @@ fn form(
     cx: &mut App,
 ) -> AlertDialog {
     let resolution = answers.read(cx).resolution(cx);
-    let (label, outcome) = match &resolution {
-        Ok(resolution) => (apply_label(resolution), consequence(resolution).to_owned()),
-        Err(ix) => (
-            "Apply decision".to_owned(),
-            format!("Say why finding {} can stay as it is.", ix + 1),
-        ),
-    };
+    let (label, outcome) = (apply_label(&resolution), consequence(&resolution));
     let submit = Rc::new({
         let answers = answers.clone();
-        move |cx: &mut App| match answers.read(cx).resolution(cx) {
-            Ok(resolution) => apply(resolution, cx),
-            Err(_) => false,
+        move |cx: &mut App| {
+            let resolution = answers.read(cx).resolution(cx);
+            apply(resolution, cx)
         }
     });
     let by_button = submit.clone();
@@ -253,7 +246,6 @@ fn form(
                         .cursor_pointer()
                         .primary()
                         .label(label)
-                        .disabled(resolution.is_err())
                         .on_click(move |_, window, cx| {
                             if by_button(cx) {
                                 window.close_dialog(cx);
