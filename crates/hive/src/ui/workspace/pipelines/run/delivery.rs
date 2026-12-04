@@ -86,9 +86,10 @@ impl RunView {
         }
         let (project, worktree) = (lane.project.clone(), lane.worktree.clone());
         let host = run.host().clone();
-        let open_worktree = button(
+        let open_worktree = button_with_icon(
             ("open-run-worktree", ix),
             "Open worktree",
+            Lucide::FolderGit2,
             ButtonLook::Outline,
             w,
             cx,
@@ -103,10 +104,11 @@ impl RunView {
                 w.dispatch_action(Box::new(TogglePipelines), cx);
             },
         );
-        let refresh = button(
+        let refresh = button_with_icon(
             ("refresh-delivery", ix),
             "Refresh",
-            ButtonLook::Ghost,
+            Lucide::RefreshCw,
+            ButtonLook::Outline,
             w,
             cx,
             |v, _, cx| {
@@ -116,6 +118,8 @@ impl RunView {
                     .update(cx, |p, cx| p.refresh_delivery(v.id, cx))
             },
         );
+        // Grouped like the card's header actions, so both rows end in one column.
+        let actions = h_flex().gap_1().child(refresh).child(open_worktree);
         match state {
             Some(Delivery::Opening) => row.child(subtle("Opening pull request…", cx)),
             Some(Delivery::Opened(url)) => {
@@ -133,14 +137,14 @@ impl RunView {
                 row.child(subtle("Checking publication…", cx))
             }
             // A step the user still owes is not an error and stays muted.
-            Some(Delivery::Unpublished(step)) => row
-                .child(open_worktree)
-                .child(refresh)
-                .child(delivery_message(ix, step, cx.theme().muted_foreground)),
-            Some(Delivery::Failed(error)) => row
-                .child(open_worktree)
-                .child(refresh)
-                .child(delivery_message(ix, error, cx.theme().danger)),
+            Some(Delivery::Unpublished(step)) => {
+                row.child(actions)
+                    .child(delivery_message(ix, step, cx.theme().muted_foreground))
+            }
+            Some(Delivery::Failed(error)) => {
+                row.child(actions)
+                    .child(delivery_message(ix, error, cx.theme().danger))
+            }
             Some(Delivery::Ready) => row.child(button(
                 ("create-run-pull-request", ix),
                 "Create pull request…",

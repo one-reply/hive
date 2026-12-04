@@ -254,11 +254,11 @@ pub struct Step {
 }
 
 fn default_limit() -> u8 {
-    3
+    1
 }
 
 impl Step {
-    /// A stage using the default model and three automatic repair rounds.
+    /// A stage using the default model and one automatic repair round.
     pub fn new(name: &str, instruction: &str) -> Self {
         Self {
             name: name.into(),

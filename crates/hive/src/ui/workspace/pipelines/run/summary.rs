@@ -61,13 +61,15 @@ impl RunView {
             w,
             cx,
         );
-        let toggle = button(
+        let (toggle_label, toggle_icon) = if self.summary_expanded {
+            ("Hide reports", Lucide::ChevronUp)
+        } else {
+            ("Show reports", Lucide::ChevronDown)
+        };
+        let toggle = button_with_icon(
             "completion-reports",
-            if self.summary_expanded {
-                "Hide reports"
-            } else {
-                "Show reports"
-            },
+            toggle_label,
+            toggle_icon,
             ButtonLook::Outline,
             w,
             cx,
@@ -112,8 +114,7 @@ impl RunView {
             .child(heading(title))
             .child(subtle(outcome, cx))
             .child(div().flex_1())
-            .child(copy)
-            .child(toggle);
+            .child(h_flex().gap_1().child(copy).child(toggle));
         // No card gap: the spacing above the reports unfolds with them instead of jumping.
         let card = card(cx)
             .gap_0()

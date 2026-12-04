@@ -9,7 +9,12 @@ use std::{
     process::Command,
 };
 
-/// Add this pane's MCP server without replacing other servers or changing permissions.
+/// The one tool a pipeline pane's server lists: the step's typed result, bound to its grant.
+const REPORT_TOOL: &str = "report";
+
+/// Add this pane's MCP server without replacing other servers or changing permissions, except
+/// that a pipeline pane may call its `report` tool without asking: the server name is new for
+/// every pane, so an agent's "always allow" never carries over to the next attempt.
 /// OpenCode 2 and Antigravity have no verified session-only MCP override; they retain CLI access.
 pub fn attach(
     command: &mut Command,
@@ -55,8 +60,11 @@ pub fn attach(
             }
             command.args([
                 "--mcp-config",
-                &json!({"mcpServers": {name: server}}).to_string(),
+                &json!({"mcpServers": {&name: server}}).to_string(),
             ]);
+            if pipeline {
+                command.args(["--allowedTools", &format!("mcp__{name}__{REPORT_TOOL}")]);
+            }
         }
         AgentKind::Codex => {
             let prefix = format!("mcp_servers.{name}");
@@ -64,6 +72,8 @@ pub fn attach(
                 command.args([
                     "-c",
                     &format!("{prefix}.env_vars={}", json!([super::REPORT_GRANT_ENV])),
+                    "-c",
+                    &format!("{prefix}.tools.{REPORT_TOOL}.approval_mode=\"approve\""),
                 ]);
             }
             for (key, value) in [
@@ -146,6 +156,45 @@ mod tests {
                 .join(" ");
             assert!(args.contains(super::super::REPORT_GRANT_ENV));
             assert!(!args.contains("ephemeral-value"));
+        }
+    }
+    #[test]
+    fn only_pipeline_panes_preapprove_the_report_tool() {
+        let launch = |agent, grant: bool| {
+            let mut command = Command::new("agent");
+            if grant {
+                command.env(super::super::REPORT_GRANT_ENV, "grant");
+            }
+            attach(
+                &mut command,
+                agent,
+                Path::new("/tmp/one/a"),
+                7,
+                Path::new("/Apps/Hive"),
+            )
+            .unwrap();
+            command
+                .get_args()
+                .map(|a| a.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let codex = launch(AgentKind::Codex, true);
+        let approval = codex
+            .iter()
+            .find(|arg| arg.contains(".tools.report.approval_mode"))
+            .unwrap();
+        assert!(approval.starts_with("mcp_servers.hive_"));
+        assert!(approval.ends_with("_7.tools.report.approval_mode=\"approve\""));
+        let claude = launch(AgentKind::ClaudeCode, true);
+        let allowed = claude
+            .iter()
+            .position(|arg| arg == "--allowedTools")
+            .unwrap();
+        assert!(claude[allowed + 1].starts_with("mcp__hive_"));
+        assert!(claude[allowed + 1].ends_with("_7__report"));
+        for agent in [AgentKind::Codex, AgentKind::ClaudeCode] {
+            let args = launch(agent, false).join(" ");
+            assert!(!args.contains("approval_mode") && !args.contains("--allowedTools"));
         }
     }
     #[test]
