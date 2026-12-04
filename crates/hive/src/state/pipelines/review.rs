@@ -1,20 +1,49 @@
 use super::*;
 
+/// Shared by the open run views. Execution and delivery can outlive every viewer.
+#[derive(Default)]
+pub(crate) struct Review {
+    repos: Option<Result<Vec<ReviewRepo>, String>>,
+    patch: Option<PatchPreview>,
+    since_feedback: bool,
+    review_job: Option<u64>,
+    patch_job: Option<u64>,
+}
+
+impl Review {
+    pub(crate) fn repos(&self) -> Option<&Result<Vec<ReviewRepo>, String>> {
+        self.repos.as_ref()
+    }
+
+    pub(crate) fn patch(&self) -> Option<&PatchPreview> {
+        self.patch.as_ref()
+    }
+}
+
 impl Pipelines {
-    pub(super) fn clear_review(&mut self, id: u64) {
-        if let Some(runtime) = self.runtime.get_mut(&id) {
-            runtime.review = None;
-            runtime.patch = None;
-            runtime.review_job = None;
-            runtime.patch_job = None;
+    /// Each run view owns the preview it can show. A late read holds only a weak handle.
+    pub(crate) fn open_review(&mut self, id: u64, cx: &mut App) -> Entity<Review> {
+        if let Some(review) = self.reviews.get(&id).and_then(WeakEntity::upgrade) {
+            return review;
+        }
+        self.reviews.retain(|_, slot| slot.upgrade().is_some());
+        let review = cx.new(|_| Review::default());
+        self.reviews.insert(id, review.downgrade());
+        review
+    }
+
+    pub(super) fn clear_review(&mut self, id: u64, cx: &mut App) {
+        if let Some(review) = self.reviews.get(&id).and_then(WeakEntity::upgrade) {
+            review.update(cx, |review, _| *review = Review::default());
         }
     }
 
     pub(crate) fn load_review(&mut self, id: u64, since_feedback: bool, cx: &mut Context<Self>) {
-        if self
-            .runtime(id)
-            .is_some_and(|r| r.review_job.is_some() && r.since_feedback == since_feedback)
-        {
+        let Some(slot) = self.reviews.get(&id).and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let review = slot.read(cx);
+        if review.review_job.is_some() && review.since_feedback == since_feedback {
             return;
         }
         let Ok(run) = self.run(id, cx) else { return };
@@ -23,10 +52,15 @@ impl Pipelines {
             return;
         }
         let run = run.clone();
-        self.clear_review(id);
-        self.runtime_mut(id).since_feedback = since_feedback;
         let read = self.next_job();
-        self.runtime_mut(id).review_job = Some(read);
+        slot.update(cx, |review, _| {
+            *review = Review {
+                since_feedback,
+                review_job: Some(read),
+                ..Review::default()
+            }
+        });
+        let pending = slot.downgrade();
         let work = cx.background_executor().spawn(async move {
             if run.host().is_local() {
                 workspace::review_round(&run, since_feedback).map_err(|e| e.to_string())
@@ -42,13 +76,14 @@ impl Pipelines {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |p, cx| {
-                // A cancelled run dropped its runtime; its late read is discarded.
-                if let Some(runtime) = p.runtime.get_mut(&id)
-                    && runtime.review_job == Some(read)
+            let _ = this.update(cx, |_, cx| {
+                if let Some(slot) = pending.upgrade()
+                    && slot.read(cx).review_job == Some(read)
                 {
-                    runtime.review_job = None;
-                    runtime.review = Some(result);
+                    slot.update(cx, |review, _| {
+                        review.review_job = None;
+                        review.repos = Some(result);
+                    });
                     cx.notify();
                 }
             });
@@ -64,23 +99,29 @@ impl Pipelines {
         path: String,
         cx: &mut Context<Self>,
     ) {
-        let file = self
-            .review(id)
+        let Some(slot) = self.reviews.get(&id).and_then(WeakEntity::upgrade) else {
+            return;
+        };
+        let review = slot.read(cx);
+        let since = review.since_feedback;
+        let file = review
+            .repos()
             .and_then(|r| r.as_ref().ok())
             .and_then(|repos| repos.iter().find(|r| r.lane == lane))
             .and_then(|repo| repo.files.iter().find(|f| f.path == path))
             .cloned();
         let host = self.run(id, cx).map(|r| r.host().clone()).ok();
-        let since = self.runtime(id).is_some_and(|r| r.since_feedback);
         let binding = self
             .run(id, cx)
             .ok()
             .and_then(|r| r.lanes().get(lane))
             .cloned();
         let read = self.next_job();
-        let runtime = self.runtime_mut(id);
-        runtime.patch_job = Some(read);
-        runtime.patch = None;
+        slot.update(cx, |review, _| {
+            review.patch_job = Some(read);
+            review.patch = None;
+        });
+        let pending = slot.downgrade();
         let work = cx.background_executor().spawn(async move {
             let host = host.ok_or("Run unavailable.")?;
             let lane_ix = lane;
@@ -110,12 +151,14 @@ impl Pipelines {
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |p, cx| {
-                if let Some(runtime) = p.runtime.get_mut(&id)
-                    && runtime.patch_job == Some(read)
+            let _ = this.update(cx, |_, cx| {
+                if let Some(slot) = pending.upgrade()
+                    && slot.read(cx).patch_job == Some(read)
                 {
-                    runtime.patch_job = None;
-                    runtime.patch = Some((lane, path, result));
+                    slot.update(cx, |review, _| {
+                        review.patch_job = None;
+                        review.patch = Some((lane, path, result));
+                    });
                     cx.notify();
                 }
             });
@@ -234,5 +277,49 @@ impl Pipelines {
         if let Err(error) = result {
             self.stop_for(id, runtime::Failure::Acceptance(error), cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit as gpui;
+    use gpui_kit::TestAppContext;
+
+    #[gpui::test]
+    fn only_the_last_view_releases_the_review_and_late_reads_cannot_restore_it(
+        cx: &mut TestAppContext,
+    ) {
+        let pipelines = super::super::tests::recovering(cx);
+        let open = |cx: &mut TestAppContext| pipelines.update(cx, |p, cx| p.open_review(42, cx));
+        let first = open(cx);
+        let second = open(cx);
+        assert_eq!(first, second);
+        first.update(cx, |review, _| {
+            review.repos = Some(Ok(Vec::new()));
+            review.patch = Some((0, "old".into(), Ok(Vec::new())));
+        });
+        drop(first);
+        cx.run_until_parked();
+        pipelines.update(cx, |p, cx| {
+            assert!(second.read(cx).repos().unwrap().is_ok());
+            assert_eq!(second.read(cx).patch().unwrap().1, "old");
+            p.load_review(42, false, cx);
+            p.load_patch(42, 0, "missing".into(), cx);
+        });
+        drop(second);
+        let reopened = open(cx);
+        cx.run_until_parked();
+        reopened.read_with(cx, |review, _| {
+            assert!(review.repos().is_none());
+            assert!(review.patch().is_none());
+        });
+        drop(reopened);
+        cx.run_until_parked();
+        pipelines.update(cx, |p, cx| {
+            p.load_review(42, false, cx);
+            p.load_patch(42, 0, "missing".into(), cx);
+            assert!(p.reviews[&42].upgrade().is_none());
+            assert!(p.run(42, cx).is_ok());
+        });
     }
 }

@@ -89,6 +89,7 @@ pub(super) struct RunView {
     /// The panel, which opens the launch form a test run's results lead to.
     parent: WeakEntity<PipelinePanel>,
     run: Option<Rc<Run>>,
+    review: Entity<crate::state::pipelines::Review>,
     note: Entity<TextareaState>,
     contract: Entity<TextareaState>,
     plan: Vec<(Entity<TextareaState>, Entity<TextareaState>)>,
@@ -131,7 +132,10 @@ impl RunView {
         let agents = app.agents.clone();
         let pull_requests = app.pull_requests.clone();
         let run = saved_run(store.read(cx), id).cloned().map(Rc::new);
-        pipelines.update(cx, |p, cx| p.refresh_remote(id, cx));
+        let review = pipelines.update(cx, |p, cx| {
+            p.refresh_remote(id, cx);
+            p.open_review(id, cx)
+        });
         let subscriptions = vec![
             cx.observe(&store, move |this, store, cx| {
                 let state = store.read(cx);
@@ -159,12 +163,20 @@ impl RunView {
                 {
                     view.close_session(window, cx);
                 }
-                if view.tab == RunTab::Changes && pipelines.read(cx).review(view.id).is_none() {
+                if view.tab == RunTab::Changes && view.review.read(cx).repos().is_none() {
                     view.selected_file = None;
                     view.display = None;
-                    let id = view.id;
-                    let since = view.since_feedback;
-                    cx.defer(move |cx| pipelines.update(cx, |p, cx| p.load_review(id, since, cx)));
+                    let owner = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        if let Some(owner) = owner.upgrade() {
+                            let view = owner.read(cx);
+                            let (id, since) = (view.id, view.since_feedback);
+                            if view.tab == RunTab::Changes && view.review.read(cx).repos().is_none()
+                            {
+                                pipelines.update(cx, |p, cx| p.load_review(id, since, cx));
+                            }
+                        }
+                    });
                 }
                 cx.notify();
             }),
@@ -173,6 +185,7 @@ impl RunView {
             id,
             parent,
             run,
+            review,
             note: area("", "Feedback or decision rationale", window, cx),
             contract: area("", "Shared contract", window, cx),
             plan: vec![],

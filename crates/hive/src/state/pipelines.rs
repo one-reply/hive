@@ -35,6 +35,7 @@ pub(crate) use delivery::Delivery;
 pub(crate) use images::save_task_image;
 pub(crate) use overview::{Entry, Group, ListedRun, Overview};
 pub(crate) use previews::{Failure, Preview, PreviewKey, RepositoryPreview};
+pub(crate) use review::Review;
 pub(crate) use status::{RunStatus, Waiting};
 pub(crate) use testing::TestLaunch;
 pub(crate) use workspace::ReviewRepo;
@@ -87,6 +88,7 @@ pub(crate) struct Pipelines {
     overdue: HashSet<Ticket>,
     _watchdog: Task<()>,
     runtime: HashMap<u64, runtime::RunRuntime>,
+    reviews: HashMap<u64, WeakEntity<review::Review>>,
     next_job: u64,
     agents: Entity<super::agents::Agents>,
     _agent_status: Vec<Subscription>,
@@ -180,6 +182,7 @@ impl Pipelines {
             overdue: HashSet::new(),
             _watchdog: Self::watch(cx),
             runtime,
+            reviews: HashMap::new(),
             next_job: 0,
             agents: agents.clone(),
             _agent_status: agent_status,
@@ -440,7 +443,7 @@ impl Pipelines {
         if run.phase() != Phase::Accepted
             && !(previous == Phase::Acceptance && run.phase() == previous)
         {
-            self.clear_review(id);
+            self.clear_review(id, cx);
         }
         Ok(self.store.update(cx, |s, cx| {
             s.checkpoint_pipelines(cx, |l| {
@@ -464,7 +467,7 @@ impl Pipelines {
         for ticket in tickets {
             self.stop_session(&ticket, cx);
         }
-        self.drop_runtime(id);
+        self.drop_runtime(id, cx);
         cx.notify();
         Ok(())
     }

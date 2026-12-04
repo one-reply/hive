@@ -34,7 +34,7 @@ impl Pipelines {
         self.suspended.retain(|ticket| ticket.run != id);
         self.session_errors.retain(|ticket, _| ticket.run != id);
         self.resumes.retain(|ticket, _| ticket.run != id);
-        self.drop_runtime(id);
+        self.drop_runtime(id, cx);
         self.remote.remove(&id);
         cx.notify();
         Ok(())

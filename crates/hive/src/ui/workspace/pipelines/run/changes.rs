@@ -17,7 +17,6 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let pipelines = AppState::get(cx).pipelines.clone();
         if let Some((lane, path)) = self.selected_file.clone() {
             return self.patch(run, lane, path, w, cx);
         }
@@ -71,7 +70,7 @@ impl RunView {
         if run.phase() == Phase::Acceptance && !run.comments().is_empty() {
             page = page.child(self.comment_actions(run, w, cx));
         }
-        match pipelines.read(cx).review(self.id) {
+        match self.review.read(cx).repos() {
             None => page = page.child(subtle("Reading worktree changes…", cx)),
             Some(Err(e)) => {
                 page = page.child(
@@ -146,10 +145,10 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let pipelines = AppState::get(cx).pipelines.clone();
-        let repo = pipelines
+        let repo = self
+            .review
             .read(cx)
-            .review(self.id)
+            .repos()
             .and_then(|r| r.as_ref().ok())
             .and_then(|repos| repos.iter().find(|r| r.lane == lane));
         let Some(repo) = repo else { return vec![] };
@@ -229,7 +228,6 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let pipelines = AppState::get(cx).pipelines.clone();
         let home = button(
             "all-changes",
             "All files",
@@ -258,9 +256,10 @@ impl RunView {
             .child(subtle(project, cx))
             .child(Icon::new(Lucide::ChevronRight).size_3())
             .child(div().text_sm().truncate().child(path.clone()));
-        let result = pipelines
+        let result = self
+            .review
             .read(cx)
-            .patch(self.id)
+            .patch()
             .filter(|(i, p, _)| *i == lane && *p == path);
         let body = match result {
             Some((_, _, Ok(files))) if files.iter().any(|f| f.is_binary()) => {

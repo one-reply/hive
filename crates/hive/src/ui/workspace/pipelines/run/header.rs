@@ -213,13 +213,7 @@ impl RunView {
                 if let Some(tab) = shown.get(*ix) {
                     this.tab = *tab;
                 }
-                if this.tab == RunTab::Changes
-                    && AppState::get(cx)
-                        .pipelines
-                        .read(cx)
-                        .review(this.id)
-                        .is_none()
-                {
+                if this.tab == RunTab::Changes && this.review.read(cx).repos().is_none() {
                     this.refresh_changes(cx);
                 }
                 cx.notify();

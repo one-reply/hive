@@ -38,11 +38,6 @@ pub(super) struct RunRuntime {
     pub(super) checks: Arc<CheckProgress>,
     /// Terminals of reported attempts that are still shutting down.
     pub(super) closing: Vec<TerminalControl>,
-    pub(super) review: Option<Result<Vec<ReviewRepo>, String>>,
-    pub(super) patch: Option<PatchPreview>,
-    pub(super) since_feedback: bool,
-    pub(super) review_job: Option<u64>,
-    pub(super) patch_job: Option<u64>,
     /// The generation an acceptance check was started for.
     pub(super) accept_job: Option<u64>,
     /// Pull requests asked for after acceptance, by lane.
@@ -80,16 +75,6 @@ impl Pipelines {
         tracing::info!(run = id, lane, skipped, "user skipped a required check");
     }
 
-    /// The changed files of the run's worktrees, once read.
-    pub(crate) fn review(&self, id: u64) -> Option<&Result<Vec<ReviewRepo>, String>> {
-        self.runtime(id)?.review.as_ref()
-    }
-
-    /// The diff of the file selected in the run's change list, once read.
-    pub(crate) fn patch(&self, id: u64) -> Option<&PatchPreview> {
-        self.runtime(id)?.patch.as_ref()
-    }
-
     /// Forgets a failed save now that a later state of the run is on disk.
     pub(super) fn forget_unsaved_checkpoint(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(runtime) = self.runtime.get_mut(&id)
@@ -107,7 +92,8 @@ impl Pipelines {
     }
 
     /// Forgets everything held for a run and stops its background step.
-    pub(super) fn drop_runtime(&mut self, id: u64) {
+    pub(super) fn drop_runtime(&mut self, id: u64, cx: &mut App) {
+        self.clear_review(id, cx);
         if let Some(worker) = self.runtime.remove(&id).and_then(|r| r.worker) {
             worker.cancel();
         }
