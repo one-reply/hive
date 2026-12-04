@@ -107,7 +107,7 @@ impl Run {
             record.push(item);
         }
         if review == self.template.qa_index() {
-            for (ix, result) in self.commands.iter().filter(|c| !c.success).enumerate() {
+            for (ix, result) in self.commands.iter().filter(|c| c.failed()).enumerate() {
                 let mut item = format!(
                     "{} failed: {}",
                     self.lanes[result.lane].name, result.command
@@ -159,7 +159,7 @@ impl Run {
                     "- {} · {} · {}",
                     self.lanes[result.lane].name,
                     result.command,
-                    if result.success { "passed" } else { "failed" }
+                    result.outcome().label().to_lowercase()
                 );
             }
         }

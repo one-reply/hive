@@ -39,7 +39,7 @@ impl Run {
         let failed = cancelled
             || match previous {
                 Some(Phase::Review(_)) => !self.findings.is_empty(),
-                Some(Phase::Commands(_)) => self.commands.iter().any(|c| !c.success),
+                Some(Phase::Commands(_)) => self.commands.iter().any(|c| c.failed()),
                 _ => false,
             };
         for row in self
@@ -249,6 +249,7 @@ mod check_outcomes {
             lane: 0,
             command: "npm test".into(),
             success: true,
+            skipped: false,
             exit_code: Some(0),
             output: String::new(),
             passed: vec![],

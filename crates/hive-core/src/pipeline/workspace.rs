@@ -22,6 +22,9 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// keeps the end of the output.
 const CHECK_TIMED_OUT: &str =
     "[Timed out: Hive stopped the command before it finished. Above is its last output.]";
+/// Last line of a check the user skipped.
+const CHECK_SKIPPED: &str =
+    "[Skipped: you stopped the command before it finished. Above is its last output.]";
 
 /// Immutable start revision and whether the selected checkout also has local changes.
 #[derive(Clone, Debug)]
@@ -290,10 +293,10 @@ fn checks_within(
         let command = Host::Local.command("/bin/sh", &["-c", &lane.command], Some(&lane.worktree));
         // Test names come from the start of stdout, which the saved tail no longer holds.
         let mut stdout = Vec::new();
-        progress.start(index);
+        let check = progress.start(index, cancellation);
         let ran = command::run_with_observed_log_tail(
             command,
-            cancellation,
+            &check,
             timeout,
             CHECK_OUTPUT,
             |chunk| {
@@ -302,7 +305,13 @@ fn checks_within(
             },
             |out, err| progress.printed(out, err),
         );
+        // What a skipped check printed is all it leaves: stopping it discards its log.
+        let printed = progress.current().map(|check| check.output);
         progress.finish();
+        if check.is_cancelled() && !cancellation.is_cancelled() {
+            results.push(skipped(index, lane, printed.unwrap_or_default()));
+            continue;
+        }
         let (exit_code, output) = match ran {
             Ok(log) => check_log(&log),
             Err(error) => (None, error.to_string()),
@@ -316,12 +325,30 @@ fn checks_within(
             lane: index,
             command: lane.command.clone(),
             success: exit_code == Some(0),
+            skipped: false,
             exit_code,
             output,
             passed,
         });
     }
     results
+}
+
+/// The result of a check the user stopped, with the output it had printed by then.
+fn skipped(index: usize, lane: &Lane, mut output: String) -> CommandResult {
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(CHECK_SKIPPED);
+    CommandResult {
+        lane: index,
+        command: lane.command.clone(),
+        success: false,
+        skipped: true,
+        exit_code: None,
+        output,
+        passed: Vec::new(),
+    }
 }
 
 /// Exit code and saved output of one check. A check that ran out of time keeps its last

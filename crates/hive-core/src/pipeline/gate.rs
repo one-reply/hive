@@ -53,7 +53,7 @@ impl Run {
         let Phase::Decision(ix) = self.phase else {
             return Err(Error::WrongStage("No review is awaiting a decision"));
         };
-        let failed = self.commands.iter().filter(|c| !c.success).count();
+        let failed = self.commands.iter().filter(|c| c.failed()).count();
         if resolution.findings.len() != self.findings.len() || resolution.checks.len() != failed {
             return Err(Error::InvalidInput(
                 "The open issues changed. Reopen the decision",

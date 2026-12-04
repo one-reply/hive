@@ -38,7 +38,9 @@ pub use outcome::{CheckTally, readable_history};
 pub(crate) use presets::refresh_stock_instructions;
 pub use prompts::Prompt;
 pub use recipe::{copy_name, unique_name};
-pub use report::{Assignment, CommandResult, CriterionEvidence, Finding, Report, Severity};
+pub use report::{
+    Assignment, CheckOutcome, CommandResult, CriterionEvidence, Finding, Report, Severity,
+};
 pub use run::{Phase, Run, StageTiming, Ticket};
 pub use stage::{RunProgress, Stage, StageStatus};
 pub use stock::ReviewKind;

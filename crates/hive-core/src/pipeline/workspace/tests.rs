@@ -1162,3 +1162,52 @@ fn js_runners_start_in_the_nearest_folder_that_configures_them() {
     );
     assert_eq!(args(&vitest)[..2], ["run", "src/sum.test.ts"]);
 }
+
+#[test]
+fn a_skipped_check_keeps_its_output_and_the_next_check_still_runs() {
+    let dir = Scratch::new("skipped-check");
+    let check = |command: &str| Lane {
+        name: "api".into(),
+        assignment: "Fix".into(),
+        worktree: dir.0.clone(),
+        command: command.into(),
+        ..Lane::default()
+    };
+    let lanes = [
+        check("printf 'Watch Usage'; exec sleep 600"),
+        check("touch after"),
+    ];
+    let progress = CheckProgress::default();
+    let cancel = Cancellation::default();
+    let results = std::thread::scope(|scope| {
+        let running = scope.spawn(|| checks(&lanes, &cancel, &progress));
+        // Skip once the watcher has printed, as a user reading its output would.
+        while !progress
+            .current()
+            .is_some_and(|c| c.lane == 0 && !c.output.is_empty())
+        {
+            assert!(!running.is_finished(), "the watcher ended on its own");
+            std::thread::yield_now();
+        }
+        assert!(progress.skip(0));
+        running.join().unwrap()
+    });
+    let [skipped, next] = results.as_slice() else {
+        panic!("two results: {results:?}");
+    };
+    assert!(skipped.skipped && !skipped.success && !skipped.failed());
+    assert_eq!(skipped.exit_code, None);
+    assert!(
+        skipped.output.starts_with("Watch Usage\n"),
+        "{}",
+        skipped.output
+    );
+    assert!(
+        skipped.output.ends_with(CHECK_SKIPPED),
+        "{}",
+        skipped.output
+    );
+    assert!(next.success, "{next:?}");
+    assert!(dir.0.join("after").exists());
+    assert!(!cancel.is_cancelled());
+}
