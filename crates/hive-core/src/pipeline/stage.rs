@@ -177,6 +177,11 @@ impl Stage {
         matches!(self, Self::Approval | Self::Decision(_) | Self::Accept)
     }
 
+    /// Whether an agent session does this stage's work; required checks run plain commands.
+    pub fn has_agent(self) -> bool {
+        !self.is_human() && !matches!(self, Self::Commands(_))
+    }
+
     /// Whether the run is at this stage now.
     pub fn is_active(self, run: &Run) -> bool {
         if let Self::Develop(i) = self {
@@ -280,6 +285,24 @@ mod tests {
         let previous = run.phase;
         change(run);
         run.record_stage(Some(previous), at);
+    }
+
+    #[test]
+    fn only_agent_stages_have_a_session() {
+        let agents = [
+            Stage::Planner,
+            Stage::Regression,
+            Stage::Develop(0),
+            Stage::Review(0),
+        ];
+        let others = [
+            Stage::Approval,
+            Stage::Commands(0),
+            Stage::Decision(0),
+            Stage::Accept,
+        ];
+        assert!(agents.iter().all(|stage| stage.has_agent()));
+        assert!(!others.iter().any(|stage| stage.has_agent()));
     }
 
     #[test]
