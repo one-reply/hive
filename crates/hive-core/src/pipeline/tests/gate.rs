@@ -83,18 +83,17 @@ fn dismissing_every_finding_moves_past_the_review_without_a_repair() {
 }
 
 #[test]
-fn a_dismissal_without_a_reason_changes_nothing() {
+fn a_dismissal_needs_no_reason() {
     let mut run = at_decision();
-    let error = run
-        .resolve(resolution(vec![
-            Verdict::Dismiss(" \n".into()),
-            Verdict::Fix(String::new()),
-        ]))
-        .unwrap_err();
-    assert!(matches!(error, Error::InvalidInput(_)), "{error:?}");
-    assert_eq!(run.phase, Phase::Decision(0));
-    assert_eq!(run.findings, [issue(0), crash(0)]);
-    assert!(run.dismissed.is_empty());
+    run.resolve(resolution(vec![
+        Verdict::Dismiss(" \n".into()),
+        Verdict::Fix(String::new()),
+    ]))
+    .unwrap();
+    assert_eq!(run.dismissed, [(0, issue(0))]);
+    assert_eq!(run.findings, [crash(0)]);
+    let line = format!("User dismissed “{}”", issue(0).description);
+    assert!(run.history.contains(&line), "{:?}", run.history);
 }
 
 #[test]

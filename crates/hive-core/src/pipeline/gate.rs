@@ -8,8 +8,8 @@ pub enum Verdict {
     /// Send it back to be fixed. The note, which may be empty, tells the developer what to
     /// take into account.
     Fix(String),
-    /// Accept it as it is, for the stated reason; the review that raised it is asked not to
-    /// raise it again.
+    /// Accept it as it is, for the stated reason, which may be empty; the review that raised
+    /// it is asked not to raise it again.
     Dismiss(String),
 }
 
@@ -59,15 +59,6 @@ impl Run {
                 "The open issues changed. Reopen the decision",
             ));
         }
-        let unexplained = resolution
-            .findings
-            .iter()
-            .any(|verdict| matches!(verdict, Verdict::Dismiss(reason) if reason.trim().is_empty()));
-        if unexplained {
-            return Err(Error::InvalidInput(
-                "Give a reason for every dismissed finding",
-            ));
-        }
         let mut notes = RepairNotes {
             findings: Vec::new(),
             checks: resolution.checks,
@@ -92,10 +83,12 @@ impl Run {
     }
 
     fn dismiss(&mut self, gate: usize, finding: Finding, reason: &str) {
-        self.history.push(format!(
-            "User dismissed “{}”: {reason}",
-            finding.description
-        ));
+        let line = format!("User dismissed “{}”", finding.description);
+        self.history.push(if reason.is_empty() {
+            line
+        } else {
+            format!("{line}: {reason}")
+        });
         // Remembered for the review that reported it, so that review does not raise it again.
         let review = self.reviewer(&finding).unwrap_or(gate);
         self.dismissed.push((review, finding));

@@ -101,10 +101,10 @@ fn a_plain_fix_sends_no_note_even_if_one_was_typed_before() {
     let resolution = resolve(&[Choice::Fix, Choice::Fix], &notes(&["typed", ""]), 1);
     assert_eq!(
         resolution,
-        Ok(Resolution {
+        Resolution {
             findings: vec![Verdict::Fix(String::new())],
             checks: vec![String::new()],
-        })
+        }
     );
 }
 
@@ -118,20 +118,26 @@ fn notes_and_reasons_go_with_their_issue_trimmed() {
     );
     assert_eq!(
         resolution,
-        Ok(Resolution {
+        Resolution {
             findings: vec![
                 Verdict::Fix("keep the id".into()),
                 Verdict::Dismiss("out of scope".into()),
             ],
             checks: vec!["c".into()],
-        })
+        }
     );
 }
 
 #[test]
-fn a_dismissal_without_a_reason_is_pointed_out() {
+fn a_dismissal_without_a_reason_is_sent_as_is() {
     let choices = [Choice::Dismiss, Choice::Dismiss];
-    assert_eq!(resolve(&choices, &notes(&["fine", "  "]), 2), Err(1));
+    assert_eq!(
+        resolve(&choices, &notes(&["fine", "  "]), 2).findings,
+        [
+            Verdict::Dismiss("fine".into()),
+            Verdict::Dismiss(String::new())
+        ]
+    );
 }
 
 #[test]
@@ -185,19 +191,9 @@ fn long_evidence_scrolls_while_the_cards_keep_their_height_and_apply_stays_in_vi
 }
 
 #[gpui::test]
-fn apply_waits_for_every_dismissal_to_have_a_reason_then_passes_every_answer(
-    cx: &mut TestAppContext,
-) {
+fn apply_passes_every_answer_with_its_reason(cx: &mut TestAppContext) {
     let (cx, answers, applied) = open(brief(2, "Something is off."), cx);
     cx.update(|_, cx| answers.update(cx, |answers, _| answers.choose(1, Choice::Dismiss)));
-    settle(cx);
-
-    click_apply(cx);
-    cx.simulate_keystrokes("enter");
-    settle(cx);
-    assert!(applied.borrow().is_empty());
-    assert!(is_open(cx));
-
     cx.update(|window, cx| {
         let note = answers.read(cx).note(1).clone();
         note.update(cx, |note, cx| {
@@ -214,6 +210,23 @@ fn apply_waits_for_every_dismissal_to_have_a_reason_then_passes_every_answer(
                 Verdict::Fix(String::new()),
                 Verdict::Dismiss("Out of scope".into()),
             ],
+            checks: vec![String::new()],
+        }]
+    );
+    assert!(!is_open(cx));
+}
+
+#[gpui::test]
+fn a_dismissal_applies_without_a_reason(cx: &mut TestAppContext) {
+    let (cx, answers, applied) = open(brief(1, "Something is off."), cx);
+    cx.update(|_, cx| answers.update(cx, |answers, _| answers.choose(0, Choice::Dismiss)));
+    settle(cx);
+    click_apply(cx);
+
+    assert_eq!(
+        *applied.borrow(),
+        [Resolution {
+            findings: vec![Verdict::Dismiss(String::new())],
             checks: vec![String::new()],
         }]
     );
