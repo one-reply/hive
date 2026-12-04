@@ -34,7 +34,7 @@ pub(super) struct Worktree {
 
 impl Worktree {
     /// A worktree whose `node_modules/.bin` server and formatter record that they ran. The
-    /// server never answers, so no session event arrives from its thread mid-test; the
+    /// server keeps stdout open without answering, so it sends no session event; the
     /// formatter echoes stdin, changing nothing. Neither falls back to an installed tool.
     pub(super) fn new(name: &str) -> Self {
         let root =
@@ -43,7 +43,7 @@ impl Worktree {
         let bin = root.join("node_modules/.bin");
         fs::create_dir_all(&bin).unwrap();
         let worktree = Self { root };
-        for (tool, run) in [(SERVER, "exec cat >/dev/null"), (FORMATTER, "exec cat")] {
+        for (tool, run) in [(SERVER, "cat >/dev/null"), (FORMATTER, "exec cat")] {
             let marker = worktree.marker(tool);
             let marker = marker.to_str().unwrap();
             assert!(!marker.contains('\''), "the script single-quotes the path");
