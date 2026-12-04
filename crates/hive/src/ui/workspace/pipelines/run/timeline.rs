@@ -2,14 +2,16 @@
 use super::elapsed::{duration, observed_end, span, stopwatch};
 use super::*;
 use crate::ui::hover::{SmoothHoverBg as _, WIDE_HOVER_DURATION};
+use crate::ui::stage_role::TINT_OPACITY;
 use crate::ui::stepped_spinner::SteppedSpinner;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::base::animation::Lerp as _;
 use gpui_kit::base::motion::{MotionReveal, Transition, transition};
 use std::time::Duration;
 
-const LABEL_FRACTION: f32 = 0.30;
+const LABEL_FRACTION: f32 = 0.22;
 const LABEL_MIN: f32 = 142.;
-const LABEL_MAX: f32 = 260.;
+const LABEL_MAX: f32 = 190.;
 /// A sub-second attempt still gets a visible bar.
 const BAR_MIN_WIDTH: f32 = 3.;
 /// Waiting and live bars are washed out so their stripes or playhead stay readable.
@@ -18,6 +20,10 @@ const BAR_DONE_OPACITY: f32 = 0.84;
 const HUMAN_STRIPE_OPACITY: f32 = 0.61;
 /// Narrower bars have no room for their duration label.
 const BAR_LABEL_MIN_FRACTION: f32 = 0.24;
+/// The stage tile is outlined in its role color, like the nodes of the recipe map.
+const TILE_BORDER_OPACITY: f32 = 0.68;
+/// Two small buttons and their gap.
+const CONTROLS_WIDTH: f32 = 52.;
 fn label_column() -> Div {
     h_flex()
         .flex_none()
@@ -92,44 +98,74 @@ fn stripes(color: Hsla) -> impl IntoElement {
     .size_full()
 }
 
-/// The right end of a timeline row: an optional live-session button before the disclosure
-/// chevron. When any stage has a live session, every row reserves the button's `w_6` slot so
-/// all Gantt tracks and the time scale underneath stay aligned.
-fn row_end(
-    any_live: bool,
-    session_button: Option<Stateful<Div>>,
-    chevron: impl IntoElement,
-) -> Div {
-    let mut end = h_flex().flex_none().gap_1p5();
-    if let Some(button) = session_button {
-        end = end.child(button);
-    } else if any_live {
-        end = end.child(div().w_6());
-    }
-    end.child(chevron)
+/// The controls between a timeline row's label and its track: the agent-session button and
+/// the disclosure chevron, right-aligned in a slot as wide on every row as the time scale's
+/// gap, so all chevrons and Gantt tracks line up.
+fn row_controls(session: Option<Stateful<Div>>, chevron: Stateful<Div>) -> Div {
+    controls_spacer()
+        .flex()
+        .justify_end()
+        .gap_1()
+        .children(session)
+        .child(chevron)
 }
 
+/// Room the time scale leaves for the row controls above it.
+fn controls_spacer() -> Div {
+    div().flex_none().w(px(CONTROLS_WIDTH))
+}
+
+/// Opens the agent session of a stage, disabled until that session is live.
 fn session_button<V: 'static>(
-    attempt: u64,
+    id: impl Into<ElementId>,
+    live: bool,
     stage_title: &str,
     w: &mut Window,
     cx: &mut Context<V>,
     open: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
 ) -> Stateful<Div> {
-    let id: ElementId = ("open-pipeline-attempt", attempt as usize).into();
+    let id: ElementId = id.into();
     let hover = Hover::new(id.clone(), w, cx);
     Button::new(id)
         .cursor_pointer()
         .small()
-        .icon(Lucide::SquareTerminal)
+        .icon(Lucide::BotMessageSquare)
+        .disabled(!live)
         .accessibility_label(format!("Open session for {stage_title}"))
-        .tooltip("Open session")
-        .on_click(cx.listener(move |v, _, w, cx| {
-            // Open the live session without also toggling the stage row's details.
-            cx.stop_propagation();
-            open(v, w, cx);
-        }))
-        .smooth_hover(ButtonLook::Ghost, &hover, cx)
+        .tooltip(if live {
+            "Open session"
+        } else {
+            "No live session"
+        })
+        .on_click(cx.listener(move |v, _, w, cx| open(v, w, cx)))
+        .smooth_hover(ButtonLook::Outline, &hover, cx)
+}
+
+/// The only control that unfolds a stage's details; the rest of the row is not clickable.
+fn disclosure_button<V: 'static>(
+    ix: usize,
+    open: bool,
+    unfolded: f32,
+    stage_title: &str,
+    w: &mut Window,
+    cx: &mut Context<V>,
+    toggle: impl Fn(&mut V, &mut Context<V>) + 'static,
+) -> Stateful<Div> {
+    let id: ElementId = ("timeline-stage-disclosure", ix).into();
+    let hover = Hover::new(id.clone(), w, cx);
+    let action = if open { "Hide" } else { "Show" };
+    Button::new(id)
+        .cursor_pointer()
+        .small()
+        .icon(
+            Icon::new(Lucide::ChevronRight)
+                .rotate(radians(QUARTER_TURN * unfolded))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .toggled(open)
+        .accessibility_label(format!("{action} details for {stage_title}"))
+        .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
+        .smooth_hover(ButtonLook::Outline, &hover, cx)
 }
 
 impl RunView {
@@ -142,7 +178,6 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let any_live = !sessions.is_empty();
         let mut table = v_flex().min_w_0().w_full();
         for (i, stage) in Stage::recipe(run).into_iter().enumerate() {
             let rows = stage.observations(run);
@@ -173,10 +208,11 @@ impl RunView {
                 Some(agent) => agent == AgentStatus::Failed,
                 None => stage_status.is_failure(),
             };
+            let needs_attention =
+                active && stage.is_human() || agent.is_some_and(AgentStatus::needs_attention);
             let ink = if failed {
                 cx.theme().danger
-            } else if active && stage.is_human() || agent.is_some_and(AgentStatus::needs_attention)
-            {
+            } else if needs_attention {
                 cx.theme().warning
             } else if active {
                 live_color(cx)
@@ -191,22 +227,47 @@ impl RunView {
             };
             let clock = current.map(|row| stopwatch(now.saturating_sub(row.start_ms)));
             let title = stage.title(run);
-            let open_session = session.map(|s| {
-                let ticket = s.ticket;
-                session_button(ticket.attempt, &title, w, cx, move |v, w, cx| {
-                    v.terminal(ticket, w, cx);
-                })
+            let open_session = stage.has_agent().then(|| match session {
+                Some(s) => {
+                    let ticket = s.ticket;
+                    let id = ("open-pipeline-attempt", ticket.attempt as usize);
+                    session_button(id, true, &title, w, cx, move |v, w, cx| {
+                        v.terminal(ticket, w, cx);
+                    })
+                }
+                None => session_button(
+                    ("idle-stage-session", i),
+                    false,
+                    &title,
+                    w,
+                    cx,
+                    |_, _, _| {},
+                ),
+            });
+            let disclosure = disclosure_button(i, open, unfolded, &title, w, cx, move |v, cx| {
+                v.selected_stage = if v.selected_stage == Some(stage) {
+                    None
+                } else {
+                    Some(stage)
+                };
+                cx.notify();
             });
             let accessible = match &clock {
                 Some(clock) => format!("{title}, {subtitle}, {clock} elapsed"),
                 None => format!("{title}, {subtitle}"),
+            };
+            // Failure and a pending request outrank the role, so they still stand out.
+            let tile_color = if failed || needs_attention {
+                ink
+            } else {
+                stage.color(run, cx)
             };
             let icon = if working {
                 working_icon(("working-stage-icon", i), w, cx)
             } else {
                 Icon::new(stage.icon(run))
                     .size_4()
-                    .text_color(ink)
+                    .text_color(tile_color)
                     .into_any_element()
             };
             let label = label_column()
@@ -217,7 +278,9 @@ impl RunView {
                         .flex_none()
                         .justify_center()
                         .rounded_md()
-                        .bg(ink.opacity(0.12))
+                        .border_1()
+                        .border_color(tile_color.opacity(TILE_BORDER_OPACITY))
+                        .bg(tile_color.opacity(TINT_OPACITY))
                         .child(icon),
                 )
                 .child(
@@ -338,7 +401,9 @@ impl RunView {
                     .px_2()
                     .gap_3()
                     .rounded_md()
-                    .cursor_pointer()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .aria_label(accessible)
                     .hover_bg(
                         &hover,
                         if open {
@@ -349,25 +414,8 @@ impl RunView {
                         cx.theme().muted.opacity(ROW_HOVER_OPACITY),
                     )
                     .child(label)
-                    .child(track)
-                    .child(row_end(
-                        any_live,
-                        open_session,
-                        Icon::new(Lucide::ChevronRight)
-                            .rotate(radians(QUARTER_TURN * unfolded))
-                            .size_3p5()
-                            .text_color(cx.theme().muted_foreground),
-                    ))
-                    .map(|row| {
-                        actionable(row, accessible, Some(open), cx, move |v, cx| {
-                            v.selected_stage = if v.selected_stage == Some(stage) {
-                                None
-                            } else {
-                                Some(stage)
-                            };
-                            cx.notify();
-                        })
-                    }),
+                    .child(row_controls(open_session, disclosure))
+                    .child(track),
             );
             // A detail that is still folding away renders until its height reaches zero.
             if open || unfolded > 0. {
@@ -390,8 +438,8 @@ impl RunView {
                     .border_1()
                     .border_color(transparent_black())
                     .child(label_column())
-                    .child(ticks)
-                    .child(row_end(any_live, None, div().w_3p5())),
+                    .child(controls_spacer())
+                    .child(ticks),
             );
             let mut legend = h_flex().px_2().mt_4().gap_4().flex_wrap();
             for (label, color) in [
