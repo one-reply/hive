@@ -1,8 +1,10 @@
 //! The run's title, status, measurements and recovery notices above the tabs.
 use super::*;
+use crate::ui::disclosure::{inline_error, openness, reveal_after_gap};
 
 /// Longest task title shown on one line before it is cut with an ellipsis.
 const TITLE_CHARS: usize = 110;
+const HEADER_GAP: Rems = rems(0.5);
 /// Stage clocks show whole seconds.
 const CLOCK_TICK: Duration = Duration::from_secs(1);
 
@@ -51,7 +53,7 @@ impl RunView {
             pipelines.read(cx).error(run.id()).is_some(),
             request.is_some(),
         );
-        let mut top = v_flex().px_5().pt_4().pb_3().gap_2();
+        let mut top = v_flex().px_5().pt_4().pb_3().gap(HEADER_GAP);
         let mut title = h_flex().gap_2().items_start().child(
             div()
                 .flex_1()
@@ -78,15 +80,15 @@ impl RunView {
             ));
         }
         top = top.child(title);
-        if self.description_open {
-            top = top.child(
-                div()
-                    .id("task-scroll")
-                    .max_h(rems(6.))
-                    .overflow_y_scroll()
-                    .text_sm()
-                    .child(SelectableText::new("full-task", run.task().to_owned())),
-            );
+        let unfolded = openness("task-unfold", self.description_open, w, cx);
+        if unfolded > 0. {
+            let task = div()
+                .id("task-scroll")
+                .max_h(rems(6.))
+                .overflow_y_scroll()
+                .text_sm()
+                .child(SelectableText::new("full-task", run.task().to_owned()));
+            top = top.child(reveal_after_gap("task-fold", unfolded, HEADER_GAP, task));
         }
         let mut meta = h_flex()
             .gap_x_4()
@@ -118,9 +120,13 @@ impl RunView {
         if !stopped {
             top = top.children(self.checkpoint_actions(run, sessions, w, cx));
         }
-        if let Some(msg) = self.error.clone() {
-            top = top.child(div().text_sm().text_color(cx.theme().danger).child(msg));
-        }
+        top = top.children(inline_error(
+            "run-error",
+            self.error.clone().map(Into::into),
+            HEADER_GAP,
+            w,
+            cx,
+        ));
         if let Some(error) = pipelines.read(cx).error(self.id).map(str::to_owned) {
             top = top.child(
                 h_flex()

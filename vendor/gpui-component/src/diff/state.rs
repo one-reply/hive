@@ -1369,9 +1369,19 @@ impl DiffState {
 
     /// Rebuilds rows and restores the source line at the top of the viewport.
     fn rebuild_at_anchor(&mut self) {
-        let anchor = self.row_position(self.list.logical_scroll_top().item_ix);
+        let top = self.list.logical_scroll_top().item_ix;
+        let top_row = self.rows.get(top).cloned();
+        let anchor = self.row_position(top);
         self.rebuild(false);
-        if let Some(anchor) = anchor {
+        // A file header or hunk row survives a mode switch; anchoring on the
+        // line below it would scroll the header out of view.
+        let kept = top_row.and_then(|row| self.rows.iter().position(|r| *r == row));
+        if let Some(item_ix) = kept {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        } else if let Some(anchor) = anchor {
             self.reveal_line(&anchor);
         }
     }

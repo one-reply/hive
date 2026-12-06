@@ -1,6 +1,7 @@
 //! Starting or discarding the run: a bar pinned under the form, so the action and what
 //! still blocks it stay in view however long the form grows.
 use super::*;
+use crate::ui::disclosure::{lingering, reveal};
 use crate::ui::key_hint;
 use gpui_kit::component::input::Enter;
 
@@ -62,6 +63,16 @@ impl LaunchForm {
     }
 
     pub(super) fn action_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // The error stands above the row, so the space between them folds away with it.
+        let error =
+            lingering("launch-error", self.error.clone(), window, cx).map(|(error, amount)| {
+                let line = div()
+                    .pb_2()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error);
+                reveal("launch-error", amount, line)
+            });
         let blocked = self.blocked_by(cx);
         let starting = self.is_starting();
         let direct = self.is_direct();
@@ -123,10 +134,7 @@ impl LaunchForm {
                 v_flex()
                     .w_full()
                     .max_w(COMPOSER_WIDTH)
-                    .gap_2()
-                    .when_some(self.error.clone(), |bar, error| {
-                        bar.child(div().text_sm().text_color(cx.theme().danger).child(error))
-                    })
+                    .children(error)
                     .child(row),
             )
     }

@@ -1,4 +1,5 @@
-use super::{CARD_HEIGHT, CREATING_HEIGHT, ROW_GAP, Sidebar, branch_y};
+use super::rows::branch_y;
+use super::{CARD_HEIGHT, CREATING_HEIGHT, ROW_GAP, Sidebar};
 use crate::state::{projects::Projects, store::Store};
 use crate::ui::hover::Hover;
 use gpui_kit as gpui;
@@ -375,7 +376,7 @@ fn tree_guides_join_consecutive_rows_and_stop_at_the_last_title(cx: &mut TestApp
     impl Render for TwoRows {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             v_flex().children([CARD_HEIGHT, CARD_HEIGHT_WITH_META].map(|height| {
-                super::tree_branch(
+                super::rows::tree_branch(
                     div().mt(ROW_GAP).h(height).into_any_element(),
                     height,
                     height == CARD_HEIGHT_WITH_META,

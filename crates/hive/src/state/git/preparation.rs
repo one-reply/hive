@@ -1,6 +1,7 @@
 //! Short reads made before a confirmation opens: what a force push would discard, whether a
 //! branch is merged, what a request starts from.
 use super::*;
+use hive_core::git::changes::RemoteBranchDeletion;
 
 impl Git {
     /// Awaits `read` for a confirmation that is about to open on `target`. Until it is done
@@ -61,6 +62,24 @@ impl Git {
             .background_executor()
             .spawn(async move { git::branches::is_merged(&host, &path, &name) });
         self.prepare(target, check, cx)
+    }
+
+    /// Resolves the selected tracking ref and records its tip for the deletion confirmation.
+    pub(crate) fn prepare_remote_branch_deletion(
+        &mut self,
+        target: &Target,
+        reference: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<Result<RemoteBranchDeletion, git::GitError>>> {
+        let (host, path, reference) = (
+            target.host.clone(),
+            target.path.clone(),
+            reference.to_owned(),
+        );
+        let read = cx.background_executor().spawn(async move {
+            git::changes::remote_branch_for_deletion(&host, &path, &reference)
+        });
+        self.prepare(target, read, cx)
     }
 }
 

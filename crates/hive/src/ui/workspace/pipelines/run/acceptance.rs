@@ -2,6 +2,7 @@
 //! it, then the reviewer notes that did not block. Criterion actions are bound to the review
 //! the user was looking at when opening the dialog.
 use super::*;
+use crate::ui::disclosure::{openness, reveal_after_gap};
 use hive_core::pipeline::{CriterionDecision, EvidenceSource};
 
 mod notes;
@@ -10,6 +11,7 @@ use proof::{Proof, criterion_card};
 
 /// Leave room for the reviewer notes, the diff and navigation when a plan has many criteria.
 const CRITERIA_PREVIEW: usize = 2;
+const CRITERIA_GAP: Rems = rems(0.375);
 
 /// Whether rows say which lane they belong to. With one assigned lane its name would only
 /// repeat on every row.
@@ -93,11 +95,8 @@ impl RunView {
         let criteria = open_first(run);
         let total = criteria.len();
         let resolved = criteria.iter().filter(|c| c.resolved).count();
-        let shown = if self.criteria_expanded {
-            total
-        } else {
-            CRITERIA_PREVIEW
-        };
+        // The rows past the preview fold as one block, kept drawn until it has folded away.
+        let unfolded = openness("criteria-unfold", self.criteria_expanded, w, cx);
         let named = names_lanes(run);
         let heading = if run.is_test() {
             "Scenarios"
@@ -137,20 +136,37 @@ impl RunView {
                 },
             ));
         }
-        let mut list = v_flex().gap_1p5().child(title);
+        let mut list = v_flex().gap(CRITERIA_GAP).child(title);
         if total == 0 {
             list = list.child(subtle("The plan has no acceptance criteria.", cx));
         }
-        for criterion in criteria.iter().take(shown) {
+        let card = |criterion: &Criterion, w: &mut Window, cx: &mut Context<Self>| {
             let actions = run
                 .review_revision()
                 .map(|revision| Self::criterion_actions(criterion, revision, run.is_test(), w, cx));
-            list = list.child(criterion_card(
+            criterion_card(
                 criterion.line,
                 named.then(|| run.lanes()[criterion.lane].name.as_str()),
                 &Proof::of(&criterion.source, criterion.resolved),
                 actions,
                 cx,
+            )
+        };
+        for criterion in criteria.iter().take(CRITERIA_PREVIEW) {
+            list = list.child(card(criterion, w, cx));
+        }
+        if unfolded > 0. && total > CRITERIA_PREVIEW {
+            let rest = criteria
+                .iter()
+                .skip(CRITERIA_PREVIEW)
+                .fold(v_flex().gap(CRITERIA_GAP), |rest, criterion| {
+                    rest.child(card(criterion, w, cx))
+                });
+            list = list.child(reveal_after_gap(
+                "criteria-fold",
+                unfolded,
+                CRITERIA_GAP,
+                rest,
             ));
         }
         list

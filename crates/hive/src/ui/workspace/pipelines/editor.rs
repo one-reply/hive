@@ -1,6 +1,7 @@
 use super::inspector::Inspector;
 use super::map::{Layout, RoleKind};
 use super::*;
+use crate::ui::disclosure::{lingering, reveal};
 use hive_core::pipeline::{RecipeKind, unique_name};
 mod drag;
 mod nodes;
@@ -299,6 +300,16 @@ fn differs_from(opened: &Template, draft: Result<Template, String>) -> bool {
 impl Render for TemplateEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_drag(cx);
+        let error =
+            lingering("template-error", self.error.clone(), window, cx).map(|(error, amount)| {
+                let line = div()
+                    .px_3()
+                    .py_1()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .child(error);
+                reveal("template-error", amount, line)
+            });
         let title = if self.renaming {
             h_flex()
                 .flex_1()
@@ -465,16 +476,7 @@ impl Render for TemplateEditor {
                     }
                 }
             })
-            .when_some(self.error.clone(), |el, e| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(e),
-                )
-            })
+            .children(error)
             .child(body)
     }
 }

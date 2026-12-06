@@ -3,6 +3,7 @@ use super::*;
 use crate::ui::{
     agent_logo,
     dialog::{field, initial_focus},
+    disclosure::inline_error,
 };
 use gpui_kit::component::{
     Disableable as _, Icon, IndexPath,
@@ -222,9 +223,13 @@ impl Render for CreateWorktree {
                 Select::new(&self.agent).disabled(self.busy).w_full(),
                 cx,
             ))
-            .when_some(self.error.clone(), |view, error| {
-                view.child(div().text_sm().text_color(cx.theme().danger).child(error))
-            })
+            .children(inline_error(
+                "create-worktree-error",
+                self.error.clone().map(Into::into),
+                rems(0.75),
+                window,
+                cx,
+            ))
             .child(
                 h_flex()
                     .justify_end()

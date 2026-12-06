@@ -1,6 +1,9 @@
 //! Evidence belongs to the attempt that returned it, including findings later repaired or dismissed.
 use super::*;
+use crate::ui::disclosure::{openness, reveal_after_gap};
 use hive_core::pipeline::Report;
+
+const REPORTS_GAP: Rems = rems(0.5);
 
 impl RunView {
     pub(super) fn handoffs(
@@ -10,11 +13,13 @@ impl RunView {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut results = v_flex().gap_2();
+        let mut results = v_flex().gap(REPORTS_GAP);
         let mut reports = run.stage_reports(stage).rev().peekable();
         let mut latest = true;
         while let Some((ticket, report)) = reports.next() {
             let open = latest || self.expanded_reports.contains(&ticket.attempt);
+            let attempt = ticket.attempt as usize;
+            let unfolded = openness(ElementId::from(("report-unfold", attempt)), open, w, cx);
             if latest {
                 results = results.child(heading(if reports.peek().is_some() {
                     "Latest report"
@@ -38,8 +43,14 @@ impl RunView {
                     },
                 )));
             }
-            if open {
-                results = results.child(report_body(ticket, report, run, cx));
+            if unfolded > 0. {
+                let body = report_body(ticket, report, run, cx);
+                results = results.child(reveal_after_gap(
+                    ("report-fold", attempt),
+                    unfolded,
+                    REPORTS_GAP,
+                    body,
+                ));
             }
             latest = false;
         }

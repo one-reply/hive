@@ -6,7 +6,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-const MIN_CODE_COLUMNS: f32 = 80.;
+const MIN_CODE_COLUMNS: f32 = 60.;
 const LINE_NUMBER_DIGITS: f32 = 4.;
 
 actions!(diff_view, [PanLeft, PanRight]);

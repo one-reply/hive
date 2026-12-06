@@ -1,8 +1,8 @@
 use gpui::{
     Anchor, Animation, AnimationExt as _, AnyElement, App, Bounds, Context, Div, ElementId,
-    FocusHandle, InteractiveElement as _, IntoElement, MouseButton, ParentElement, PathBuilder,
-    Pixels, Point, RenderOnce, Stateful, StyleRefinement, Styled, Window, canvas, point,
-    prelude::FluentBuilder as _, px,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement,
+    PathBuilder, Pixels, Point, RenderOnce, Role, Stateful, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -13,9 +13,15 @@ use crate::{
     styled::{popover_ring, popover_shadow},
     v_flex,
 };
-use gpui_base::Placement;
-use gpui_base::Popover as BasePopover;
 pub use gpui_base::PopoverState;
+use gpui_base::actions::Confirm;
+use gpui_base::motion::{Presence, PresencePhase, PresenceSample, Transition, TransitionId};
+use gpui_base::{Placement, Popup};
+
+/// Key contexts `gpui_base::popover` binds Escape, Enter and Space in; the host below
+/// stands in for its `Popover`, so it must carry the same names.
+const CONTEXT: &str = "Popover";
+const CONTENT_CONTEXT: &str = "PopoverContent";
 
 pub(crate) fn init(_: &mut App) {}
 
@@ -101,6 +107,54 @@ pub(crate) fn dropdown_popup(
                 .shadow(popover_shadow(ring, delta * delta * delta))
         },
     ))
+}
+
+/// How a floating surface comes and goes: a popover, a menu, a card.
+///
+/// Over the theme's fast duration, on its enter curve in both directions: changing the
+/// curve at a reversal would resample the motion at a different position. The surface
+/// stays mounted while the sample [`should_render`](PresenceSample::should_render), so the
+/// host keeps drawing it until it has faded out.
+pub fn popup_presence(
+    id: impl Into<TransitionId>,
+    open: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> PresenceSample {
+    let motion = cx.theme().motion_tokens();
+    let easing = motion.easing_enter.clone();
+    let transition =
+        Transition::new(motion.duration_fast).ease(move |delta| easing.sample(delta).clamp(0., 1.));
+    Presence::new(id, open)
+        .transition(transition)
+        .sample(window, cx)
+}
+
+/// Fades `surface` in while it rises the theme's short distance into place, and plays that
+/// backwards on the way out.
+///
+/// Goes inside the deferred layer: `deferred` does not carry an ancestor's opacity. While
+/// the surface leaves, a shield over it takes the pointer, so a row of a closing menu can
+/// neither be hovered nor clicked.
+pub fn popup_motion(
+    surface: impl IntoElement,
+    sample: PresenceSample,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let rise = cx
+        .theme()
+        .motion_tokens()
+        .distance_short
+        .to_pixels(window.rem_size());
+    div()
+        .relative()
+        .top(rise * (1. - sample.progress))
+        .opacity(sample.progress)
+        .child(surface)
+        .when(sample.phase == PresencePhase::Exiting, |this| {
+            this.child(div().absolute().inset_0().occlude())
+        })
 }
 
 /// A popover element that can be triggered by a button or any other element.
@@ -340,78 +394,135 @@ impl RenderOnce for Popover {
         let content = self.content;
         let trigger_style = self.trigger_style;
 
-        BasePopover::new(self.id)
-            .anchor(self.anchor)
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, cx| {
+            PopoverState::new(self.default_open, cx)
+        });
+        state.update(cx, |state, cx| {
+            state.track_focus(self.tracked_focus_handle);
+            state.set_on_open_change(self.on_open_change);
+            if let Some(open) = self.open {
+                state.sync_open(open, window, cx);
+            }
+        });
+        let open = state.read(cx).is_open();
+        let focus_handle = state.read(cx).focus_handle(cx);
+        let Some(trigger) = self.trigger else {
+            return div().id("empty").into_any_element();
+        };
+        let presence = popup_presence(self.id.clone(), open, window, cx);
+        let parent_view_id = window.current_view();
+        let mouse_button = self.mouse_button;
+        let overlay_closable = self.overlay_closable;
+
+        let popup = Popup::new(self.id, trigger(open, window, cx))
+            .when_some(trigger_style, |this, style| this.refine_style(&style))
+            .anchor(anchor)
             .offset(offset)
             .on_position(move |position, trigger| resolved.set(Some((position, trigger))))
-            .mouse_button(self.mouse_button)
-            .default_open(self.default_open)
-            .overlay_closable(self.overlay_closable)
-            .content(move |state, window, cx| {
-                v_flex()
-                    .id("content")
-                    .occlude()
-                    .tab_group()
-                    .when(appearance, |this| this.popover_style(cx).p_3())
-                    .when_some(content, |this, content| {
-                        this.child((content)(state, window, cx))
-                    })
-                    .children(children)
-                    .refine_style(&style)
-                    .when(arrow, |this| {
-                        this.child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, _, window, _| {
-                                    let Some((_, trigger)) = arrow_position.get() else {
-                                        return;
-                                    };
-                                    let (side, target) = arrow_anchor(anchor, trigger);
-                                    let trigger = Bounds::new(target, gpui::size(px(0.), px(0.)));
-                                    let points =
-                                        arrow_points(bounds, trigger, side, arrow_size, radius);
-                                    let mut fill = PathBuilder::fill();
-                                    fill.move_to(points[0]);
-                                    fill.line_to(points[1]);
-                                    fill.line_to(points[2]);
-                                    fill.close();
-                                    if let Ok(path) = fill.build() {
-                                        window.paint_path(path, background);
+            .key_context(CONTEXT)
+            .on_action({
+                let state = state.clone();
+                move |_: &Confirm, window, cx| {
+                    state.update(cx, |state, cx| state.toggle_open(window, cx));
+                    cx.notify(parent_view_id);
+                }
+            })
+            .on_mouse_down(mouse_button, {
+                let state = state.clone();
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    // Compared with the state this frame was drawn in: the same press is also
+                    // a press outside an open surface, and whichever runs first, the popover
+                    // ends up closed rather than reopened.
+                    state.update(cx, |state, cx| {
+                        if state.is_open() == open {
+                            state.toggle_open(window, cx);
+                        }
+                    });
+                    cx.notify(parent_view_id);
+                }
+            });
+        if !presence.should_render() {
+            return popup.into_any_element();
+        }
+
+        let surface = state.update(cx, |state, cx| {
+            v_flex()
+                .id("content")
+                .occlude()
+                .tab_group()
+                .when(appearance, |this| this.popover_style(cx).p_3())
+                .when_some(content, |this, content| {
+                    this.child((content)(state, window, cx))
+                })
+                .children(children)
+                .refine_style(&style)
+                .when(arrow, |this| {
+                    this.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let Some((_, trigger)) = arrow_position.get() else {
+                                    return;
+                                };
+                                let (side, target) = arrow_anchor(anchor, trigger);
+                                let trigger = Bounds::new(target, gpui::size(px(0.), px(0.)));
+                                let points =
+                                    arrow_points(bounds, trigger, side, arrow_size, radius);
+                                let mut fill = PathBuilder::fill();
+                                fill.move_to(points[0]);
+                                fill.line_to(points[1]);
+                                fill.line_to(points[2]);
+                                fill.close();
+                                if let Ok(path) = fill.build() {
+                                    window.paint_path(path, background);
+                                }
+                                // The triangle ends exactly at the surface edge.
+                                // Cover the ring and the antialiased base on both
+                                // sides of that edge before drawing its two slopes.
+                                window.paint_quad(gpui::fill(
+                                    arrow_join_bounds(points, side, px(1.)),
+                                    background,
+                                ));
+                                if appearance {
+                                    let mut outline = PathBuilder::stroke(px(1.));
+                                    outline.move_to(points[0]);
+                                    outline.line_to(points[1]);
+                                    outline.line_to(points[2]);
+                                    if let Ok(path) = outline.build() {
+                                        window.paint_path(path, ring);
                                     }
-                                    // The triangle ends exactly at the surface edge.
-                                    // Cover the ring and the antialiased base on both
-                                    // sides of that edge before drawing its two slopes.
-                                    window.paint_quad(gpui::fill(
-                                        arrow_join_bounds(points, side, px(1.)),
-                                        background,
-                                    ));
-                                    if appearance {
-                                        let mut outline = PathBuilder::stroke(px(1.));
-                                        outline.move_to(points[0]);
-                                        outline.line_to(points[1]);
-                                        outline.line_to(points[2]);
-                                        if let Ok(path) = outline.build() {
-                                            window.paint_path(path, ring);
-                                        }
-                                    }
-                                },
-                            )
-                            .absolute()
-                            .inset_0()
-                            .size_full(),
+                                }
+                            },
                         )
-                    })
-            })
-            .when_some(self.trigger, |this, trigger| this.trigger_with(trigger))
-            .when_some(trigger_style, |this, style| this.refine_style(&style))
-            .when_some(self.open, |this, open| this.open(open))
-            .when_some(self.tracked_focus_handle, |this, handle| {
-                this.track_focus(&handle)
-            })
-            .when_some(self.on_open_change, |this, callback| {
-                this.on_open_change(move |open, window, cx| callback(open, window, cx))
-            })
-            .into_any_element()
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    )
+                })
+        });
+        let content = div()
+            .id("content")
+            // A popover surface is a non-modal dialog: it takes focus and is
+            // dismissed with Escape, which is what this role tells assistive
+            // technology to expect.
+            .role(Role::Dialog)
+            .occlude()
+            .tab_group()
+            .track_focus(&focus_handle)
+            .key_context(CONTENT_CONTEXT)
+            .on_action(window.listener_for(&state, PopoverState::on_action_cancel))
+            .child(popup_motion(surface, presence, window, cx))
+            .when(overlay_closable, |this| {
+                this.on_mouse_down_out({
+                    let state = state.clone();
+                    move |_, window, cx| {
+                        state.update(cx, |state, cx| state.dismiss(window, cx));
+                        cx.notify(parent_view_id);
+                    }
+                })
+            });
+        popup.content(content).into_any_element()
     }
 }
 

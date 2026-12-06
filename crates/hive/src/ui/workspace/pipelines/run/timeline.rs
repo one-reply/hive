@@ -6,7 +6,7 @@ use crate::ui::stage_role::TINT_OPACITY;
 use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::base::animation::Lerp as _;
-use gpui_kit::base::motion::{MotionReveal, Transition, transition};
+use gpui_kit::base::motion::{Transition, transition};
 use std::time::Duration;
 
 const LABEL_FRACTION: f32 = 0.22;
@@ -33,18 +33,6 @@ fn label_column() -> Div {
 }
 fn live_color(cx: &App) -> Hsla {
     cx.theme().magenta_light.lerp(&cx.theme().blue_light, 0.55)
-}
-
-/// A stage's detail at `progress` of its unfolding. `MotionReveal` lays its child out on
-/// its own, as wide as the widest thing in it wants to be: one row that cannot shrink would
-/// stretch the whole detail past the timeline and cut every line off at the edge. The
-/// wrapper holds the detail to the width of the timeline.
-fn unfolding(id: impl Into<ElementId>, progress: f32, detail: Div) -> MotionReveal {
-    MotionReveal::new(
-        id,
-        progress,
-        div().w_full().child(detail).into_any_element(),
-    )
 }
 
 const ROW_HEIGHT: f32 = 47.;
@@ -419,8 +407,12 @@ impl RunView {
             );
             // A detail that is still folding away renders until its height reaches zero.
             if open || unfolded > 0. {
-                let detail = self.stage_detail(stage, run, w, cx).opacity(unfolded);
-                table = table.child(unfolding(("stage-detail", i), unfolded, detail));
+                let detail = self.stage_detail(stage, run, w, cx);
+                table = table.child(crate::ui::disclosure::reveal(
+                    ("stage-detail", i),
+                    unfolded,
+                    detail,
+                ));
             }
         }
         if let Some((a, b)) = scale {

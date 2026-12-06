@@ -881,6 +881,21 @@ fn cached<V: Render>(view: &Entity<V>) -> impl IntoElement {
     view.clone().cached(StyleRefinement::default().size_full())
 }
 
+/// A panel faded in to `entered` ([`crate::ui::entrance::entering`]), [`cached`] once it is
+/// at rest. A cached view replays its last paint with the opacity it had then, so while it
+/// fades in it is rebuilt on every frame instead.
+fn cached_at_rest<V: Render>(view: &Entity<V>, entered: f32) -> AnyElement {
+    if entered < 1. {
+        div()
+            .size_full()
+            .opacity(entered)
+            .child(view.clone())
+            .into_any_element()
+    } else {
+        cached(view).into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod cached_tests;
 

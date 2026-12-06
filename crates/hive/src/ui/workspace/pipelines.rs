@@ -1,6 +1,7 @@
 //! The drawer covers the selected project's dock and inspector; its view survives project switches.
 use super::*;
 use crate::state::pipelines::RunStatus;
+use crate::ui::entrance::entering;
 use crate::ui::text_field::TextField;
 use gpui_kit::component::{
     Side, Size as ButtonSize,
@@ -250,6 +251,13 @@ impl Render for PipelinePanel {
             Screen::Run(_) => "Run",
             Screen::Library => "Library",
         };
+        let screen = match &self.screen {
+            Screen::Library => None,
+            Screen::Editor(view) => Some(view.entity_id()),
+            Screen::Launch(view) => Some(view.entity_id()),
+            Screen::Run(view) => Some(view.entity_id()),
+        };
+        let entered = entering("pipeline-screen", screen, window, cx);
         let content = match &self.screen {
             Screen::Library => None,
             Screen::Editor(view) => Some(view.clone().into_any_element()),
@@ -288,7 +296,15 @@ impl Render for PipelinePanel {
             .overflow_hidden()
             .track_focus(&self.focus)
             .child(bar)
-            .child(content)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .opacity(entered)
+                    .child(content),
+            )
     }
 }
 

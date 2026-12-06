@@ -57,7 +57,7 @@ impl EditorPanel {
                 editor
             })
         });
-        self.change_card = Some(ChangeCard {
+        self.change_card.open(ChangeCard {
             change,
             original,
             anchor,
@@ -68,9 +68,13 @@ impl EditorPanel {
 
     pub(super) fn revert_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.document.read(cx).editor.read(cx).text().clone();
-        let change = match self.change_card.take() {
-            Some(card) if card.origin == current => Some(card.change),
-            Some(_) => None,
+        let card = self
+            .change_card
+            .as_open()
+            .map(|card| (card.origin == current).then(|| card.change.clone()));
+        self.change_card.close();
+        let change = match card {
+            Some(change) => change,
             None => self.change_at_cursor(cx).map(|(change, _)| change),
         };
         let Some(change) = change else {
@@ -83,12 +87,12 @@ impl EditorPanel {
     }
 
     pub(super) fn close_change_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.change_card = None;
+        self.change_card.close();
         self.focus_editor(window, cx);
         cx.notify();
     }
 
-    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.document
             .read(cx)
             .editor
@@ -97,11 +101,11 @@ impl EditorPanel {
     }
 
     pub(super) fn render_change_card(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let card = self.change_card.as_ref()?;
+        let (card, sample) = self.change_card.shown("change-card", window, cx)?;
         if self.document.read(cx).editor.read(cx).text() != &card.origin {
             return None;
         }
@@ -178,7 +182,7 @@ impl EditorPanel {
                             .label("Show Diff")
                             .tooltip("Open the file's diff, where hunks can be staged")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.change_card = None;
+                                this.change_card.close();
                                 this.show_changes(false, window, cx);
                                 cx.notify();
                             }))
@@ -204,7 +208,7 @@ impl EditorPanel {
                 anchored()
                     .position(card.anchor)
                     .snap_to_window_with_margin(MARGIN)
-                    .child(content),
+                    .child(popup_motion(content, sample, window, cx)),
             )
             .into_any_element(),
         )

@@ -107,6 +107,9 @@ impl Edit {
     }
     /// The rejected name's reason, floating under the field, or above it near the window's
     /// bottom edge, so it never covers the row or shifts the tree.
+    ///
+    /// It fades in the way popovers do, again for each new reason. It does not fade out: the
+    /// row is drawn from a read of the panel, where no fade can be kept.
     fn error_tooltip(&self, window: &Window, cx: &App) -> Option<AnyElement> {
         let error = self.error.clone()?;
         let field = self.field_bounds.get()?;
@@ -116,7 +119,12 @@ impl Edit {
         } else {
             (Anchor::TopLeft, field.bottom() + px(TOOLTIP_GAP))
         };
+        let motion = theme.motion_tokens();
+        let (duration, easing) = (motion.duration_fast, motion.easing_enter.clone());
+        let rise = motion.distance_short.to_pixels(window.rem_size());
         let tooltip = div()
+            .id(SharedString::from(format!("rename-error:{error}")))
+            .relative()
             .max_w(field.size.width.max(px(TOOLTIP_MIN_WIDTH)))
             .px_2()
             .py_1()
@@ -127,7 +135,13 @@ impl Edit {
             .text_color(theme.popover_foreground)
             .text_size(rems(META_SIZE / 16.))
             .shadow_md()
-            .child(error);
+            .child(error)
+            .with_animation(
+                "fade-in",
+                Animation::new(duration)
+                    .with_easing(move |delta| easing.sample(delta).clamp(0., 1.)),
+                move |tooltip, delta| tooltip.top(rise * (1. - delta)).opacity(delta),
+            );
         Some(
             deferred(
                 anchored()
