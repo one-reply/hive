@@ -11,7 +11,14 @@ use gpui::{
     TouchPhase, Window, anchored, deferred, div, px,
 };
 
-use crate::{input::AnyInputState, menu::PopupMenu, root::WindowState};
+use gpui_base::motion::PresenceSample;
+
+use crate::{
+    input::AnyInputState,
+    menu::PopupMenu,
+    popover::{popup_motion, popup_presence},
+    root::WindowState,
+};
 
 /// A extension trait for adding a context menu to an element.
 pub trait ContextMenuExt: InteractiveElement + ParentElement + Styled {
@@ -124,6 +131,9 @@ struct ContextMenuSharedState {
     /// after the input has left the focused-input registry.
     selection_input: Option<AnyInputState>,
     open: bool,
+    /// Counts openings, so each menu fades in from nothing even when it replaces one that
+    /// is still fading out.
+    generation: usize,
     position: Point<Pixels>,
     /// Registered on this element's dispatch node every frame and never
     /// focused, so the menu can resolve its shortcut hints against the
@@ -155,6 +165,7 @@ impl Default for ContextMenuState {
                 menu_view: None,
                 selection_input: None,
                 open: false,
+                generation: 0,
                 position: Default::default(),
                 trigger_focus_handle: None,
                 _subscription: None,
@@ -171,13 +182,14 @@ impl Default for ContextMenuState {
 struct DeferredMenu {
     draws: Rc<Cell<bool>>,
     menu_view: Entity<PopupMenu>,
+    presence: PresenceSample,
     position: Point<Pixels>,
     anchor: Anchor,
     menu: Option<AnyElement>,
 }
 
 impl DeferredMenu {
-    fn build_menu(&self, window: &mut Window) -> AnyElement {
+    fn build_menu(&self, window: &mut Window, cx: &App) -> AnyElement {
         deferred(
             anchored().child(
                 div()
@@ -191,7 +203,12 @@ impl DeferredMenu {
                             .position(self.position)
                             .snap_to_window_with_margin(px(8.))
                             .anchor(self.anchor)
-                            .child(self.menu_view.clone()),
+                            .child(popup_motion(
+                                self.menu_view.clone(),
+                                self.presence,
+                                window,
+                                cx,
+                            )),
                     ),
             ),
         )
@@ -248,7 +265,7 @@ impl Element for DeferredMenu {
         if !self.draws.get() {
             return;
         }
-        let mut menu = self.build_menu(window);
+        let mut menu = self.build_menu(window, cx);
         menu.prepaint_as_root(bounds.origin, window.viewport_size().into(), window, cx);
         self.menu = Some(menu);
     }
@@ -295,9 +312,13 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
             window,
             cx,
             |this, state: &mut ContextMenuState, window, cx| {
-                let (position, open) = {
+                let (position, open, generation) = {
                     let shared_state = state.shared_state.borrow();
-                    (shared_state.position, shared_state.open)
+                    (
+                        shared_state.position,
+                        shared_state.open,
+                        shared_state.generation,
+                    )
                 };
                 state
                     .shared_state
@@ -305,12 +326,26 @@ impl<E: ParentElement + Styled + IntoElement + 'static> Element for ContextMenu<
                     .trigger_focus_handle
                     .get_or_insert_with(|| cx.focus_handle());
                 let menu_view = state.shared_state.borrow().menu_view.clone();
+                // Sampled only while there is a menu, so a trigger at rest costs nothing.
+                let presence = menu_view
+                    .as_ref()
+                    .map(|_| popup_presence(generation, open, window, cx));
+                if presence.is_some_and(|presence| !presence.should_render()) {
+                    // Faded out: let the menu go now rather than at the next opening.
+                    let mut shared_state = state.shared_state.borrow_mut();
+                    shared_state.menu_view = None;
+                    shared_state._subscription = None;
+                }
                 let draws_menu = Rc::new(Cell::new(false));
                 let menu_element = menu_view
-                    .filter(|menu| open && !menu.read(cx).is_empty())
-                    .map(|menu_view| DeferredMenu {
+                    .zip(presence)
+                    .filter(|(menu, presence)| {
+                        presence.should_render() && !menu.read(cx).is_empty()
+                    })
+                    .map(|(menu_view, presence)| DeferredMenu {
                         draws: draws_menu.clone(),
                         menu_view,
+                        presence,
                         position,
                         anchor,
                         menu: None,
@@ -456,6 +491,7 @@ fn open_menu(
         shared_state._subscription = None;
         shared_state.position = position;
         shared_state.open = true;
+        shared_state.generation += 1;
     }
 
     // Use defer to build the menu in the next frame, avoiding race conditions
@@ -466,11 +502,10 @@ fn open_menu(
             // Resolve after pointer dispatch: the inner input has
             // now taken focus and published its state, even if it
             // was unfocused in the last rendered frame.
-            let selection_input =
-                WindowState::try_read(window, cx)
-                    .and_then(|state| state.focused_input.as_ref()?.upgrade())
-                    .filter(|input| input.focus_handle(cx).is_focused(window))
-                    .or(previous_selection_input);
+            let selection_input = WindowState::try_read(window, cx)
+                .and_then(|state| state.focused_input.as_ref()?.upgrade())
+                .filter(|input| input.focus_handle(cx).is_focused(window))
+                .or(previous_selection_input);
             let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
                 let Some(build) = &builder else {
                     return menu;
@@ -512,12 +547,17 @@ fn open_menu(
             // closes leaks its PopupMenu entity.
             let _subscription = window.subscribe(&menu, cx, {
                 let shared_state = Rc::downgrade(&shared_state);
-                move |_, _: &DismissEvent, window, _cx| {
+                move |menu, _: &DismissEvent, window, cx| {
                     if let Some(shared_state) = shared_state.upgrade() {
                         let mut state = shared_state.borrow_mut();
                         state.open = false;
                         state.selection_input = None;
                         window.refresh();
+                    }
+                    // With nothing to hand focus back to, the menu keeps it, and would go on
+                    // taking keys while it fades out.
+                    if menu.focus_handle(cx).contains_focused(window, cx) {
+                        window.blur(cx);
                     }
                 }
             });

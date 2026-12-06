@@ -78,9 +78,27 @@ where
     }
 }
 
+/// The menu a dropdown shows.
+///
+/// It lives in the content's element state, so GPUI releases it on the first frame the
+/// content is not rendered, which is once the menu has faded out.
 #[derive(Default)]
-struct DropdownMenuState {
-    menu: Option<Entity<PopupMenu>>,
+enum DropdownMenuState {
+    #[default]
+    Idle,
+    Open(Entity<PopupMenu>),
+    /// Dismissed and fading out. Opening again builds a fresh menu, so the items are
+    /// rebuilt for the moment the dropdown opens.
+    Closing(Entity<PopupMenu>),
+}
+
+impl DropdownMenuState {
+    fn menu(&self) -> Option<&Entity<PopupMenu>> {
+        match self {
+            Self::Idle => None,
+            Self::Open(menu) | Self::Closing(menu) => Some(menu),
+        }
+    }
 }
 
 impl<T> RenderOnce for DropdownMenuPopover<T>
@@ -88,9 +106,8 @@ where
     T: Selectable + IntoElement + 'static,
 {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        TriggerFocus::new(self.id.clone(), move |trigger_focus, window, cx| {
-            self.render_popover(trigger_focus, window, cx)
-                .into_any_element()
+        TriggerFocus::new(self.id.clone(), move |trigger_focus, _, _| {
+            self.render_popover(trigger_focus).into_any_element()
         })
     }
 }
@@ -99,15 +116,9 @@ impl<T> DropdownMenuPopover<T>
 where
     T: Selectable + IntoElement + 'static,
 {
-    fn render_popover(
-        self,
-        trigger_focus: FocusHandle,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Popover {
+    fn render_popover(self, trigger_focus: FocusHandle) -> Popover {
         let builder = self.builder.clone();
-        let menu_state =
-            window.use_keyed_state(self.id.clone(), cx, |_, _| DropdownMenuState::default());
+        let menu_id = self.id.clone();
 
         Popover::new(SharedString::from(format!("popover:{}", self.id)))
             .appearance(false)
@@ -117,58 +128,75 @@ where
             .when_some(self.on_open_change, |this, callback| {
                 this.on_open_change(move |open, window, cx| callback(open, window, cx))
             })
-            .content(move |_, window, cx| {
-                // Here is special logic to only create the PopupMenu once and reuse it.
-                // Because this `content` will called in every time render, so we need to store the menu
-                // in state to avoid recreating at every render.
+            .content(move |state, window, cx| {
+                // `content` runs on every frame the surface is drawn, so the menu is built
+                // once per opening and kept in state; it is rebuilt after a dismissal so a
+                // `dropdown_menu` builder can change its items between openings.
+                let menu_state = window.use_keyed_state(menu_id.clone(), cx, |_, _| {
+                    DropdownMenuState::default()
+                });
+                if !state.is_open() {
+                    // Fading out: show the last menu, which takes no input any more.
+                    let Some(menu) = menu_state.read(cx).menu().cloned() else {
+                        return gpui::Empty.into_any_element();
+                    };
+                    menu_state.update(cx, |state, _| {
+                        *state = DropdownMenuState::Closing(menu.clone());
+                    });
+                    return menu.into_any_element();
+                }
+                if let DropdownMenuState::Open(menu) = menu_state.read(cx) {
+                    return menu.clone().into_any_element();
+                }
+
+                let builder = builder.clone();
+                let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+                    builder(menu, window, cx)
+                });
+                menu.update(cx, |menu, cx| {
+                    menu.set_trigger_focus(Some(trigger_focus.clone()), cx)
+                });
+                menu_state.update(cx, |state, _| {
+                    *state = DropdownMenuState::Open(menu.clone());
+                });
+                menu.focus_handle(cx).focus(window, cx);
+
+                // Listen for dismiss events from the PopupMenu to close the popover.
                 //
-                // And we also need to rebuild the menu when it is dismissed, to rebuild menu items
-                // dynamically for support `dropdown_menu` method, so we listen for DismissEvent below.
-                let menu = match menu_state.read(cx).menu.clone() {
-                    Some(menu) => menu,
-                    None => {
-                        let builder = builder.clone();
-                        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
-                            builder(menu, window, cx)
-                        });
-                        menu.update(cx, |menu, cx| {
-                            menu.set_trigger_focus(Some(trigger_focus.clone()), cx)
-                        });
-                        menu_state.update(cx, |state, _| {
-                            state.menu = Some(menu.clone());
-                        });
-                        menu.focus_handle(cx).focus(window, cx);
+                // Hold Weak handles here, not strong clones: the listener
+                // lives as long as `menu`, which `menu_state` owns, so a
+                // strong capture would close the cycle
+                // `menu_state -> menu -> listener -> menu_state` and leak
+                // the `PopupMenu` and `DropdownMenuState` when the trigger
+                // stops being rendered while the menu is open.
+                let popover_state = cx.entity().downgrade();
+                window
+                    .subscribe(&menu, cx, {
+                        let menu_state = menu_state.downgrade();
+                        move |menu, _: &DismissEvent, window, cx| {
+                            let Some(menu_state) = menu_state.upgrade() else {
+                                return;
+                            };
+                            // A menu that is fading out hears the press that reopens the
+                            // dropdown as a press outside itself. Dismissing again would close
+                            // the menu that press has just opened.
+                            if !matches!(menu_state.read(cx), DropdownMenuState::Open(open) if open == &menu)
+                            {
+                                return;
+                            }
+                            menu_state.update(cx, |state, _| {
+                                *state = DropdownMenuState::Closing(menu.clone());
+                            });
+                            if let Some(popover_state) = popover_state.upgrade() {
+                                popover_state.update(cx, |state, cx| {
+                                    state.dismiss(window, cx);
+                                });
+                            }
+                        }
+                    })
+                    .detach();
 
-                        // Listen for dismiss events from the PopupMenu to close the popover.
-                        //
-                        // Hold Weak handles here, not strong clones: the listener
-                        // lives as long as `menu`, which `menu_state` owns, so a
-                        // strong capture would close the cycle
-                        // `menu_state -> menu -> listener -> menu_state` and leak
-                        // the `PopupMenu` and `DropdownMenuState` when the trigger
-                        // stops being rendered while the menu is open.
-                        let popover_state = cx.entity().downgrade();
-                        window
-                            .subscribe(&menu, cx, {
-                                let menu_state = menu_state.downgrade();
-                                move |_, _: &DismissEvent, window, cx| {
-                                    if let Some(popover_state) = popover_state.upgrade() {
-                                        popover_state.update(cx, |state, cx| {
-                                            state.dismiss(window, cx);
-                                        });
-                                    }
-                                    _ = menu_state.update(cx, |state, _| {
-                                        state.menu = None;
-                                    });
-                                }
-                            })
-                            .detach();
-
-                        menu.clone()
-                    }
-                };
-
-                menu.clone()
+                menu.into_any_element()
             })
     }
 }
