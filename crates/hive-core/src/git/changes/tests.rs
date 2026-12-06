@@ -11,6 +11,7 @@ mod commit_and_push;
 #[cfg(feature = "desktop")]
 mod commit_messages;
 mod conflicts;
+mod delete_remote;
 mod discard;
 mod force_push;
 mod line_stats;
