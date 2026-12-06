@@ -1,7 +1,7 @@
 // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
 use super::{
     ROW_HEIGHT, TRACK_HEIGHT, controls_spacer, disclosure_button, label_column, row_controls,
-    session_button, unfolding,
+    session_button,
 };
 use crate::ui::destructive::testing::press;
 use gpui_kit as gpui;
@@ -24,7 +24,9 @@ impl Render for Column {
                     .flex()
                     .child(div().flex_none().w(WIDTH * 4.).h(px(10.))),
             );
-        div().w(WIDTH).child(unfolding("detail", 1., detail))
+        div()
+            .w(WIDTH)
+            .child(crate::ui::disclosure::reveal("detail", 1., detail))
     }
 }
 

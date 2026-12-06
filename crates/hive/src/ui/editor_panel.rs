@@ -34,6 +34,7 @@ pub(crate) mod import_menu;
 mod language_assist;
 mod language_tools;
 mod navigation;
+mod notes;
 mod packages;
 mod peek;
 mod rename;

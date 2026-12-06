@@ -1,10 +1,13 @@
 //! User-configured checks and chronological evidence, with long output disclosed on demand.
 use super::*;
+use crate::ui::disclosure::{openness, reveal_after_gap};
 use crate::ui::hover::SmoothHoverBg as _;
 use hive_core::pipeline::{CheckOutcome, Finding, readable_history};
 
 /// Lines of a running check's output shown under its row: its newest, as a terminal shows.
 const LIVE_OUTPUT_LINES: usize = 12;
+/// Space between the rows of a list; an unfolding detail carries it so it grows with it.
+const LIST_GAP: Rems = rems(0.25);
 
 /// Where a required check stands, as its row in the Checks tab shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +88,7 @@ fn review_outcome(findings: &[Finding]) -> (String, bool) {
 
 impl RunView {
     pub(super) fn checks(&self, r: &Run, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = v_flex().gap_1().child(heading("Required checks"));
+        let mut list = v_flex().gap(LIST_GAP).child(heading("Required checks"));
         if let Some((lane, test)) = &self.selected_test
             && let Some(check) = r
                 .commands()
@@ -134,6 +137,7 @@ impl RunView {
                 CheckState::Pending => still(Lucide::Clock).into_any_element(),
             };
             let open = self.expanded_checks.contains(&i);
+            let unfolded = openness(ElementId::from(("check-unfold", i)), open, w, cx);
             let hover = Hover::new(("check-hover", i), w, cx);
             let mut row = h_flex()
                 .id(("pipeline-check", i))
@@ -196,25 +200,31 @@ impl RunView {
             if let Some(check) = live {
                 list = list.child(live_output(i, &check.output, cx));
             }
-            if open && let Some(check) = result {
-                list = list.child(
-                    div()
-                        .id(("check-output", i))
-                        .max_h(rems(12.))
-                        .overflow_y_scroll()
-                        .rounded_md()
-                        .p_2()
-                        .bg(cx.theme().muted)
-                        .text_xs()
-                        .child(SelectableText::new(
-                            ("check-log", i),
-                            if check.output.is_empty() {
-                                "No output".into()
-                            } else {
-                                check.output.clone()
-                            },
-                        )),
-                );
+            if unfolded > 0.
+                && let Some(check) = result
+            {
+                let output = div()
+                    .id(("check-output", i))
+                    .max_h(rems(12.))
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .p_2()
+                    .bg(cx.theme().muted)
+                    .text_xs()
+                    .child(SelectableText::new(
+                        ("check-log", i),
+                        if check.output.is_empty() {
+                            "No output".into()
+                        } else {
+                            check.output.clone()
+                        },
+                    ));
+                list = list.child(reveal_after_gap(
+                    ("check-fold", i),
+                    unfolded,
+                    LIST_GAP,
+                    output,
+                ));
             }
         }
         if count == 0 {
@@ -245,6 +255,7 @@ impl RunView {
                 };
             }
             let expanded = self.expanded_reviews.contains(&i);
+            let unfolded = openness(ElementId::from(("review-unfold", i)), expanded, w, cx);
             let hover = Hover::new(("review-check-hover", i), w, cx);
             list = list.child(
                 h_flex()
@@ -289,7 +300,7 @@ impl RunView {
                         )
                     }),
             );
-            if expanded {
+            if unfolded > 0. {
                 let mut evidence = v_flex()
                     .pl_4()
                     .py_2()
@@ -304,13 +315,18 @@ impl RunView {
                         cx,
                     ));
                 }
-                list = list.child(evidence);
+                list = list.child(reveal_after_gap(
+                    ("review-fold", i),
+                    unfolded,
+                    LIST_GAP,
+                    evidence,
+                ));
             }
         }
         tab_body(list)
     }
     pub(super) fn activity(&self, r: &Run, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = v_flex().gap_1().child(heading("Activity"));
+        let mut list = v_flex().gap(LIST_GAP).child(heading("Activity"));
         if r.history().is_empty() {
             list = list.child(subtle("No handoffs have been recorded yet.", cx).py_3());
         }
@@ -318,6 +334,7 @@ impl RunView {
             let text = event.trim();
             let first = text.lines().next().unwrap_or_default();
             let open = self.expanded_events.contains(&i);
+            let unfolded = openness(ElementId::from(("event-unfold", i)), open, w, cx);
             let expandable = first.len() != text.len() || first.chars().count() > 85;
             let hover = Hover::new(("event-hover", i), w, cx);
             let label = readable_history(first);
@@ -354,22 +371,26 @@ impl RunView {
                     });
             }
             list = list.child(row);
-            if open {
-                list = list.child(
-                    div()
-                        .id(("history-output", i))
-                        .p_2()
-                        .ml_4()
-                        .max_h(rems(12.))
-                        .overflow_y_scroll()
-                        .border_l_1()
-                        .border_color(cx.theme().border)
-                        .text_sm()
-                        .child(SelectableText::new(
-                            ("history-text", i),
-                            readable_history(text),
-                        )),
-                );
+            if unfolded > 0. {
+                let output = div()
+                    .id(("history-output", i))
+                    .p_2()
+                    .ml_4()
+                    .max_h(rems(12.))
+                    .overflow_y_scroll()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .text_sm()
+                    .child(SelectableText::new(
+                        ("history-text", i),
+                        readable_history(text),
+                    ));
+                list = list.child(reveal_after_gap(
+                    ("event-fold", i),
+                    unfolded,
+                    LIST_GAP,
+                    output,
+                ));
             }
         }
         tab_body(list)

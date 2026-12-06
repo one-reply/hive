@@ -1,5 +1,6 @@
 //! Selectable diagnostics with actions kept outside the scrolling text.
 use super::*;
+use crate::ui::disclosure::{lingering, reveal};
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 
@@ -8,6 +9,33 @@ const ERROR_BACKGROUND_OPACITY: f32 = 0.04;
 const ERROR_BORDER_OPACITY: f32 = 0.3;
 
 impl GitPanel {
+    /// The error card and the operation banner above the file list. Each unfolds when it
+    /// arrives and folds away after it clears, so the list below moves rather than jumps;
+    /// a card that is folding away takes no clicks.
+    pub(super) fn notices(
+        &self,
+        error: Option<SharedString>,
+        banner: Option<operation::Banner>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let error = lingering("git-error", error, window, cx)
+            .map(|(error, amount)| (self.error(error, window, cx).into_any_element(), amount));
+        let banner = lingering("git-operation", banner, window, cx).map(|(banner, amount)| {
+            (
+                self.operation(banner, window, cx).into_any_element(),
+                amount,
+            )
+        });
+        [("git-error", error), ("git-operation", banner)]
+            .into_iter()
+            .filter_map(|(id, notice)| {
+                let (notice, amount) = notice?;
+                Some(reveal(id, amount, notice))
+            })
+            .collect()
+    }
+
     pub(super) fn error(
         &self,
         error: SharedString,

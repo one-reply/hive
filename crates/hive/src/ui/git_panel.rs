@@ -332,10 +332,7 @@ impl Render for GitPanel {
         }
         panel
             .child(self.header(window, cx))
-            .when_some(error, |p, error| p.child(self.error(error, window, cx)))
-            .when_some(banner, |p, banner| {
-                p.child(self.operation(banner, window, cx))
-            })
+            .children(self.notices(error, banner, window, cx))
             .child(div().px_2().child(self.tabs(section, changes, window, cx)))
             .when(has_files, |p| {
                 p.child(

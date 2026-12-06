@@ -4,7 +4,6 @@ use crate::ui::code_reference::{self, CopyCodeReference};
 
 impl Render for EditorPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let conflict_hover = Hover::new("file-conflict", window, cx);
         let toolbar = toolbar::render(self, window, cx);
         let document = self.document.read(cx);
         let packages = document.is_package_manifest();
@@ -159,47 +158,14 @@ impl Render for EditorPanel {
         if packages {
             body = body.on_action(|_: &TogglePackageVersions, _, cx| packages::toggle(cx));
         }
-        if let Some(note) = package_note {
-            body = body.child(
-                div()
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note),
-            );
-        }
-        if let Some(error) = source_error {
-            body = body.child(
-                div()
-                    .px_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(error),
-            );
-        }
-        if dirty {
-            body = body.child(
-                div()
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Unsaved buffer · Git diff shows the disk version"),
-            );
-        }
-        if let Some(error) = error {
-            body = body.child(div().p_2().text_color(cx.theme().danger).child(error));
-        }
-        if conflict {
-            body = body.child(
-                Button::new("file-conflict")
-                    .cursor_pointer()
-                    .label("File changed on disk · Resolve conflict")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        actions::resolve_conflict(&this.document, window, cx)
-                    }))
-                    .smooth_hover(ButtonLook::Outline, &conflict_hover, cx),
-            );
-        }
+        let notes = notes::Notes {
+            package: package_note,
+            source_error,
+            dirty,
+            error,
+            conflict,
+        };
+        body = body.children(self.render_notes(notes, window, cx));
         if shows_markdown {
             return body.child(markdown_preview::render(&self.document, cx));
         }

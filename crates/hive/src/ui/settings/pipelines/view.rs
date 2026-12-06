@@ -2,6 +2,7 @@
 //! A prompt carries the icon and color of the stage role its name speaks of, the same ones
 //! the recipe canvas uses, so the library reads at a glance.
 use super::*;
+use crate::ui::disclosure::inline_error;
 use crate::ui::hover::SmoothHoverBg as _;
 use crate::ui::settings::section::{Item, Section};
 use crate::ui::stage_role::{self, RoleKind, TINT_OPACITY};
@@ -253,9 +254,13 @@ impl PipelinesPage {
                         )),
                 )
             })
-            .when_some(self.error.clone(), |card, error| {
-                card.child(error_line(error, cx))
-            })
+            .children(inline_error(
+                "prompt-error",
+                self.error.clone(),
+                rems(1.),
+                window,
+                cx,
+            ))
             .child(
                 h_flex()
                     .justify_between()

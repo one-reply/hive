@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::files::FileOperation;
+use crate::ui::disclosure::inline_error;
 use gpui_kit::component::{Icon, list::ListItem};
 use hive_core::projects::Target;
 
@@ -290,14 +291,16 @@ impl Render for DestinationPicker {
                 })
                 .h(px(280.)),
             )
-            .when_some(
+            .children(inline_error(
+                "move-error",
                 self.error
                     .clone()
-                    .or_else(|| self.destinations.read(cx).error.clone()),
-                |view, error| {
-                    view.child(div().text_sm().text_color(cx.theme().danger).child(error))
-                },
-            )
+                    .or_else(|| self.destinations.read(cx).error.clone())
+                    .map(Into::into),
+                rems(0.5),
+                window,
+                cx,
+            ))
             .child(
                 h_flex()
                     .justify_end()
