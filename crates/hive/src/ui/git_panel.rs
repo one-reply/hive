@@ -1,5 +1,6 @@
 //! Git section of the right sidebar. Renders snapshots and dispatches worktree-scoped intents.
 use super::{git_controls, merge_dialog};
+use crate::ui::entrance::entering;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _};
 use crate::ui::text_field::TextField;
 use crate::{
@@ -281,6 +282,12 @@ fn section_tab(label: &'static str, window: &mut Window, cx: &mut App) -> Tab {
 
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A commit opened from History replaces the list, so it fades in like a section.
+        let shown = {
+            let git = self.git.read(cx);
+            (git.section, git.selected_commit.is_some())
+        };
+        let entered = entering("git-section", shown, window, cx);
         let state = self.git.read(cx);
         let has_target = state.target.is_some();
         let status = state.status.clone();
@@ -353,6 +360,7 @@ impl Render for GitPanel {
                     .when(section != Section::Changes, |el| el.overflow_y_scroll())
                     .px_2()
                     .pb_2()
+                    .opacity(entered)
                     .child(match section {
                         Section::Changes => self.changes(window, cx),
                         Section::Compare => self.compare(window, cx),
