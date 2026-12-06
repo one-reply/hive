@@ -26,6 +26,7 @@ mod editing;
 pub(crate) mod icons;
 mod motion;
 mod moving;
+mod notices;
 mod pasting;
 mod replace;
 mod row;
@@ -571,60 +572,11 @@ impl Render for FilesPanel {
                 )
                 .child(self.render_results(cx));
         }
-        if self.selection.count() > 1 {
-            let label = format!("{} files selected", self.selection.count());
-            body = body.child(
-                div()
-                    .id("files-selection-status")
-                    .role(Role::Status)
-                    .aria_label(label.clone())
-                    .px_2()
-                    .pb_1()
-                    .text_size(rems(META_SIZE / 16.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            );
-        }
-        if truncated {
-            body = body.child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .text_size(rems(META_SIZE / 16.))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Index limited to 100,000 files"),
-            );
-        }
+        body = body.children(self.status_notices(truncated, window, cx));
         if let Some(edit) = self.edit.as_ref().filter(|edit| edit.renaming().is_none()) {
             body = body.child(edit.render_form(busy, window, cx));
         }
-        if let Some(bytes) = self.files.read(cx).transfer_bytes() {
-            body = body.child(
-                h_flex()
-                    .px_2()
-                    .justify_between()
-                    .child(format!("Transferred {} KiB", bytes / 1024))
-                    .child(
-                        Button::new("stop-transfer")
-                            .label("Cancel")
-                            .small()
-                            .cursor_pointer()
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.files.read(cx).cancel_transfer()),
-                            ),
-                    ),
-            );
-        }
-        if let Some(error) = self.operation_error.clone().or(error) {
-            body = body.child(
-                div()
-                    .px_2()
-                    .pb_2()
-                    .text_size(rems(META_SIZE / 16.))
-                    .text_color(cx.theme().danger)
-                    .child(error),
-            );
-        }
+        body = body.children(self.operation_notices(error, window, cx));
         if target.is_none() {
             body = body.child(
                 div()

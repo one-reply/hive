@@ -27,6 +27,7 @@ use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, 
 use gpui_kit::*;
 
 use crate::app::AppState;
+use crate::ui::entrance::entering;
 use ai::AiPage;
 use appearance::AppearancePage;
 use page::Page;
@@ -314,9 +315,15 @@ impl SettingsWindow {
     }
 
     fn render_page(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        if let Some(query) = self.query(cx) {
+        let query = self.query(cx);
+        let shown = match &self.view {
+            View::Page(page) => (query.is_some(), Some(*page), None),
+            View::Project(project) => (query.is_some(), None, Some(project.entity_id())),
+        };
+        let entered = entering("settings-page", shown, window, cx);
+        if let Some(query) = query {
             let results = self.render_results(&query, window, cx);
-            return page_column(results);
+            return page_column(results, entered);
         }
         // A project's page draws its own header, with its badge and kind.
         let header = match &self.view {
@@ -352,12 +359,13 @@ impl SettingsWindow {
             },
             View::Project(project) => project.clone().into_any_element(),
         };
-        page_column(v_flex().gap_6().children(header).child(body))
+        page_column(v_flex().gap_6().children(header).child(body), entered)
     }
 }
 
 /// The scrolling, centered column a page or the search results sit in.
-fn page_column(content: impl IntoElement) -> Div {
+/// `entered`: how far the page has faded in since the view or the search switched it.
+fn page_column(content: impl IntoElement, entered: f32) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
@@ -378,6 +386,7 @@ fn page_column(content: impl IntoElement) -> Div {
                         .px_8()
                         .pt_2()
                         .pb_10()
+                        .opacity(entered)
                         .child(content),
                 ),
         )

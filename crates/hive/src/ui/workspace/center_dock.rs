@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::ui::list_motion::{Moved, moved_item};
 use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::dock::{
@@ -169,6 +170,22 @@ impl TabGroupRenderer for CenterTabs {
                 .position(|panel| panel.panel_id(cx) == displayed)
         });
         let droppable = group.is_droppable();
+        // A tab that opens fades in. One that closes goes at once: the library drops its
+        // panel, and the bar has no horizontal reveal to fold a snapshot away with.
+        let ids: Vec<PanelId> = visible
+            .iter()
+            .map(|ix| group.panels()[*ix].panel_id(cx))
+            .collect();
+        let arriving = match moved_item(
+            SharedString::from(format!("center-tabs:{:?}", group.node())),
+            &ids,
+            PartialEq::eq,
+            window,
+            cx,
+        ) {
+            Some((Moved::Arrived(position), amount)) => Some((position, amount)),
+            _ => None,
+        };
 
         let inset = self.tab_inset.get();
         TabBar::new("tab-bar")
@@ -183,8 +200,13 @@ impl TabGroupRenderer for CenterTabs {
                     bar.ml(-FIRST_TAB_BORDER)
                 }
             })
-            .children(visible.into_iter().map(|ix| {
-                self.render_tab(group, ix, displayed_ix == Some(ix), droppable, window, cx)
+            .children(visible.into_iter().enumerate().map(|(position, ix)| {
+                let tab =
+                    self.render_tab(group, ix, displayed_ix == Some(ix), droppable, window, cx);
+                match arriving {
+                    Some((arrived, amount)) if arrived == position => tab.opacity(amount),
+                    _ => tab,
+                }
             }))
             .last_empty_space(render_empty_space(group, droppable))
             .suffix(render_suffix(group, window, cx))

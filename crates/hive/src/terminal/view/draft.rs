@@ -1,6 +1,7 @@
 //! A recoverable copy stays next to the recipient even after a paste into its TUI.
 use super::*;
 use crate::state::terminal_session::DraftStatus;
+use crate::ui::entrance::entering;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
 use gpui_kit::component::{Disableable as _, h_flex};
@@ -13,7 +14,10 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let draft = self.session.read(cx).agent_draft.clone()?;
+        let draft = self.session.read(cx).agent_draft.clone();
+        // Only a fade: a card that grew would resize the terminal under it on every frame.
+        let entered = entering("agent-draft", draft.is_some(), window, cx);
+        let draft = draft?;
         let [insert_hover, copy_hover, dismiss_hover] = [
             "insert-agent-draft",
             "copy-agent-draft",
@@ -36,6 +40,7 @@ impl TerminalView {
                 .flex_shrink_0()
                 .p_2()
                 .gap_1()
+                .opacity(entered)
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(

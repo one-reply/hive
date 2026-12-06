@@ -1,6 +1,7 @@
 //! Workspace integration for source control, diff and conflict tabs.
 use super::*;
 use crate::state::git::{ConflictRequest, DiffRequest, GitEvent};
+use crate::ui::entrance::entering;
 use gpui_kit::component::tab::{Tab, TabBar};
 use hive_core::projects::Target;
 use hive_core::settings::clamp_git_panel_width;
@@ -149,6 +150,7 @@ impl Workspace {
         let border = cx.theme().border;
         let open = self.git_open;
         let selected_files = RightTab::selected(cx).is_files();
+        let entered = entering("right-sidebar-tab", selected_files, window, cx);
         let git_absent = AppState::get(cx).git.read(cx).has_no_repository();
         let width = self.git_width;
         let tab = |label: &'static str, icon: Lucide, choice, enabled: bool| {
@@ -191,10 +193,10 @@ impl Workspace {
             .border_color(border)
             .child(header)
             .child(div().flex_1().min_h_0().child(if selected_files {
-                super::cached(&self.files_panel).into_any_element()
+                super::cached_at_rest(&self.files_panel, entered)
             } else {
                 self.sync_git_file(cx);
-                super::cached(&self.git_panel).into_any_element()
+                super::cached_at_rest(&self.git_panel, entered)
             }));
         // Right-aligned so the content's left edge moves while its right edge stays put.
         v_flex()

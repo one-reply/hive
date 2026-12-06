@@ -1,9 +1,15 @@
 //! Commit recipe layout and controls.
 use super::*;
+use crate::ui::disclosure::inline_error;
 use crate::ui::settings::section::{Section, label};
 
 impl GitPage {
-    fn backend_control(&self, generator: Option<&Generator>, cx: &mut Context<Self>) -> Div {
+    fn backend_control(
+        &self,
+        generator: Option<&Generator>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         match generator {
             Some(Generator::Cli { agent, .. }) => {
                 let help = argument_hint(*agent).1;
@@ -21,9 +27,13 @@ impl GitPage {
                             .text_color(cx.theme().muted_foreground)
                             .child(help),
                     )
-                    .when_some(self.argument_error.clone(), |col, error| {
-                        col.child(div().text_sm().text_color(cx.theme().danger).child(error))
-                    })
+                    .children(inline_error(
+                        "commit-arguments-error",
+                        self.argument_error.clone(),
+                        rems(0.5),
+                        window,
+                        cx,
+                    ))
             }
             Some(Generator::Api { provider, model }) => {
                 let provider = *provider;
@@ -69,9 +79,13 @@ impl GitPage {
                                     })),
                             ),
                     )
-                    .when_some(error, |col, error| {
-                        col.child(div().text_sm().text_color(cx.theme().danger).child(error))
-                    })
+                    .children(inline_error(
+                        "commit-models-error",
+                        error,
+                        rems(0.5),
+                        window,
+                        cx,
+                    ))
             }
             None => div(),
         }
@@ -129,7 +143,7 @@ impl Render for GitPage {
                     .smooth_hover(ButtonLook::Ghost, &hover, cx)
             })
             .collect();
-        let control = self.backend_control(generator.as_ref(), cx);
+        let control = self.backend_control(generator.as_ref(), window, cx);
         let muted = cx.theme().muted_foreground;
         let source = v_flex()
             .gap_3()
@@ -200,9 +214,13 @@ impl Render for GitPage {
                 &self.prompt,
                 cx,
             ))
-            .when_some(self.prompt_error.clone(), |prompt, error| {
-                prompt.child(div().text_sm().text_color(cx.theme().danger).child(error))
-            })
+            .children(inline_error(
+                "commit-prompt-error",
+                self.prompt_error.clone(),
+                rems(0.75),
+                window,
+                cx,
+            ))
             .child(
                 h_flex()
                     .gap_1()

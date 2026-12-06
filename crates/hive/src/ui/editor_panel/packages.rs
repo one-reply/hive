@@ -412,14 +412,20 @@ impl EditorPanel {
                     menu.link(id.clone(), advisory_url(id))
                 })
         });
-        let dismissed = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
-            this.advisories = None;
-            cx.notify();
-        });
+        let dismissed =
+            cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
+                this.advisories.close();
+                // The menu had no focus of its own to hand back to, and would go on taking keys
+                // while it fades out.
+                if menu.focus_handle(cx).contains_focused(window, cx) {
+                    this.focus_editor(window, cx);
+                }
+                cx.notify();
+            });
         // After the press that opened the menu, so nothing else takes the focus back from it.
         let focus = menu.focus_handle(cx);
         window.defer(cx, move |window, cx| focus.focus(window, cx));
-        self.advisories = Some(AdvisoryMenu {
+        self.advisories.open(AdvisoryMenu {
             anchor,
             menu,
             _dismissed: dismissed,
@@ -427,14 +433,18 @@ impl EditorPanel {
         cx.notify();
     }
 
-    pub(super) fn render_advisories(&self) -> Option<AnyElement> {
-        let advisories = self.advisories.as_ref()?;
+    pub(super) fn render_advisories(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (advisories, sample) = self.advisories.shown("advisories", window, cx)?;
         Some(
             deferred(
                 anchored()
                     .position(advisories.anchor)
                     .snap_to_window_with_margin(px(8.))
-                    .child(advisories.menu.clone()),
+                    .child(popup_motion(advisories.menu.clone(), sample, window, cx)),
             )
             .into_any_element(),
         )

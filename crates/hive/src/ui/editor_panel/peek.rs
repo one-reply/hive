@@ -101,7 +101,7 @@ impl EditorPanel {
             return;
         };
         let view = source_preview::view(source.clone(), cx);
-        self.peek = Some(Peek {
+        self.peek.open(Peek {
             lookup,
             links,
             selected,
@@ -115,7 +115,7 @@ impl EditorPanel {
 
     pub(super) fn close_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self._peek = None;
-        self.peek = None;
+        self.peek.close();
         self.document
             .read(cx)
             .editor
@@ -125,11 +125,11 @@ impl EditorPanel {
     }
 
     pub(super) fn render_peek(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let peek = self.peek.as_ref()?;
+        let (peek, sample) = self.peek.shown("definition-peek", window, cx)?;
         if self.document.read(cx).editor.read(cx).text() != &peek.origin {
             return None;
         }
@@ -193,7 +193,7 @@ impl EditorPanel {
                             .tooltip(format!("Previous {noun}"))
                             .disabled(selected == 0)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(peek) = &this.peek {
+                                if let Some(peek) = this.peek.as_open() {
                                     this.install_peek(
                                         peek.lookup,
                                         peek.links.clone(),
@@ -214,7 +214,7 @@ impl EditorPanel {
                             .tooltip(format!("Next {noun}"))
                             .disabled(selected + 1 == count)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if let Some(peek) = &this.peek {
+                                if let Some(peek) = this.peek.as_open() {
                                     this.install_peek(
                                         peek.lookup,
                                         peek.links.clone(),
@@ -258,7 +258,7 @@ impl EditorPanel {
                 anchored()
                     .position(peek.anchor)
                     .snap_to_window_with_margin(MARGIN)
-                    .child(card),
+                    .child(popup_motion(card, sample, window, cx)),
             )
             .into_any_element(),
         )
