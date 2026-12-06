@@ -31,6 +31,7 @@ mod ports;
 mod pull_requests;
 use agents::{AgentsSection, CardTarget};
 mod reorder;
+mod rows;
 use reorder::DraggedProject;
 
 #[cfg(test)]
@@ -39,7 +40,9 @@ mod header_tests;
 use crate::app::AppState;
 use crate::state::projects::Projects;
 use crate::state::store::Store;
+use crate::ui::disclosure::reveal;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _};
+use crate::ui::list_motion::{moved_item, placed};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::{project_badge, settings};
 
@@ -182,25 +185,7 @@ impl Sidebar {
             window,
             cx,
         );
-        let list =
-            (unfolded > 0.).then(|| {
-                let rows = self.render_rows(project, window, cx);
-                let last = rows.len().saturating_sub(1);
-                let line = cx.theme().sidebar_foreground.opacity(TREE_LINE_OPACITY);
-                v_flex()
-                    .overflow_hidden()
-                    .when(unfolded < 1., |list| {
-                        let height = rows
-                            .iter()
-                            .map(|(_, height)| *height + ROW_GAP)
-                            .sum::<Pixels>();
-                        list.h(height * unfolded)
-                    })
-                    .children(rows.into_iter().enumerate().map(|(row_ix, (row, height))| {
-                        tree_branch(row, height, row_ix == last, line)
-                    }))
-                    .into_any_element()
-            });
+        let list = (unfolded > 0.).then(|| self.render_list(project, unfolded, window, cx));
         self.project_group(ix, project, open, list, window, cx)
     }
 
@@ -252,86 +237,6 @@ impl Sidebar {
             .child(header)
             .children(list)
             .into_any_element()
-    }
-
-    /// Cards under a project header with their heights.
-    fn render_rows(
-        &self,
-        project: &Project,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<(AnyElement, Pixels)> {
-        let mut rows = vec![];
-        if let Some(error) = self
-            .projects
-            .read(cx)
-            .errors
-            .get(&(project.host.clone(), project.path.clone()))
-            .cloned()
-        {
-            let hover = Hover::new(
-                SharedString::from(format!("scan-retry:{:?}:{:?}", project.host, project.path)),
-                window,
-                cx,
-            );
-            let projects = self.projects.clone();
-            rows.push((
-                Button::new(SharedString::from(format!(
-                    "retry:{:?}:{:?}",
-                    project.host, project.path
-                )))
-                .cursor_pointer()
-                .small()
-                .label("Scan failed · Retry")
-                .tooltip(error)
-                .on_click(move |_, _, cx| {
-                    projects.update(cx, |projects, cx| projects.rescan(cx).detach())
-                })
-                .smooth_hover(ButtonLook::Ghost, &hover, cx)
-                .into_any_element(),
-                CREATING_HEIGHT,
-            ));
-        }
-        let host = host_label(&project.host);
-        if project.worktrees.is_empty() {
-            let target = CardTarget {
-                host: &project.host,
-                project: &project.path,
-                worktree: None,
-                path: &project.path,
-            };
-            let agents = self.agents_section(target, window, cx);
-            let projects = self.projects.read(cx);
-            let folder = WorktreeCard {
-                path: project.path.clone(),
-                title: project.name.clone().into(),
-                meta: Some(Meta::Path(project.path.display().to_string().into())),
-                is_primary: false,
-                is_active: projects.is_active(&project.host, &project.path),
-                is_selected: projects.is_selected(&project.host, &project.path, None),
-                agents,
-            };
-            rows.push(self.render_card(project, None, folder, host.as_ref(), window, cx));
-        }
-        for (_, worktree) in project.visible_worktrees() {
-            let target = CardTarget {
-                host: &project.host,
-                project: &project.path,
-                worktree: Some(&worktree.path),
-                path: &worktree.path,
-            };
-            let agents = self.agents_section(target, window, cx);
-            let card = WorktreeCard::new(project, worktree, self.projects.read(cx), agents);
-            rows.push(self.render_card(project, Some(worktree), card, host.as_ref(), window, cx));
-        }
-        for _ in 0..self
-            .projects
-            .read(cx)
-            .creating_count(&project.host, &project.path)
-        {
-            rows.push((render_creating(cx).into_any_element(), CREATING_HEIGHT));
-        }
-        rows
     }
 
     fn render_header(
@@ -716,10 +621,25 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.projects.read(cx).items.clone();
-        let rows: Vec<AnyElement> = items
-            .iter()
+        // A removed project folds away from its snapshot, so the ones below slide up.
+        let moved = moved_item(
+            "project-list",
+            &items,
+            |a, b| a.host == b.host && a.path == b.path,
+            window,
+            cx,
+        );
+        let rows: Vec<AnyElement> = placed(&items, moved)
+            .into_iter()
             .enumerate()
-            .map(|(ix, project)| self.render_project(ix, project, window, cx))
+            .map(|(ix, (project, unfolded))| {
+                let group = self.render_project(ix, &project, window, cx);
+                if unfolded < 1. {
+                    reveal(("project-row", ix), unfolded, group)
+                } else {
+                    group
+                }
+            })
             .collect();
         // Every Working indicator is built by now: folded projects and rows build none.
         self.working.keep_ticking(cx);
@@ -926,58 +846,6 @@ fn host_badge(label: SharedString, fg: Hsla, muted_fg: Hsla) -> impl IntoElement
         .line_height(BADGE_LINE_HEIGHT)
         .text_color(muted_fg)
         .child(label)
-}
-
-/// Paint both segments in the gutter without making the layout engine position each line.
-fn tree_branch(row: AnyElement, height: Pixels, is_last: bool, color: Hsla) -> impl IntoElement {
-    let branch_y = branch_y(height);
-    let guide = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let stem_height = if is_last {
-                branch_y + TREE_LINE_WIDTH
-            } else {
-                bounds.size.height
-            };
-            window.paint_quad(fill(
-                Bounds::new(bounds.origin, size(TREE_LINE_WIDTH, stem_height)),
-                color,
-            ));
-            window.paint_quad(fill(
-                Bounds::new(
-                    bounds.origin + point(px(0.), branch_y),
-                    size(bounds.size.width, TREE_LINE_WIDTH),
-                ),
-                color,
-            ));
-        },
-    )
-    .absolute()
-    .top_0()
-    .bottom_0()
-    .left(TREE_LINE_X)
-    .w(TREE_INDENT - TREE_LINE_X - TREE_BRANCH_GAP);
-    div().relative().pl(TREE_INDENT).child(row).child(guide)
-}
-
-/// Where a row's branch meets it: the middle of its title line, which for a card is the
-/// middle of the title-only card height (a meta line sits below without moving it much).
-fn branch_y(row_height: Pixels) -> Pixels {
-    ROW_GAP + row_height.min(CARD_HEIGHT) / 2.
-}
-
-/// Placeholder card while `git worktree add` runs.
-fn render_creating(cx: &App) -> impl IntoElement {
-    h_flex()
-        .h(CREATING_HEIGHT)
-        .flex_none()
-        .mt(ROW_GAP)
-        .pl_2()
-        .gap_2()
-        .text_size(META_TEXT)
-        .text_color(cx.theme().muted_foreground)
-        .child(Spinner::new().icon(IconName::LoaderCircle).xsmall())
-        .child("Creating worktree…")
 }
 
 fn copy_item(label: &'static str, icon: Lucide, text: String) -> PopupMenuItem {

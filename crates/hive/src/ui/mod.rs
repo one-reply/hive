@@ -22,6 +22,7 @@ pub(crate) mod hover;
 pub(crate) mod hover_card;
 pub(crate) mod key_hint;
 pub mod keymap;
+mod list_motion;
 pub(crate) mod list_scroll;
 #[cfg(test)]
 mod menu_motion_tests;
