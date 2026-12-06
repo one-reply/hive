@@ -22,6 +22,8 @@ use hive_core::git::changes::Action;
 use hive_core::projects::Target;
 use std::sync::Arc;
 
+mod deletion;
+
 const DIALOG_WIDTH: Pixels = px(460.);
 /// Why a confirming button is disabled while the worktree runs another operation.
 const BUSY: &str = "Wait for the current Git operation to finish";
@@ -201,10 +203,11 @@ impl BranchPicker {
     ) -> AnyElement {
         let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
         let busy = self.git.read(cx).is_busy_at(&self.target);
-        let deletable = branch
-            .local_name()
-            .filter(|_| !current && branch.worktree.is_none())
-            .map(str::to_owned);
+        let deletable = if branch.remote {
+            !self.compare
+        } else {
+            !current && branch.worktree.is_none() && branch.local_name().is_some()
+        };
         let row_id: SharedString = format!("branch-{group}-{ix}").into();
         let delete_id: SharedString = format!("delete-{group}-{ix}").into();
         let row_hover = Hover::new(row_id.clone(), window, cx);
@@ -250,26 +253,33 @@ impl BranchPicker {
             .when_some(detail, |row, detail| {
                 row.child(div().text_xs().text_color(muted).child(detail))
             })
-            .when_some(deletable, |row, name| {
-                let git = self.git.clone();
+            .when(deletable, |row| {
+                let branch = branch.clone();
                 // Hidden until the row is hovered; the button stops the row's own click.
                 row.child(
-                    div().opacity(row_hover.progress()).child(
-                        Button::new(delete_id)
-                            .cursor_pointer()
-                            .xsmall()
-                            .icon(Lucide::Trash)
-                            .tooltip("Delete branch")
-                            // The merge check behind a click takes a while on a slow host.
-                            .loading(self.git.read(cx).is_preparing_at(&self.target))
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| {
-                                // The row behind would otherwise switch to this branch.
-                                cx.stop_propagation();
-                                confirm_delete(git.clone(), name.clone(), window, cx);
-                            })
-                            .smooth_hover(ButtonLook::Ghost, &delete_hover, cx),
-                    ),
+                    div()
+                        .debug_selector(|| delete_id.to_string())
+                        .opacity(row_hover.progress())
+                        .child(
+                            Button::new(delete_id)
+                                .cursor_pointer()
+                                .xsmall()
+                                .icon(Lucide::Trash)
+                                .tooltip(if branch.remote {
+                                    "Delete remote branch"
+                                } else {
+                                    "Delete branch"
+                                })
+                                // Preparing the confirmation can take a while on a slow host.
+                                .loading(self.git.read(cx).is_preparing_at(&self.target))
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    // The row behind would otherwise switch or start tracking the branch.
+                                    cx.stop_propagation();
+                                    this.confirm_delete(&branch, window, cx);
+                                }))
+                                .smooth_hover(ButtonLook::Ghost, &delete_hover, cx),
+                        ),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| this.choose(&branch, window, cx)))
@@ -403,54 +413,6 @@ fn start_points(
         .searchable(true)
     });
     (select, references)
-}
-
-/// Checks whether `name` is merged into HEAD, the worktree showing busy meanwhile, then asks
-/// accordingly:
-/// a plain delete, or a force delete that spells out what is discarded. A failed check
-/// falls back to the safe delete, which Git explains itself.
-fn confirm_delete(git: Entity<Git>, name: String, window: &mut Window, cx: &mut App) {
-    let Some(target) = git.read(cx).target.clone() else {
-        return;
-    };
-    let Some(check) = git.update(cx, |git, cx| git.check_merged(&target, &name, cx)) else {
-        return;
-    };
-    window
-        .spawn(cx, async move |cx| {
-            // The sender goes away only with source control itself.
-            let Ok(merged) = check.recv().await else {
-                return;
-            };
-            let merged = merged.unwrap_or_else(|error| {
-                tracing::warn!(%error, branch = %name, "merge check failed");
-                true
-            });
-            let confirmation = if merged {
-                Confirmation {
-                    title: "Delete Branch",
-                    description: format!("The local branch {name} will be deleted."),
-                    ok_text: "Delete",
-                    danger: true,
-                }
-            } else {
-                Confirmation {
-                    title: "Branch Has Unmerged Commits",
-                    description: format!(
-                        "{name} has commits that are not merged into the current branch. Force delete discards them; Git keeps them in the reflog for a while."
-                    ),
-                    ok_text: "Force Delete",
-                    danger: true,
-                }
-            };
-            let action = Action::DeleteBranch {
-                name,
-                force: !merged,
-            };
-            cx.update(|window, cx| confirm_at(git, target, action, confirmation, window, cx))
-                .ok();
-        })
-        .detach();
 }
 
 /// What a confirmation modal says: the title, what will happen, and the button that does it.

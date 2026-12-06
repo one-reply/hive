@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
 
+mod delete_remote;
 mod discard;
 mod remote;
+pub use delete_remote::{RemoteBranchDeletion, remote_branch_for_deletion};
 pub use discard::Discard;
 pub use remote::{ForcePushPreview, force_push_preview, remotes, upstream_remote};
 pub(super) use remote::{fetch_remote, push_destination, remote_tip};
@@ -43,6 +45,8 @@ pub enum Action {
     /// Delete a local branch that no worktree has checked out; `force` discards unmerged
     /// commits, which the caller must have confirmed separately.
     DeleteBranch { name: String, force: bool },
+    /// Delete only the confirmed branch at its last fetched commit on its configured remote.
+    DeleteRemoteBranch(RemoteBranchDeletion),
     /// Fetch an explicitly selected remote.
     Fetch(String),
     /// Fast-forward the current branch from its configured upstream.
@@ -95,6 +99,7 @@ impl Action {
                 | Action::CommitAndPush { .. }
                 | Action::Switch(_)
                 | Action::CreateBranch { .. }
+                | Action::DeleteRemoteBranch(_)
                 | Action::AbortOperation
                 | Action::Fetch(_)
                 | Action::Pull
@@ -124,6 +129,8 @@ pub enum Synced {
     Pushed { remote: String, commits: usize },
     /// Created the branch on `remote` and started tracking it.
     Published { remote: String },
+    /// Deleted the named branch on its remote.
+    DeletedRemoteBranch { remote: String, branch: String },
     /// Synced with the upstream on `remote`: `pulled` commits came in and the local ones
     /// were replayed on top of them, then `pushed` commits went out.
     PulledAndPushed {
@@ -190,6 +197,9 @@ impl fmt::Display for Synced {
                 commits(*pulled)
             ),
             Self::ForcePushed { remote } => write!(f, "Force-pushed to {remote}"),
+            Self::DeletedRemoteBranch { remote, branch } => {
+                write!(f, "Deleted {branch} on {remote}")
+            }
             Self::Rebased {
                 onto,
                 changed: false,
@@ -268,6 +278,7 @@ pub fn execute(
 ) -> Result<Option<Synced>, GitError> {
     let local = match action {
         Action::Fetch(remote) => return remote::fetch(host, cwd, remote, stop).map(Some),
+        Action::DeleteRemoteBranch(deletion) => return deletion.execute(host, cwd, stop).map(Some),
         Action::Pull => return remote::pull(host, cwd, stop).map(Some),
         Action::Push { remote, publish } => {
             return remote::push_branch(host, cwd, remote, *publish, stop).map(Some);

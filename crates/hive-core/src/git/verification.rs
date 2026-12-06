@@ -56,6 +56,16 @@ pub fn inspect(host: &Host, cwd: &Path, action: Option<&Action>) -> Result<Strin
             ),
         );
     }
+    if let Some(Action::DeleteRemoteBranch(deletion)) = action {
+        let state = deletion.inspect(host, cwd).unwrap_or_else(|error| {
+            format!("could not be read ({error}). Check the remote before retrying")
+        });
+        report.push_str(&format!(
+            "\nRemote {}/{}: {state}.",
+            deletion.remote(),
+            deletion.branch()
+        ));
+    }
     report.push_str(
         "\nReview this result before enabling another write. Hive has not retried the operation.",
     );

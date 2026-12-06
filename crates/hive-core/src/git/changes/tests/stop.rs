@@ -40,6 +40,33 @@ fn a_commit_stopped_while_its_hook_runs_has_an_unknown_outcome() {
 }
 
 #[test]
+fn a_stopped_remote_deletion_inspects_the_selected_branch_at_the_push_url() {
+    let (repo, fetch_target) = published();
+    let push_target = Repo::new();
+    push_target.git(&["config", "core.bare", "true"]);
+    repo.git(&[
+        "remote",
+        "set-url",
+        "--push",
+        "origin",
+        push_target.0.to_str().unwrap(),
+    ]);
+    repo.git(&["push", "origin", "HEAD:refs/heads/topic"]);
+    let deletion =
+        remote_branch_for_deletion(&Host::Local, &repo.0, "refs/remotes/origin/topic").unwrap();
+    let action = Action::DeleteRemoteBranch(deletion);
+    let error = stopped_during(&repo, "pre-push", &action);
+    assert!(error.outcome_unknown(), "{error}");
+    assert!(fetch_target.git(&["branch", "--list", "topic"]).is_empty());
+    let report = crate::git::verification::inspect(&Host::Local, &repo.0, Some(&action)).unwrap();
+    let tip = push_target.git(&["rev-parse", "refs/heads/topic"]);
+    assert!(
+        report.contains(&format!("Remote origin/topic: branch exists at {tip}")),
+        "{report}"
+    );
+}
+
+#[test]
 fn a_switch_and_a_new_branch_are_stopped_while_the_checkout_hook_runs() {
     let actions = [
         Action::Switch("other".into()),
