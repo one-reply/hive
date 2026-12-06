@@ -1,3 +1,4 @@
+use crate::ui::floating_card::Card;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::{
     app::AppState,
@@ -9,6 +10,7 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
 use gpui_kit::component::input::{Editor, EditorState, GutterDecorationCollection, RopeExt as _};
+use gpui_kit::component::popover::popup_motion;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -125,9 +127,9 @@ pub(crate) struct EditorPanel {
     blame_card: blame::BlameCard,
     blame_fade: blame::LabelFade,
     package_hover: packages::LensHover,
-    advisories: Option<packages::AdvisoryMenu>,
-    peek: Option<peek::Peek>,
-    change_card: Option<change::ChangeCard>,
+    advisories: Card<packages::AdvisoryMenu>,
+    peek: Card<peek::Peek>,
+    change_card: Card<change::ChangeCard>,
     _peek: Option<Task<()>>,
     import_scroll: ScrollHandle,
     signature: Option<crate::state::documents::CallSignature>,
@@ -264,9 +266,9 @@ impl EditorPanel {
                             cx.notify();
                         });
                     }
-                    this.peek = None;
+                    this.peek.close();
                     this._peek = None;
-                    this.change_card = None;
+                    this.change_card.close();
                     this.last_position = position;
                     this.close_blame_card(cx);
                     this._position = Some(cx.spawn(async |this, cx| {
@@ -317,9 +319,9 @@ impl EditorPanel {
             blame_card: blame::BlameCard::default(),
             blame_fade: blame::LabelFade::default(),
             package_hover: packages::LensHover::default(),
-            advisories: None,
-            peek: None,
-            change_card: None,
+            advisories: Card::default(),
+            peek: Card::default(),
+            change_card: Card::default(),
             _peek: None,
             import_scroll: ScrollHandle::new(),
             signature: None,

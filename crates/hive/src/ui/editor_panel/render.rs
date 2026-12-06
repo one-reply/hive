@@ -64,7 +64,7 @@ impl Render for EditorPanel {
                     this._signature = None;
                     cx.notify();
                 }
-                if event.keystroke.key == "escape" && (this.peek.is_some() || this._peek.is_some())
+                if event.keystroke.key == "escape" && (this.peek.is_open() || this._peek.is_some())
                 {
                     this.close_peek(window, cx);
                     cx.stop_propagation();
@@ -301,7 +301,7 @@ impl Render for EditorPanel {
                     .children(self.render_imports(window, cx))
                     .children(self.render_peek(window, cx))
                     .children(self.render_change_card(window, cx))
-                    .children(self.render_advisories()),
+                    .children(self.render_advisories(window, cx)),
             )
     }
 }
