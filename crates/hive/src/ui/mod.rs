@@ -27,6 +27,7 @@ pub(crate) mod key_hint;
 pub mod keymap;
 mod list_motion;
 pub(crate) mod list_scroll;
+mod loading;
 #[cfg(test)]
 mod menu_motion_tests;
 mod merge_dialog;

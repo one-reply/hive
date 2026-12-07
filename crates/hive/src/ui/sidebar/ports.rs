@@ -1,7 +1,7 @@
 //! Forwarded localhost ports for the SSH project in the sidebar.
 use super::*;
 use crate::state::ports::Ports;
-use crate::ui::copied::Copied;
+use crate::ui::{copied::Copied, loading};
 use gpui_kit::component::Disableable as _;
 use std::num::NonZeroU16;
 
@@ -93,7 +93,8 @@ impl Render for Form {
                             .on_click(move |_, _, cx| copied.copy(copy.clone(), cx)),
                     );
             } else if error.is_none() {
-                row = row.child("Connecting…");
+                let shown = loading::placeholder(("port-connecting", n.get() as usize), window, cx);
+                row = row.child(div().opacity(shown).child("Connecting…"));
             }
             row = row.child(
                 Button::new(("port-stop", n.get() as usize))

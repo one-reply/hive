@@ -164,11 +164,11 @@ impl GitPanel {
             .into_any_element()
     }
 
-    pub(super) fn changes(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn changes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.git.read(cx);
         let Some(status) = &state.status else {
             return if state.loading {
-                loading_row("Loading changes…", cx).into_any_element()
+                loading_row("Loading changes…", window, cx)
             } else {
                 div().into_any_element()
             };

@@ -7,7 +7,7 @@ use crate::{
         git::{ConflictRequest, ConflictState, Git},
         git_conflict::{Content, GitConflict},
     },
-    ui::{editor_panel::CloseFile, tab_message, workspace::right_sidebar_toggle},
+    ui::{editor_panel::CloseFile, loading, tab_message, workspace::right_sidebar_toggle},
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Disableable as _;
@@ -546,7 +546,10 @@ impl Render for ConflictPanel {
 
         let focus = self.focus_handle(cx);
         match (body_state, document) {
-            (Body::Loading, _) => content.child(tab_message::render("Loading conflicts…", &focus)),
+            (Body::Loading, _) => content.child(
+                tab_message::render("Loading conflicts…", &focus)
+                    .opacity(loading::placeholder("conflict-loading", window, cx)),
+            ),
             (Body::Resolved, _) => content.child(tab_message::render(
                 "This file is no longer in conflict.",
                 &focus,
@@ -570,9 +573,10 @@ impl Render for ConflictPanel {
                         .child("No conflict markers are left in this file. Edit the result or mark it resolved to stage this version."),
                 )
                 .child(self.three_way_body(doc, &names, window, cx)),
-            (Body::Conflicts | Body::Merged, None) => {
-                content.child(tab_message::render("Loading conflicts…", &focus))
-            }
+            (Body::Conflicts | Body::Merged, None) => content.child(
+                tab_message::render("Loading conflicts…", &focus)
+                    .opacity(loading::placeholder("conflict-loading", window, cx)),
+            ),
         }
     }
 }

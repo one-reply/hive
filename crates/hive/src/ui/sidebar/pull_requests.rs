@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::pull_requests::{Status, can_connect};
+use crate::ui::{entrance::entering, loading};
 use gpui_kit::component::Disableable as _;
 use hive_core::git::pull_request::{Provider, PullRequest};
 pub(super) const HEIGHT: Pixels = px(24.);
@@ -27,7 +28,8 @@ fn request_labels(provider: Provider) -> RequestLabels {
 
 impl Sidebar {
     /// The PR/MR row of a worktree card. Its controls act only on the `selected` card: on
-    /// another card a click anywhere selects that card first.
+    /// another card a click anywhere selects that card first. A request that loads while the
+    /// card shows fades in.
     pub(super) fn pr_card(
         &self,
         project: &Project,
@@ -41,53 +43,75 @@ impl Sidebar {
             .read(cx)
             .status(&project.host, &worktree.path, &worktree.head)
             .cloned();
-        let can_connect = status
-            .as_ref()
-            .and_then(|status| can_connect(&project.host, status))
-            .is_some();
-        match status {
-            Some(Status::Ready(snapshot)) => {
-                let labels = request_labels(snapshot.provider());
-                match snapshot.request() {
-                    Some(pr) => request_row(pr, &labels, &worktree.path, selected, window, cx)
-                        .into_any_element(),
-                    None => row(cx).child(labels.empty).into_any_element(),
-                }
+        let slot = SharedString::from(format!("pr-row:{}", worktree.path.display()));
+        let shown = entering(slot.clone(), status.is_some(), window, cx);
+        div()
+            .opacity(shown)
+            .child(pr_row(
+                project, worktree, status, slot, selected, window, cx,
+            ))
+            .into_any_element()
+    }
+}
+
+fn pr_row(
+    project: &Project,
+    worktree: &Worktree,
+    status: Option<Status>,
+    slot: SharedString,
+    selected: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let can_connect = status
+        .as_ref()
+        .and_then(|status| can_connect(&project.host, status))
+        .is_some();
+    match status {
+        Some(Status::Ready(snapshot)) => {
+            let labels = request_labels(snapshot.provider());
+            match snapshot.request() {
+                Some(pr) => request_row(pr, &labels, &worktree.path, selected, window, cx)
+                    .into_any_element(),
+                None => row(cx).child(labels.empty).into_any_element(),
             }
-            Some(Status::Unavailable { message: error, .. }) => {
-                if !(can_connect && selected) {
-                    return row(cx)
-                        .child(
-                            div()
-                                .id("pr-unavailable-detail")
-                                .child("PR/MR unavailable")
-                                .tooltip(move |window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(error.clone())
-                                        .build(window, cx)
-                                }),
-                        )
-                        .into_any_element();
-                }
-                let hover = request_hover(&worktree.path, window, cx);
-                row(cx)
-                    .child(
-                        Button::new("pr-unavailable")
-                            .cursor_pointer()
-                            .xsmall()
-                            .label("PR/MR unavailable")
-                            .tooltip(format!(
-                                "{error}\nOpen Git settings to connect your account."
-                            ))
-                            .on_click(|_, _, cx| {
-                                cx.stop_propagation();
-                                crate::ui::settings::open_git(cx);
-                            })
-                            .smooth_hover(ButtonLook::Ghost, &hover, cx),
-                    )
-                    .into_any_element()
-            }
-            None => row(cx).child("Loading PR/MR…").into_any_element(),
         }
+        Some(Status::Unavailable { message: error, .. }) => {
+            if !(can_connect && selected) {
+                return row(cx)
+                    .child(
+                        div()
+                            .id("pr-unavailable-detail")
+                            .child("PR/MR unavailable")
+                            .tooltip(move |window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new(error.clone())
+                                    .build(window, cx)
+                            }),
+                    )
+                    .into_any_element();
+            }
+            let hover = request_hover(&worktree.path, window, cx);
+            row(cx)
+                .child(
+                    Button::new("pr-unavailable")
+                        .cursor_pointer()
+                        .xsmall()
+                        .label("PR/MR unavailable")
+                        .tooltip(format!(
+                            "{error}\nOpen Git settings to connect your account."
+                        ))
+                        .on_click(|_, _, cx| {
+                            cx.stop_propagation();
+                            crate::ui::settings::open_git(cx);
+                        })
+                        .smooth_hover(ButtonLook::Ghost, &hover, cx),
+                )
+                .into_any_element()
+        }
+        None => row(cx)
+            .opacity(loading::placeholder(slot, window, cx))
+            .child("Loading PR/MR…")
+            .into_any_element(),
     }
 }
 
