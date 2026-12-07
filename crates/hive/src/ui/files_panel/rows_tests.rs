@@ -27,16 +27,23 @@ fn file(folder_index: usize, index: usize) -> PathBuf {
 
 /// A panel over two open folders of three files each, drawn in a window.
 fn panel(cx: &mut TestAppContext) -> (Entity<FilesPanel>, &mut VisualTestContext) {
+    panel_with_files_per_folder(cx, [FILES; FOLDERS])
+}
+
+fn panel_with_files_per_folder(
+    cx: &mut TestAppContext,
+    counts: [usize; FOLDERS],
+) -> (Entity<FilesPanel>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let mut entries = BTreeMap::new();
     let mut root = Vec::new();
-    for index in 0..FOLDERS {
+    for (index, count) in counts.into_iter().enumerate() {
         root.push(Entry {
             path: folder(index),
             directory: true,
             unsupported: false,
         });
-        let children = (0..FILES)
+        let children = (0..count)
             .map(|child| Entry {
                 path: file(index, child),
                 directory: false,
@@ -249,4 +256,32 @@ fn shift_arrows_extend_and_shrink_from_the_same_file(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     frame(cx);
     assert_eq!(cx.read(|cx| panel.read(cx).selected(cx)), Some(file(0, 2)));
+}
+
+#[gpui::test]
+fn shift_down_resumes_after_an_empty_folder_placeholder_and_stops_at_the_end(
+    cx: &mut TestAppContext,
+) {
+    let (panel, cx) = panel_with_files_per_folder(cx, [0, 1]);
+    cx.update(|_, cx| cx.bind_keys(crate::ui::keymap::file_selection_bindings()));
+    move_cursor(&panel, &folder(0), cx);
+    focus_tree(&panel, cx);
+    assert!(is_selected(&panel, &folder(0), cx));
+
+    cx.simulate_keystrokes("down");
+    frame(cx);
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert!(panel.tree.read(cx).selected_entry().unwrap().is_disabled());
+        assert_eq!(panel.selection.count(), 0);
+    });
+
+    cx.simulate_keystrokes("shift-down");
+    frame(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selected(cx)), Some(folder(1)));
+    cx.simulate_keystrokes("shift-down shift-down");
+    frame(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 2);
+    assert!(is_selected(&panel, &folder(1), cx));
+    assert!(is_selected(&panel, &file(1, 0), cx));
 }
