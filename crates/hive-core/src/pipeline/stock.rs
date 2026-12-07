@@ -298,7 +298,7 @@ impl Library {
 
     /// Gives the built-in Developer the current text where it still holds the version 8 one;
     /// an edited text is the user's and stays.
-    #[cfg(any(test, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(crate) fn refresh_developer_text(&mut self) {
         const PREVIOUS: &str = include_str!("prompts/previous/developer-v8.md").trim_ascii_end();
         for prompt in &mut self.prompts {
