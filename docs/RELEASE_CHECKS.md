@@ -1,5 +1,22 @@
 # Release verification
 
+## README and website refresh — December 7, 2026
+
+The README and website use four screenshots from a development build of Hive
+1.0.74 at `caafce3`. A separate app identity, home directory, and Hive data
+directory isolated the Trail Atlas and Field Guide demo projects. Both repositories
+had no remotes. The sample source files and Git changes were prepared for these captures.
+
+- The editor shows `route.rs` with nine matches for `ascent` across four files.
+- The Git review shows staged Rust changes, an unstaged README, and a draft commit message.
+- The Release QA recipe shows its planning and approval steps, four specialist test stages,
+  and the bug reporter that collects their findings.
+- The New worktree dialog shows a task named “Trail elevation profile,” based on
+  `main`, with Codex selected for **Create & Start**.
+
+The three workspace captures are 2400 × 1520 PNGs. The fourth is a 960 × 592
+crop of the dialog. The recipe and agent picker were captured before starting a run.
+
 ## README and website refresh — November 24, 2026
 
 The screenshots were captured from a development build of Hive 1.0.40 with the
