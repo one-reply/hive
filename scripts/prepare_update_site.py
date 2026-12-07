@@ -11,7 +11,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-SCREENSHOTS = ("hive-pipelines.png", "hive-editor.png", "hive-review.png")
+SCREENSHOTS = ("hive-editor.png", "hive-create-worktree.png", "hive-pipelines.png", "hive-review.png")
 
 
 def latest_release(releases):
@@ -67,7 +67,11 @@ def prepare(repository, destination):
     # shortcut: one release per feed; preserve per-OS feeds before raising minimum macOS.
     validate_feed(feed, repository, tag)
     page = Template(Path("packaging/updates/index.html").read_text(encoding="utf-8"))
-    (destination / "index.html").write_text(page.substitute(repository=repository), encoding="utf-8")
+    owner, name = repository.split("/")
+    site_url = f"https://{owner}.github.io/{name}/"
+    (destination / "index.html").write_text(
+        page.substitute(repository=repository, site_url=site_url), encoding="utf-8"
+    )
     images = destination / "images"
     images.mkdir(exist_ok=True)
     for name in SCREENSHOTS:
