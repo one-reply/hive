@@ -1,6 +1,7 @@
 //! A recoverable copy stays next to the recipient even after a paste into its TUI.
 use super::*;
 use crate::state::terminal_session::DraftStatus;
+use crate::ui::copied::Copied;
 use crate::ui::entrance::entering;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::SelectableText;
@@ -24,6 +25,7 @@ impl TerminalView {
             "dismiss-agent-draft",
         ]
         .map(|id| Hover::new(id, window, cx));
+        let copied = Copied::new("copy-agent-draft", window, cx);
         let checking = matches!(draft.status, DraftStatus::Checking);
         let status: SharedString = match draft.status {
             DraftStatus::Checking => format!("Preparing draft for {}…", draft.agent.name()).into(),
@@ -83,14 +85,10 @@ impl TerminalView {
                             Button::new("copy-agent-draft")
                                 .cursor_pointer()
                                 .small()
-                                .icon(IconName::Copy)
+                                .icon(copied.icon())
                                 .accessibility_label("Copy agent draft")
                                 .tooltip("Copy agent draft")
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy.to_string(),
-                                    ))
-                                })
+                                .on_click(move |_, _, cx| copied.copy(copy.to_string(), cx))
                                 .smooth_hover(ButtonLook::Ghost, &copy_hover, cx),
                         )
                         .child(div().flex_1())

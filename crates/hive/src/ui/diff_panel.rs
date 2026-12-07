@@ -1,5 +1,7 @@
 //! Dockable readonly diff with explicit index actions for complete text hunks.
+use crate::ui::entrance::entering;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
+use crate::ui::loading;
 use crate::{
     app::AppState,
     state::{
@@ -308,6 +310,7 @@ impl Render for DiffPanel {
             DiffSource::Compare(base) => format!("{base} … HEAD · committed"),
         };
         let split = self.store.read(cx).state.settings.diff_split;
+        let body_shown = entering("diff-body", empty, window, cx);
         let pan = super::diff_view::pan_handle(&display, window, cx);
         let diff = self.blocks(pan, cx);
         let mut content = v_flex()
@@ -396,18 +399,21 @@ impl Render for DiffPanel {
             content = content.child(
                 tab_message::render(error, &self.focus_handle(cx)).text_color(cx.theme().danger),
             );
-        } else if empty {
+        } else if empty && listed {
             content = content.child(tab_message::render(
-                if listed {
-                    "No changes in this view."
-                } else {
-                    "Loading changes…"
-                },
+                "No changes in this view.",
                 &self.focus_handle(cx),
             ));
+        } else if empty {
+            // Drawn even while unseen: it holds the focus that routes the tab's shortcuts.
+            content = content.child(
+                tab_message::render("Loading changes…", &self.focus_handle(cx))
+                    .opacity(loading::placeholder("diff-loading", window, cx)),
+            );
         } else {
             content = content.child(
                 v_flex()
+                    .opacity(body_shown)
                     .relative()
                     .flex_1()
                     .min_h_0()

@@ -42,7 +42,7 @@ pub(super) fn discover(pids: &[u32]) -> Option<ResumeSession> {
 }
 
 /// Codex honours `CODEX_HOME`, as a Hive terminal exports it.
-pub(super) fn home() -> Option<PathBuf> {
+pub(crate) fn home() -> Option<PathBuf> {
     crate::host::environment::var("CODEX_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())

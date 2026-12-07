@@ -6,7 +6,7 @@ use gpui::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
     prelude::FluentBuilder as _, px,
 };
-use gpui_base::spring;
+use gpui_base::{MotionStatus, Transition, transition, transition_with_status};
 use rust_i18n::t;
 use smallvec::SmallVec;
 
@@ -239,21 +239,22 @@ impl TabBar {
             return None;
         }
 
-        // The springs hold the indicator's own position and velocity, so a tab
-        // switched again mid-slide is redirected from where the indicator
-        // actually is rather than restarted from the tab it left.
+        // The transitions hold the indicator's own position, so a tab switched
+        // again mid-slide is redirected from where the indicator actually is
+        // rather than restarted from the tab it left. Fixed-duration, not a
+        // spring: Hive patch, see `vendor/README.md`.
         let indicator_key = format!("{}-tab-indicator", self.id);
-        let left = spring(
+        let left = transition(
             (indicator_key.clone(), "left"),
             to_left,
-            cx.theme().motion_tokens().spring_move,
+            cx.theme().motion_tokens().move_transition(),
             window,
             cx,
         );
-        let width = spring(
+        let width = transition(
             (indicator_key, "width"),
             to_width,
-            cx.theme().motion_tokens().spring_move,
+            cx.theme().motion_tokens().move_transition(),
             window,
             cx,
         );
@@ -465,7 +466,7 @@ impl RenderOnce for TabBar {
                 .clone()
         });
         let reveal = TabReveal {
-            spring_id: format!("{}-reveal", self.id).into(),
+            motion_id: format!("{}-reveal", self.id).into(),
             target: window.use_keyed_state(format!("{}-reveal", self.id), cx, |_, _| None),
             scroll_handle: scroll_handle.clone(),
             view: window.current_view(),
@@ -742,7 +743,7 @@ type TabClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 /// changes leave the offset where the user put it.
 #[derive(Clone)]
 struct TabReveal {
-    spring_id: SharedString,
+    motion_id: SharedString,
     /// The offset a reveal is travelling to, while one is.
     target: Entity<Option<RevealTarget>>,
     scroll_handle: ScrollHandle,
@@ -769,7 +770,7 @@ impl TabReveal {
             return;
         }
         self.target.update(cx, |target, _| match target {
-            // Retargeting keeps the spring's velocity.
+            // Retargeting continues from where the strip is.
             Some(target) => target.to = to,
             None => *target = Some(RevealTarget { to, last: None }),
         });
@@ -834,21 +835,29 @@ impl TabReveal {
             return;
         }
 
-        let policy = cx.theme().motion_tokens().spring_move;
         if target.last.is_none() {
             // Start from where the strip is, not where a previous reveal ended.
-            spring(
-                self.spring_id.clone(),
+            transition(
+                self.motion_id.clone(),
                 offset.x,
-                policy.with_travel(false),
+                Transition::new(std::time::Duration::ZERO),
                 window,
                 cx,
             );
         }
-        let x = spring(self.spring_id.clone(), target.to, policy, window, cx);
+        let moved = transition_with_status(
+            self.motion_id.clone(),
+            target.to,
+            cx.theme().motion_tokens().move_transition(),
+            window,
+            cx,
+        );
+        // The last sample can round a hair short of the target; land on it exactly.
+        let done = matches!(moved.status, MotionStatus::Finished | MotionStatus::Idle);
+        let x = if done { target.to } else { moved.value };
         self.scroll_handle.set_offset(point(x, offset.y));
         self.target.update(cx, |state, _| {
-            *state = (x != target.to).then_some(RevealTarget {
+            *state = (!done).then_some(RevealTarget {
                 last: Some(x),
                 ..target
             })

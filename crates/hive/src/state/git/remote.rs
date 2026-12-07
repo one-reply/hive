@@ -1,8 +1,8 @@
-//! Progress and a short-lived confirmation for fetch, pull and push.
+//! Progress for fetch, pull and push, and a short-lived confirmation of them and of a commit.
 use super::*;
 use hive_core::git::changes::{ForcePushPreview, Synced};
 
-/// How long the confirmation of a finished remote operation stays in the panel.
+/// How long the confirmation of a finished remote operation or commit stays in the panel.
 const SYNCED_VISIBLE: Duration = Duration::from_secs(5);
 
 /// The remote operation running on a target, which its button shows as in progress.
@@ -53,6 +53,7 @@ impl Git {
         let Some(Action::Push {
             remote,
             publish: false,
+            ..
         }) = self.push_action()
         else {
             return None;
@@ -69,7 +70,7 @@ impl Git {
         })
     }
 
-    /// What the last remote operation on the active worktree changed, while it is fresh.
+    /// What the last remote operation or commit on the active worktree changed, while it is fresh.
     pub(crate) fn synced(&self) -> Option<&Synced> {
         let (target, synced) = self.synced.as_ref()?;
         (self.target.as_ref() == Some(target)).then_some(synced)
@@ -95,7 +96,7 @@ impl Git {
         let Some(synced) = synced else {
             return;
         };
-        tracing::info!(path = ?target.path, %synced, "remote operation finished");
+        tracing::info!(path = ?target.path, %synced, "git operation finished");
         self.synced = Some((target.clone(), synced));
         self._synced_timeout = Some(cx.spawn(async |this, cx| {
             cx.background_executor().timer(SYNCED_VISIBLE).await;

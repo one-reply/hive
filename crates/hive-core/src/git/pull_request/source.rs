@@ -17,9 +17,14 @@ pub struct PublishedBranch {
 }
 
 /// Blocking: the hosting repository and remote branch that hold exactly the commit checked
-/// out in `cwd`, which is what a request for the current branch is opened from.
-pub fn published_branch(host: &Host, cwd: &Path) -> Result<PublishedBranch, GitError> {
-    let source = remote_branch(host, cwd)?;
+/// out in `cwd`, which is what a request for the current branch is opened from. Refused once
+/// `branch`, the local branch the user asked a request for, is no longer checked out.
+pub fn published_branch(
+    host: &Host,
+    cwd: &Path,
+    branch: &str,
+) -> Result<PublishedBranch, GitError> {
+    let source = remote_branch(host, cwd, branch)?;
     Ok(PublishedBranch {
         repository: hosted_repository(host, &source.url)?,
         branch: source.branch,
@@ -47,7 +52,7 @@ struct RemoteBranch {
     commit: String,
 }
 
-fn remote_branch(host: &Host, cwd: &Path) -> Result<RemoteBranch, GitError> {
+fn remote_branch(host: &Host, cwd: &Path, confirmed: &str) -> Result<RemoteBranch, GitError> {
     let head = status::read(host, cwd)?;
     // An upstream whose remote-tracking ref is gone holds nothing to open a request from.
     let published = head.tracked_upstream().is_some();
@@ -57,6 +62,7 @@ fn remote_branch(host: &Host, cwd: &Path) -> Result<RemoteBranch, GitError> {
     let local = head
         .branch
         .ok_or_else(|| GitError::Invalid("Check out a branch before opening a request.".into()))?;
+    git::branches::require_current(Some(&local), confirmed)?;
     let unpublished =
         || GitError::Invalid("Publish this branch before opening its request.".into());
     if !published {

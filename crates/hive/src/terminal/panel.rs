@@ -134,7 +134,10 @@ impl TerminalPanel {
                 TerminalViewEvent::TitleChanged => this.notify_group(cx),
                 TerminalViewEvent::DirectoryChanged => this.layout_changed(cx),
                 TerminalViewEvent::Exited => {
-                    if this.host.is_local() {
+                    if view.read(cx).session().read(cx).is_named_helper() && this.host.is_local() {
+                        // Keep its final screen addressable and drop its saved resume.
+                        this.layout_changed(cx);
+                    } else if this.host.is_local() {
                         this.close_pane(view, Reveal::Unprompted, window, cx);
                     } else {
                         this.notify_group(cx);

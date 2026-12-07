@@ -334,7 +334,11 @@ fn literal_paths_unborn_unstage_discard_and_index_only_commit() {
     repo.action(Action::Unstage(vec![path.into()])).unwrap();
     assert!(repo.0.join(path).exists());
     repo.action(Action::Stage(vec![path.into()])).unwrap();
-    repo.action(Action::Commit("initial".into())).unwrap();
+    assert_eq!(
+        repo.action(Action::Commit("initial".into())).unwrap(),
+        Some(Synced::Committed),
+        "a commit confirms itself like a remote operation"
+    );
     repo.write(path, "two");
     repo.action(Action::Stage(vec![path.into()])).unwrap();
     repo.write(path, "three");
@@ -514,6 +518,7 @@ fn remote_publish_fetch_pull_and_divergence() {
         .action(Action::Push {
             remote: "origin".into(),
             publish: true,
+            branch: "main".into(),
         })
         .unwrap();
     assert_eq!(
@@ -548,6 +553,7 @@ fn remote_publish_fetch_pull_and_divergence() {
             .action(Action::Push {
                 remote: "origin".into(),
                 publish: false,
+                branch: "main".into(),
             })
             .unwrap(),
         Some(Synced::Pushed {
@@ -572,6 +578,7 @@ fn remote_publish_fetch_pull_and_divergence() {
         .action(Action::Push {
             remote: "origin".into(),
             publish: false,
+            branch: "main".into(),
         })
         .unwrap();
     assert_eq!(
@@ -585,7 +592,8 @@ fn remote_publish_fetch_pull_and_divergence() {
     assert!(
         repo.action(Action::Push {
             remote: "origin".into(),
-            publish: false
+            publish: false,
+            branch: "main".into(),
         })
         .is_err()
     );
@@ -696,10 +704,12 @@ fn every_action_that_runs_hooks_or_asks_a_remote_can_be_stopped() {
         },
         Action::Rebase {
             onto: "refs/remotes/origin/main".into(),
+            branch: "main".into(),
         },
         Action::Push {
             remote: origin(),
             publish: false,
+            branch: "main".into(),
         },
     ];
     for action in slow {
@@ -732,6 +742,7 @@ fn every_action_that_runs_hooks_or_asks_a_remote_can_be_stopped() {
 fn synced_summaries_read_naturally() {
     let origin = || "origin".to_string();
     let cases = [
+        (Synced::Committed, "Committed"),
         (
             Synced::Fetched {
                 remote: origin(),

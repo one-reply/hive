@@ -27,16 +27,23 @@ fn file(folder_index: usize, index: usize) -> PathBuf {
 
 /// A panel over two open folders of three files each, drawn in a window.
 fn panel(cx: &mut TestAppContext) -> (Entity<FilesPanel>, &mut VisualTestContext) {
+    panel_with_files_per_folder(cx, [FILES; FOLDERS])
+}
+
+fn panel_with_files_per_folder(
+    cx: &mut TestAppContext,
+    counts: [usize; FOLDERS],
+) -> (Entity<FilesPanel>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let mut entries = BTreeMap::new();
     let mut root = Vec::new();
-    for index in 0..FOLDERS {
+    for (index, count) in counts.into_iter().enumerate() {
         root.push(Entry {
             path: folder(index),
             directory: true,
             unsupported: false,
         });
-        let children = (0..FILES)
+        let children = (0..count)
             .map(|child| Entry {
                 path: file(index, child),
                 directory: false,
@@ -186,4 +193,95 @@ fn rows_that_leave_the_tree_leave_the_selected_group(cx: &mut TestAppContext) {
     assert_eq!(row_scans(&panel, cx), before + 1);
     assert!(is_selected(&panel, &file(0, 0), cx));
     assert!(!is_selected(&panel, &file(1, 1), cx));
+}
+
+#[gpui::test]
+fn shift_click_selects_visible_rows_without_toggling_folders(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (panel, cx) = panel(cx);
+    let click = |selector, modifiers, cx: &mut VisualTestContext| {
+        let point = cx.debug_bounds(selector).expect("visible row").center();
+        cx.simulate_click(point, modifiers);
+        frame(cx);
+    };
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    click("files-row-2", Modifiers::default(), cx);
+    click("files-row-5", shift, cx);
+    for path in [file(0, 1), file(0, 2), folder(1), file(1, 0)] {
+        assert!(is_selected(&panel, &path, cx), "{path:?}");
+    }
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 4);
+
+    click("files-row-0", shift, cx);
+    for path in [folder(0), file(0, 0), file(0, 1)] {
+        assert!(is_selected(&panel, &path, cx), "{path:?}");
+    }
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 3);
+    assert_eq!(row_count(&panel, cx), FOLDERS * (FILES + 1));
+
+    click("files-row-0", Modifiers::default(), cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 1);
+    assert!(is_selected(&panel, &folder(0), cx));
+    assert_eq!(row_count(&panel, cx), FOLDERS * (FILES + 1) - FILES);
+
+    click("files-row-1", shift, cx);
+    assert!(is_selected(&panel, &folder(0), cx));
+    assert!(is_selected(&panel, &folder(1), cx));
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 2);
+}
+
+#[gpui::test]
+fn shift_arrows_extend_and_shrink_from_the_same_file(cx: &mut TestAppContext) {
+    let (panel, cx) = panel(cx);
+    cx.update(|_, cx| cx.bind_keys(crate::ui::keymap::file_selection_bindings()));
+    move_cursor(&panel, &file(0, 2), cx);
+    focus_tree(&panel, cx);
+
+    cx.simulate_keystrokes("shift-down shift-down");
+    frame(cx);
+    for path in [file(0, 2), folder(1), file(1, 0)] {
+        assert!(is_selected(&panel, &path, cx), "{path:?}");
+    }
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 3);
+
+    cx.simulate_keystrokes("shift-up shift-up shift-up");
+    frame(cx);
+    assert!(is_selected(&panel, &file(0, 1), cx));
+    assert!(is_selected(&panel, &file(0, 2), cx));
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 2);
+
+    cx.simulate_keystrokes("down");
+    frame(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selected(cx)), Some(file(0, 2)));
+}
+
+#[gpui::test]
+fn shift_down_resumes_after_an_empty_folder_placeholder_and_stops_at_the_end(
+    cx: &mut TestAppContext,
+) {
+    let (panel, cx) = panel_with_files_per_folder(cx, [0, 1]);
+    cx.update(|_, cx| cx.bind_keys(crate::ui::keymap::file_selection_bindings()));
+    move_cursor(&panel, &folder(0), cx);
+    focus_tree(&panel, cx);
+    assert!(is_selected(&panel, &folder(0), cx));
+
+    cx.simulate_keystrokes("down");
+    frame(cx);
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        assert!(panel.tree.read(cx).selected_entry().unwrap().is_disabled());
+        assert_eq!(panel.selection.count(), 0);
+    });
+
+    cx.simulate_keystrokes("shift-down");
+    frame(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selected(cx)), Some(folder(1)));
+    cx.simulate_keystrokes("shift-down shift-down");
+    frame(cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 2);
+    assert!(is_selected(&panel, &folder(1), cx));
+    assert!(is_selected(&panel, &file(1, 0), cx));
 }

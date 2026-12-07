@@ -373,6 +373,9 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
     if catalog_version < 8 {
         library.add_test_catalog(catalog_version);
     }
+    if catalog_version < 9 {
+        library.refresh_developer_text();
+    }
     library.sync_prompts();
     library
 }
@@ -792,6 +795,58 @@ mod tests {
     }
 
     #[test]
+    fn catalog_eight_gives_only_the_untouched_developer_the_ponytail_requirement() {
+        use crate::pipeline::{Lane, Library, Run};
+        let previous = include_str!("../pipeline/prompts/previous/developer-v8.md").trim_end();
+        let mut saved = Library {
+            catalog_version: 8,
+            ..Default::default()
+        };
+        saved
+            .save_prompt(Some(2), "Team developer", previous)
+            .unwrap();
+        saved.templates[2].development.prompt = None;
+        let run = Run::new(
+            1,
+            "/repo".into(),
+            "Task".into(),
+            saved.templates[0].clone(),
+            vec![Lane {
+                name: "Development".into(),
+                project: "/repo".into(),
+                ..Lane::default()
+            }],
+        )
+        .unwrap();
+        saved.runs.push(run.clone());
+        let load = |saved: &Library| {
+            let mut lost = vec![];
+            let library = pipelines(Some(serde_json::to_value(saved).unwrap()), &mut lost);
+            assert!(lost.is_empty(), "{lost:?}");
+            library
+        };
+        let updated = load(&saved);
+        let current = Library::default().prompt(2).unwrap().text.clone();
+        assert!(current.contains("Always use the `ponytail` skill"));
+        assert!(!previous.contains("Always use the `ponytail` skill"));
+        let developer = updated.prompt(2).unwrap();
+        assert_eq!(developer.name, "Team developer");
+        assert_eq!(developer.text, current);
+        assert_eq!(updated.templates[0].development.instruction, current);
+        assert_eq!(updated.templates[2], saved.templates[2]);
+        assert_eq!(updated.runs, [run]);
+        assert_eq!(load(&updated), updated);
+
+        saved
+            .save_prompt(Some(2), "Team developer", "House rules")
+            .unwrap();
+        assert_eq!(
+            load(&saved).templates[0].development.instruction,
+            "House rules"
+        );
+    }
+
+    #[test]
     fn catalog_version_one_recipes_receive_current_stock_instructions_once() {
         use crate::pipeline::Template;
         let step = |name: &str, instruction: &str| serde_json::json!({"name": name, "instruction": instruction, "profile": {"agent": "Codex"}});
@@ -1102,7 +1157,7 @@ mod tests {
         fs::write(
             fixture.0.join("state.json"),
             br#"{"settings":{"theme":"neon","sidebar_width":300},
-                 "projects":[{"path":"/a","worktrees":"everything","identity":{"badge":{"kind":"hologram"}}}],
+                 "projects":[{"path":"/a","worktrees":"everything","identity":{"name":"Shop","color":15680580,"badge":{"kind":"hologram"}}}],
                  "workspace":{"projects":[{"project":"/a","layout":{"kind":"split","axis":"diagonal","children":[]}}]}}"#,
         )
         .unwrap();
@@ -1116,7 +1171,11 @@ mod tests {
             state.projects[0].worktrees,
             super::super::WorktreeFilter::Hive
         );
-        assert_eq!(state.projects[0].identity, Default::default());
+        let identity = &state.projects[0].identity;
+        // Only the badge this build cannot draw falls back; the name and color stay.
+        assert_eq!(identity.name(), Some("Shop"));
+        assert_eq!(identity.color(), Some(0xef4444));
+        assert_eq!(identity.badge(), &crate::identity::Badge::default());
         assert!(matches!(
             state.workspace.projects[0].layout,
             Some(super::super::workspace::Layout::Split {

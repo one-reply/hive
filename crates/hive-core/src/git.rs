@@ -145,6 +145,12 @@ pub fn run(host: &Host, cwd: &Path, args: &[&str]) -> Result<String, GitError> {
 }
 
 const READ_LIMIT: usize = 16 * 1024 * 1024;
+/// Leading options for a `git diff` of the working tree that Hive repeats while agents work.
+/// Otherwise Git writes refreshed file times back into the index and holds `index.lock`
+/// meanwhile, so an agent's `git add` or `commit` in that worktree fails. Only where Hive
+/// polls: without the refresh, `git diff <commit> --name-only` lists a file whose time alone
+/// changed.
+pub(super) const WITHOUT_INDEX_REFRESH: [&str; 2] = ["-c", "diff.autoRefreshIndex=false"];
 /// Deadline for queries, including anything run over ssh to inspect a worktree.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(15);
 /// Deadline for commands that may change files, refs or a remote. Hooks and transfers take

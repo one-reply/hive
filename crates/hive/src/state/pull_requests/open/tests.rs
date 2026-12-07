@@ -185,6 +185,7 @@ fn a_push_that_cannot_start_opens_nothing(cx: &mut TestAppContext) {
     let push = Action::Push {
         remote: "origin".into(),
         publish: false,
+        branch: "feature".into(),
     };
     // Staging nothing runs no process, and the worktree is busy until the task is polled.
     git.update(cx, |git, cx| {
@@ -233,6 +234,7 @@ fn a_request_waits_for_its_push_and_is_dropped_when_the_push_fails(cx: &mut Test
     let push = Action::Push {
         remote: "origin".into(),
         publish: false,
+        branch: "feature".into(),
     };
 
     requests.update(cx, |requests, cx| {

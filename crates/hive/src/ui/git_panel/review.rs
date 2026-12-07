@@ -50,11 +50,16 @@ impl GitPanel {
                 ),
         );
         if let Some(base) = base.clone() {
-            content =
-                content.children(self.review_files(&files, DiffSource::Compare(base), window, cx));
+            content = content.children(self.review_files(
+                &files,
+                DiffSource::Compare(base),
+                "git-compare-files",
+                window,
+                cx,
+            ));
         }
         if loading {
-            content = content.child(loading_row("Comparing…", cx));
+            content = content.child(loading_row("Comparing…", window, cx));
         } else if files.is_empty() && !failed {
             content = content.child(if base.is_none() {
                 empty_state(
@@ -128,18 +133,25 @@ impl GitPanel {
                                 .child("· against first parent"),
                         ),
                 )
-                .children(self.review_files(&files, DiffSource::Commit(oid), window, cx));
+                .children(self.review_files(
+                    &files,
+                    DiffSource::Commit(oid),
+                    "git-commit-files",
+                    window,
+                    cx,
+                ));
             if loading {
-                content = content.child(loading_row("Loading files…", cx));
+                content = content.child(loading_row("Loading files…", window, cx));
             }
             return content.into_any_element();
         }
         let commits = state.commits.clone();
         let more = state.history_more;
+        let arrival = Arrival::of("git-history-commits", !commits.is_empty(), window, cx);
         content = content.children(commits.into_iter().zip(commit_hovers).enumerate().map(
             |(i, (commit, hover))| {
                 let selected = commit.clone();
-                Button::new(("commit", i))
+                let button = Button::new(("commit", i))
                     .accessibility_label(format!(
                         "Open commit {}: {}",
                         short(&commit.oid),
@@ -191,11 +203,12 @@ impl GitPanel {
                         this.git
                             .update(cx, |g, cx| g.select_commit(selected.clone(), cx))
                     }))
-                    .smooth_hover(ButtonLook::Ghost, &hover, cx)
+                    .smooth_hover(ButtonLook::Ghost, &hover, cx);
+                risen(button, arrival.row(i))
             },
         ));
         if loading {
-            content = content.child(loading_row("Loading commits…", cx));
+            content = content.child(loading_row("Loading commits…", window, cx));
         } else if more {
             content = content.child(
                 h_flex().justify_center().py_2().child(
@@ -217,15 +230,20 @@ impl GitPanel {
         &self,
         files: &[FileChange],
         source: DiffSource,
+        list: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let arrival = Arrival::of(list, !files.is_empty(), window, cx);
         let filter = self.filter.read(cx).value().to_lowercase();
         files
             .iter()
             .filter(|f| f.path.to_lowercase().contains(&filter))
             .enumerate()
-            .map(|(i, f)| self.file_row(f, source.clone(), i, window, cx))
+            .map(|(i, f)| {
+                let row = self.file_row(f, source.clone(), i, window, cx);
+                risen(div().child(row), arrival.row(i)).into_any_element()
+            })
             .collect()
     }
 }

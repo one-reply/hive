@@ -2,6 +2,7 @@
 //! in a new tab, or shows the tile that already runs it.
 use super::*;
 use crate::ui::key_hint;
+use crate::ui::loading::{self, Arrival};
 use gpui_kit::component::{
     IndexPath,
     list::{List, ListDelegate, ListState},
@@ -9,19 +10,10 @@ use gpui_kit::component::{
 };
 use hive_core::agent::conversation::history::{Conversation, Origin};
 use hive_core::agent::launch::ResumeSession;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 mod row;
 use row::Row;
-
-/// A quick read never shows a spinner; a slow one fades it in after this.
-const SPINNER_DELAY: Duration = Duration::from_millis(150);
-const SPINNER_FADE: Duration = Duration::from_millis(180);
-/// Rows rise and fade in one after another as the list first appears.
-const ENTRANCE_DURATION: Duration = Duration::from_millis(180);
-const ENTRANCE_STAGGER: Duration = Duration::from_millis(24);
-/// Rows past this one appear together with it.
-const STAGGERED_ROWS: u32 = 8;
 
 enum Load {
     Reading,
@@ -38,8 +30,7 @@ struct History {
     matching: Vec<usize>,
     running: HashMap<ResumeSession, EntityId>,
     selected: Option<IndexPath>,
-    opened: Instant,
-    /// When the list arrived; `None` under reduced motion, so rows never animate.
+    /// When the list arrived, so its rows rise in one after another.
     arrived: Option<Instant>,
     /// Dropping the dialog cancels a read still in progress.
     _load: Option<Task<()>>,
@@ -65,28 +56,17 @@ impl History {
             .collect();
     }
 
-    fn loaded(&mut self, conversations: Vec<Conversation>, now: Instant, reduce_motion: bool) {
+    fn loaded(&mut self, conversations: Vec<Conversation>, now: Instant) {
         self.load = Load::Ready(conversations);
-        self.arrived = (!reduce_motion).then_some(now);
+        self.arrived = Some(now);
         self.refilter();
     }
 
-    fn reading_placeholder(&self, window: &mut Window, cx: &App) -> AnyElement {
-        let waited = cx
-            .background_executor()
-            .now()
-            .saturating_duration_since(self.opened);
-        let Some(shown) = waited.checked_sub(SPINNER_DELAY) else {
-            window.request_animation_frame();
+    /// A quick read never shows a spinner; a slow one fades it in.
+    fn reading_placeholder(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let opacity = loading::placeholder("history-reading", window, cx);
+        if opacity == 0. {
             return div().into_any_element();
-        };
-        let opacity = if cx.reduce_motion() {
-            1.
-        } else {
-            ease_in_out((shown.as_secs_f32() / SPINNER_FADE.as_secs_f32()).min(1.))
-        };
-        if opacity < 1. {
-            window.request_animation_frame();
         }
         h_flex()
             .p_4()
@@ -113,16 +93,7 @@ impl ListDelegate for History {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Row> {
         let conversation = self.conversations().get(*self.matching.get(ix.row)?)?;
-        let entrance = self.arrived.and_then(|arrived| {
-            let elapsed = cx
-                .background_executor()
-                .now()
-                .saturating_duration_since(arrived);
-            entrance(elapsed, ix.row)
-        });
-        if entrance.is_some() {
-            window.request_animation_frame();
-        }
+        let entrance = Arrival::since(self.arrived, window, cx).row(ix.row);
         let session = conversation.session();
         let detail = format!("{} · {}", agent_label(conversation), conversation.age());
         Some(
@@ -213,7 +184,6 @@ pub(crate) fn open_selected(window: &mut Window, cx: &mut App) {
 fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &mut App) {
     let app = AppState::get(cx);
     let agents = app.agents.clone();
-    let now = cx.background_executor().now();
     let delegate = History {
         load: Load::Reading,
         running: agents.read(cx).running(&host, cx),
@@ -222,7 +192,6 @@ fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &
         query: String::new(),
         matching: Vec::new(),
         selected: None,
-        opened: now,
         arrived: None,
         _load: None,
     };
@@ -237,12 +206,8 @@ fn open(host: Host, worktree: PathBuf, place: String, window: &mut Window, cx: &
             let conversations = read.await;
             let _ = weak.update(cx, |list, cx| {
                 let now = cx.background_executor().now();
-                let reduce_motion = cx.reduce_motion();
                 match conversations {
-                    Ok(conversations) => {
-                        list.delegate_mut()
-                            .loaded(conversations, now, reduce_motion)
-                    }
+                    Ok(conversations) => list.delegate_mut().loaded(conversations, now),
                     Err(error) => {
                         tracing::warn!(%error, "could not read conversation history");
                         list.delegate_mut().load = Load::Failed(error);
@@ -346,22 +311,9 @@ fn empty_message<'a>(load: &'a Load, query: &str) -> &'a str {
     }
 }
 
-/// Eased progress of row `row` appearing `elapsed` after the list arrived, or `None` once it
-/// rests; rows wait their turn at zero.
-fn entrance(elapsed: Duration, row: usize) -> Option<f32> {
-    let turn = row.min(STAGGERED_ROWS as usize - 1) as u32;
-    let start = ENTRANCE_STAGGER * turn;
-    if elapsed >= start + ENTRANCE_DURATION {
-        return None;
-    }
-    let progress = elapsed.saturating_sub(start).as_secs_f32() / ENTRANCE_DURATION.as_secs_f32();
-    Some(ease_out_quint()(progress))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ENTRANCE_DURATION, ENTRANCE_STAGGER, Load, empty_message, entrance, matches};
-    use std::time::Duration;
+    use super::{Load, empty_message, matches};
 
     #[test]
     fn every_search_term_must_match_title_or_agent() {
@@ -396,24 +348,5 @@ mod tests {
             empty_message(&Load::Ready(Vec::new()), "missing"),
             "No matching conversations. Try another search."
         );
-    }
-
-    #[test]
-    fn rows_enter_staggered_and_then_rest() {
-        assert_eq!(entrance(Duration::ZERO, 0), Some(0.));
-        assert_eq!(entrance(Duration::ZERO, 3), Some(0.));
-        let first = entrance(ENTRANCE_STAGGER, 0).unwrap();
-        assert!(first > 0. && first < 1.);
-        assert_eq!(entrance(ENTRANCE_STAGGER, 1), Some(0.));
-        assert_eq!(entrance(ENTRANCE_DURATION, 0), None);
-        assert!(entrance(ENTRANCE_DURATION, 1).is_some());
-        assert_eq!(entrance(Duration::from_secs(1), 50), None);
-    }
-
-    #[test]
-    fn late_rows_share_the_last_delay() {
-        let at = ENTRANCE_STAGGER * 7 + ENTRANCE_DURATION / 2;
-        assert_eq!(entrance(at, 7), entrance(at, 40));
-        assert!(entrance(at, 7).is_some());
     }
 }

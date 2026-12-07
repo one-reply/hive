@@ -68,9 +68,11 @@ pub struct CodexCredentials {
     pub account_id: String,
 }
 
-/// Codex CLI tokens from `~/.codex/auth.json`.
+/// Codex CLI tokens from `auth.json` in the active Codex home.
 pub fn codex_credentials() -> Result<CodexCredentials, CredentialError> {
-    let raw = std::fs::read_to_string(home()?.join(".codex/auth.json"))
+    let home = crate::agent::conversation::codex::home()
+        .ok_or_else(|| CredentialError::Unavailable("no home directory".into()))?;
+    let raw = std::fs::read_to_string(home.join("auth.json"))
         .map_err(|_| CredentialError::NotLoggedIn(CODEX_LOGIN))?;
     let auth: Value =
         serde_json::from_str(&raw).map_err(|e| CredentialError::Malformed(e.to_string()))?;
@@ -227,6 +229,47 @@ mod tests {
             stdout: stdout.into(),
             stderr: stderr.into(),
         }
+    }
+
+    #[test]
+    fn codex_usage_reads_the_active_codex_home() {
+        // Use a child so neither HOME nor CODEX_HOME changes for concurrent tests.
+        const CHILD: &str = "HIVE_TEST_CODEX_CREDENTIALS_HOME";
+        if let Some(home) = std::env::var_os(CHILD) {
+            assert_eq!(std::env::var_os("HOME").as_ref(), Some(&home));
+            assert_eq!(
+                std::env::var_os("CODEX_HOME").map(PathBuf::from),
+                Some(PathBuf::from(home).join("profile"))
+            );
+            let credentials = codex_credentials().unwrap();
+            assert!(
+                credentials.account_id == "test-account"
+                    && credentials.access_token == "test-token"
+            );
+            return;
+        }
+
+        let home = std::env::temp_dir().join(format!("hive-codex-usage-{}", std::process::id()));
+        let profile = home.join("profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(
+            profile.join("auth.json"),
+            r#"{"tokens":{"account_id":"test-account","access_token":"test-token"}}"#,
+        )
+        .unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "keychain::tests::codex_usage_reads_the_active_codex_home",
+                "--nocapture",
+            ])
+            .env(CHILD, &home)
+            .env("HOME", &home)
+            .env("CODEX_HOME", profile)
+            .status()
+            .unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        assert!(result.success());
     }
 
     #[test]

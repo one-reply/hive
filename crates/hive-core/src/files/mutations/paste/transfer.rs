@@ -15,16 +15,7 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 fn component(name: &OsStr) -> io::Result<()> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > NAME_LIMIT
-        || bytes.contains(&0)
-        || bytes.contains(&b'/')
-        || bytes == b"."
-        || bytes == b".."
-        || bytes.eq_ignore_ascii_case(b".git")
-        || bytes.starts_with(b".hive-write-")
-    {
+    if name.as_bytes().len() > NAME_LIMIT || !crate::files::mutations::mutable_name(name) {
         return Err(invalid("invalid entry name in file transfer"));
     }
     Ok(())
@@ -225,44 +216,62 @@ pub(crate) fn receive(
 ) -> io::Result<PathBuf> {
     component(name)?;
     let parent = open_destination(&Host::Local, root, directory).map_err(io::Error::other)?;
+    let copied = staged(
+        &parent,
+        &root.join(directory),
+        name,
+        std::convert::identity,
+        || invalid("too many copies with the same name"),
+        |stage, restricted| {
+            let is_folder =
+                receive_entry(stage, OsStr::new("entry"), input, 0, restricted, progress)?;
+            if tag(input)? != b'!' {
+                return Err(invalid("incomplete transfer"));
+            }
+            Ok(is_folder)
+        },
+    )?;
+    Ok(directory.join(copied))
+}
+
+/// Fill one private entry, then publish it under the first free Finder name.
+pub(super) fn staged<E>(
+    parent: &OwnedFd,
+    destination: &Path,
+    name: &OsStr,
+    io_error: impl Fn(io::Error) -> E,
+    names_taken: impl FnOnce() -> E,
+    fill: impl FnOnce(&OwnedFd, &mut Vec<OwnedFd>) -> Result<bool, E>,
+) -> Result<OsString, E> {
     let staging = loop {
         let seq = SERIAL.fetch_add(1, Ordering::Relaxed);
         let staging = format!(".hive-write-transfer-{}-{seq}", std::process::id());
-        match fs::mkdirat(&parent, staging.as_str(), Mode::RWXU) {
+        match fs::mkdirat(parent, staging.as_str(), Mode::RWXU) {
             Ok(()) => break staging,
             Err(Errno::EXIST) => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(io_error(error.into())),
         }
     };
     let mut restricted = Vec::new();
     let outcome = (|| {
-        let stage = fs::openat(&parent, staging.as_str(), DIRECTORY_FLAGS, Mode::empty())?;
-        let is_folder = receive_entry(
-            &stage,
-            OsStr::new("entry"),
-            input,
-            0,
-            &mut restricted,
-            progress,
-        )?;
-        if tag(input)? != b'!' {
-            return Err(invalid("incomplete transfer"));
-        }
+        let stage = fs::openat(parent, staging.as_str(), DIRECTORY_FLAGS, Mode::empty())
+            .map_err(|error| io_error(error.into()))?;
+        let is_folder = fill(&stage, &mut restricted)?;
         for attempt in 0..MAX_ATTEMPTS {
             let candidate = copy_name(name, is_folder, attempt);
             match fs::renameat_with(
                 &stage,
                 "entry",
-                &parent,
+                parent,
                 &candidate,
                 fs::RenameFlags::NOREPLACE,
             ) {
-                Ok(()) => return Ok(directory.join(candidate)),
+                Ok(()) => return Ok(candidate),
                 Err(Errno::EXIST | Errno::NOTEMPTY) => continue,
-                Err(error) => return Err(error.into()),
+                Err(error) => return Err(io_error(error.into())),
             }
         }
-        Err(invalid("too many copies with the same name"))
+        Err(names_taken())
     })();
     // On failure these directories are still ours, even if the source gave them mode 000.
     if outcome.is_err() {
@@ -273,10 +282,10 @@ pub(crate) fn receive(
         }
     }
     if let Err(error) = remove(
-        &parent,
+        parent,
         OsStr::new(&staging),
-        &root.join(directory).join(&staging),
-        0,
+        &destination.join(&staging),
+        MAX_DEPTH + 1, // The private staging folder wraps the copied entry.
     ) {
         tracing::warn!(%error, "could not remove transfer staging directory");
     }

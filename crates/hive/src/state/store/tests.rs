@@ -22,13 +22,13 @@ fn store(
             cause,
         }),
     };
-    let mut opened = open(Ok(loaded), access);
-    opened.keeps_drafts = false;
+    let opened = open(Ok(loaded), access);
     let saved = Arc::new(Mutex::new(Vec::new()));
     let written = saved.clone();
     let store = cx.new(|cx| {
         Store::start(
             opened,
+            None,
             move |state| {
                 written.lock().unwrap().push(state.clone());
                 Ok(())
@@ -38,6 +38,49 @@ fn store(
     });
     cx.run_until_parked();
     (store, saved)
+}
+
+#[gpui::test]
+fn a_session_that_can_only_keep_drafts_still_holds_the_folder(cx: &mut TestAppContext) {
+    use hive_core::state::StateError;
+    let folder = std::env::temp_dir().join(format!("hive-draft-lock-{}", std::process::id()));
+    for (name, loaded) in [
+        (
+            "unreadable",
+            Err(StateError::Io {
+                operation: "read",
+                path: folder.join("state.json"),
+                source: std::io::Error::other("denied"),
+            }),
+        ),
+        (
+            "newer",
+            Ok(LoadedState {
+                state: State::default(),
+                recovery: Some(Recovery {
+                    backup: folder.join("backup"),
+                    cause: RecoveryCause::Newer { version: u32::MAX },
+                }),
+            }),
+        ),
+    ] {
+        let directory = folder.join(name);
+        let opened = open(loaded, Access::acquire_in(&directory));
+        let store = cx.new(|cx| {
+            Store::start(
+                opened,
+                Some(directory.join("drafts")),
+                |_| panic!("must not overwrite the original state"),
+                cx,
+            )
+        });
+        assert!(!store.read_with(cx, |store, _| store.can_save()));
+        assert!(
+            matches!(Access::acquire_in(&directory), Access::Held),
+            "{name}"
+        );
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]

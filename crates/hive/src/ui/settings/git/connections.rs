@@ -3,6 +3,7 @@ use crate::{
     app::AppState,
     state::git_hosting::{GitHosting, Status},
     ui::{
+        copied::Copied,
         hover::{ButtonLook, Hover, SmoothButton as _},
         settings::section::Section,
         text_field::TextField,
@@ -306,6 +307,7 @@ impl Connections {
                 },
                 |panel, prompt| {
                     let hover = Hover::new(("hosting-code", provider as usize), window, cx);
+                    let copied = Copied::new(("hosting-code", provider as usize), window, cx);
                     panel.child(
                         v_flex()
                             .gap_2()
@@ -318,12 +320,10 @@ impl Connections {
                                 Button::new(("hosting-code", provider as usize))
                                     .cursor_pointer()
                                     .small()
-                                    .icon(Lucide::ExternalLink)
+                                    .icon(copied.icon())
                                     .label("Copy code & Open browser")
                                     .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            prompt.code.clone(),
-                                        ));
+                                        copied.copy(prompt.code.clone(), cx);
                                         cx.open_url(&prompt.url);
                                     })
                                     .smooth_hover(ButtonLook::Primary, &hover, cx),

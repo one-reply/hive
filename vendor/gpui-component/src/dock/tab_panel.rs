@@ -23,7 +23,7 @@ use gpui_base::{
         AnyDrag, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, PanelId,
         TabGroupContext, TabGroupRenderer,
     },
-    spring,
+    transition,
 };
 use rust_i18n::t;
 
@@ -816,26 +816,16 @@ impl TabGroupRenderer for TabGroupSkin {
         // The placeholder chases the drop it would land in. Its rect was
         // previously replayed from the drag source on every epoch, so crossing
         // several drop zones in one drag restarted the walk at each one; the
-        // springs carry it through instead, and the element no longer needs an
-        // outer frame to hold the destination while an inner one walks to it.
+        // transitions carry it through from wherever it is instead, and the
+        // element no longer needs an outer frame to hold the destination while
+        // an inner one walks to it. Fixed-duration, not springs: Hive patch, see
+        // `vendor/README.md`.
         let id = "drop-placeholder";
-        let placeholder_spring = cx.theme().motion_tokens().spring_move.with_epsilon(0.5);
-        let left = spring((id, "left"), to.origin().x, placeholder_spring, window, cx);
-        let top = spring((id, "top"), to.origin().y, placeholder_spring, window, cx);
-        let width = spring(
-            (id, "width"),
-            to.size().width,
-            placeholder_spring,
-            window,
-            cx,
-        );
-        let height = spring(
-            (id, "height"),
-            to.size().height,
-            placeholder_spring,
-            window,
-            cx,
-        );
+        let motion = cx.theme().motion_tokens().move_transition();
+        let left = transition((id, "left"), to.origin().x, motion.clone(), window, cx);
+        let top = transition((id, "top"), to.origin().y, motion.clone(), window, cx);
+        let width = transition((id, "width"), to.size().width, motion.clone(), window, cx);
+        let height = transition((id, "height"), to.size().height, motion, window, cx);
 
         Some(
             div()

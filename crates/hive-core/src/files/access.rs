@@ -182,16 +182,6 @@ impl<'a> Access<'a> {
             )
         }
     }
-    /// Copy entries from this Mac into a worktree folder without replacing anything; see
-    /// [`super::paste_entries`]. SSH copies are streamed to the host.
-    pub fn paste(
-        &self,
-        root: &Path,
-        directory: &Path,
-        sources: &[PathBuf],
-    ) -> Result<Vec<PathBuf>, FileError> {
-        super::paste_entries(self.host, root, directory, sources, self.cancellation)
-    }
     /// Move without overwriting the destination.
     pub fn move_entry(&self, root: &Path, path: &Path, to: &Path) -> Result<(), FileError> {
         if self.host.is_local() {

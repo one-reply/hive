@@ -42,6 +42,8 @@ actions!(
     files_panel,
     [
         OpenSelectedFile,
+        ExtendFileSelectionUp,
+        ExtendFileSelectionDown,
         RenameSelectedFile,
         DeleteSelectedFile,
         PasteFiles,
@@ -319,6 +321,14 @@ impl Render for FilesPanel {
             .min_h_0()
             .min_w_0()
             .bg(cx.theme().sidebar)
+            .on_action(cx.listener(|this, _: &ExtendFileSelectionUp, window, cx| {
+                this.extend_selection(false, window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ExtendFileSelectionDown, window, cx| {
+                    this.extend_selection(true, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenSelectedFile, _, cx| {
                 if let Some(path) = this.selected(cx) {
                     let folder = this.selected_is_folder(cx);

@@ -24,16 +24,20 @@ impl TerminalPanel {
                     *active = *index;
                 }
                 *index += 1;
+                let session = view.read(cx).session().read(cx);
                 Layout::Leaf {
                     value: TerminalPane {
                         directory: view.read(cx).restore_directory(cx),
                         worktree: view.read(cx).cwd().map(Path::to_owned),
-                        remote_pty: view.read(cx).session().read(cx).remote_pty.clone(),
+                        remote_pty: session.remote_pty.clone(),
                         remote_agent: (!self.host.is_local())
-                            .then(|| view.read(cx).session().read(cx).launched_agent)
+                            .then_some(session.launched_agent)
                             .flatten(),
-                        resume: view.read(cx).session().read(cx).resume.clone(),
-                        name: view.read(cx).session().read(cx).name.clone(),
+                        resume: session
+                            .resume
+                            .clone()
+                            .filter(|_| !self.host.is_local() || !session.exited),
+                        name: session.name.clone(),
                     },
                 }
             }

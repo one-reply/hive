@@ -883,7 +883,7 @@ mod tests {
             assert!(!git.can_stop());
         });
         cx.run_until_parked();
-        // The rescan after a successful mutation follows the (empty) project selection.
+        // The fixture's initial project scan can clear the manually selected target.
         git.update(cx, |git, _| {
             assert!(!git.is_running());
             git.target = Some(target.clone());

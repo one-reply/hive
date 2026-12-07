@@ -7,11 +7,13 @@ fn merge(from: &str) -> Action {
     merge_as(from, MergeMode::Default, "")
 }
 
+/// A merge into `feature`, where most of these tests start.
 fn merge_as(from: &str, mode: MergeMode, message: &str) -> Action {
     Action::Merge {
         from: from.into(),
         mode,
         message: message.into(),
+        branch: "feature".into(),
     }
 }
 
@@ -137,7 +139,19 @@ fn merge_refuses_what_it_cannot_merge_before_fetching() {
     repo.git(&["switch", "--orphan", "unrelated"]);
     repo.write("other", "other\n");
     repo.commit();
-    refused("refs/heads/main", "unrelated histories");
+    // Confirmed for `feature`, which an agent switched away from meanwhile.
+    refused(
+        "refs/remotes/origin/main",
+        "feature is no longer checked out",
+    );
+    let unrelated = Action::Merge {
+        from: "refs/heads/main".into(),
+        mode: MergeMode::Default,
+        message: String::new(),
+        branch: "unrelated".into(),
+    };
+    let error = repo.action(unrelated).unwrap_err().to_string();
+    assert!(error.contains("unrelated histories"), "{error}");
     assert_eq!(conflicts::operation(&Host::Local, &repo.0).unwrap(), None);
 
     repo.git(&["switch", "feature"]);
@@ -325,6 +339,7 @@ fn a_merge_action_saved_before_modes_existed_still_loads() {
         from,
         mode,
         message,
+        branch,
     } = action
     else {
         panic!("not a merge: {action:?}");
@@ -333,4 +348,6 @@ fn a_merge_action_saved_before_modes_existed_still_loads() {
         (from.as_str(), mode, message.as_str()),
         ("refs/heads/main", MergeMode::Default, "")
     );
+    // Without the branch it was confirmed for, it is refused rather than run on any branch.
+    assert_eq!(branch, "");
 }

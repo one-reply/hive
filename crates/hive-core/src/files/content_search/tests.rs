@@ -98,6 +98,39 @@ fn match_across_lines_is_cut_at_its_first_line() {
 }
 
 #[test]
+fn matches_starting_on_a_line_break_have_one_visible_row_and_the_full_range() {
+    let query = Query {
+        text: r"\n\s*\}".into(),
+        regex: true,
+        ..Query::default()
+    };
+    for (text, column) in [("界\n  }", 1), ("\r\n  }", 0), ("   \n  }", 3)] {
+        let found = lines_of(text, &query);
+        assert_eq!(found.len(), 1);
+        let row = &found[0];
+        assert_eq!((row.line, row.column), (0, column));
+        assert_eq!(row.end, Some(lsp_types::Position::new(1, 3)));
+        assert_eq!(highlighted(row), ["↵"]);
+    }
+
+    let query = Query {
+        text: r"x|\n".into(),
+        ..query
+    };
+    let found = lines_of("x\r\nx\n", &query);
+    assert_eq!(found.len(), 2);
+    for (ix, row) in found.iter().enumerate() {
+        assert_eq!(row.line as usize, ix);
+        assert_eq!(highlighted(row), ["x", "↵"]);
+    }
+
+    // The editor treats CRLF as one line break, including a match on just its CR.
+    let found = lines_of("x\r\ny", &literal("\r"));
+    assert_eq!((found[0].line, found[0].column), (0, 1));
+    assert_eq!(found[0].end, Some(lsp_types::Position::new(1, 0)));
+}
+
+#[test]
 fn empty_matches_produce_no_rows() {
     let query = Query {
         text: "^".into(),

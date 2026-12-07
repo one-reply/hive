@@ -436,6 +436,12 @@ impl TerminalSession {
         }
     }
 
+    /// A named pane launched for an agent has only that agent's scrollback. A restored
+    /// named shell may contain the user's own output.
+    pub(crate) fn is_named_helper(&self) -> bool {
+        self.name.is_some() && self.launched_agent.is_some()
+    }
+
     /// Names the pane for `hive agent`; persisted with the tile like its conversation.
     pub(crate) fn set_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         if self.name != name {

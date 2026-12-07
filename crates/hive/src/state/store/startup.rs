@@ -7,10 +7,9 @@ use hive_core::state::{Access, LoadedState, Recovery, RecoveryCause, State, Stat
 pub(super) struct Opened {
     pub(super) state: State,
     pub(super) notice: Option<String>,
-    /// Kept while this session saves; `None` leaves `state.json` untouched for the session.
-    pub(super) access: Option<Access>,
-    /// Whether this session keeps editor drafts in the data folder; see [`keeps_drafts`].
-    pub(super) keeps_drafts: bool,
+    pub(super) access: Access,
+    /// Whether this session may save `state.json`. Editor drafts only require folder access.
+    pub(super) can_save: bool,
     /// Whether to save `state` at once: parts of the file were unreadable, and until it is
     /// rewritten every launch finds the same damage and reports it again.
     pub(super) rewrite: bool,
@@ -26,7 +25,6 @@ pub(super) fn keeps_drafts(access: &Access) -> bool {
 /// A failed load, a file from a newer Hive and a folder another Hive holds all leave the file
 /// as it is: saving would replace data this session cannot see or understand.
 pub(super) fn open(loaded: Result<LoadedState, StateError>, access: Access) -> Opened {
-    let keeps_drafts = keeps_drafts(&access);
     let loaded = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -36,8 +34,8 @@ pub(super) fn open(loaded: Result<LoadedState, StateError>, access: Access) -> O
                 notice: Some(format!(
                     "{error}. Saving is disabled to protect the original state. Restart Hive after fixing the file."
                 )),
-                access: None,
-                keeps_drafts,
+                access,
+                can_save: false,
                 rewrite: false,
             };
         }
@@ -54,8 +52,8 @@ pub(super) fn open(loaded: Result<LoadedState, StateError>, access: Access) -> O
         return Opened {
             state: loaded.state,
             notice: recovery,
-            access: None,
-            keeps_drafts,
+            access,
+            can_save: false,
             rewrite: false,
         };
     }
@@ -63,8 +61,8 @@ pub(super) fn open(loaded: Result<LoadedState, StateError>, access: Access) -> O
         return Opened {
             state: loaded.state,
             notice: Some(join(recovery, HELD_NOTICE)),
-            access: None,
-            keeps_drafts,
+            access,
+            can_save: false,
             rewrite: false,
         };
     }
@@ -73,8 +71,8 @@ pub(super) fn open(loaded: Result<LoadedState, StateError>, access: Access) -> O
         // The copy the notice names holds what the rewrite drops.
         rewrite: recovery.is_some(),
         notice: recovery,
-        access: Some(access),
-        keeps_drafts,
+        access,
+        can_save: true,
     }
 }
 
@@ -126,7 +124,7 @@ mod tests {
             loaded(Some(RecoveryCause::Newer { version: 7 })),
             Access::Unguarded,
         );
-        assert!(opened.access.is_none(), "saving would downgrade the file");
+        assert!(!opened.can_save, "saving would downgrade the file");
         assert_eq!(opened.state.last_seen_release.as_deref(), Some("1.0.31"));
         let notice = opened.notice.unwrap();
         assert!(notice.contains("format 7"), "{notice}");
@@ -137,7 +135,7 @@ mod tests {
     #[test]
     fn a_folder_another_hive_holds_is_shown_read_only_with_the_reason() {
         let opened = open(loaded(None), Access::Held);
-        assert!(opened.access.is_none());
+        assert!(!opened.can_save);
         assert_eq!(opened.state.last_seen_release.as_deref(), Some("1.0.31"));
         assert_eq!(opened.notice.as_deref(), Some(HELD_NOTICE));
 
@@ -161,23 +159,23 @@ mod tests {
         };
         let newer = || loaded(Some(RecoveryCause::Newer { version: 7 }));
         // Another Hive's drafts are neither adopted nor replaced, whatever else is wrong.
-        assert!(!open(loaded(None), Access::Held).keeps_drafts);
-        assert!(!open(unreadable(), Access::Held).keeps_drafts);
-        assert!(!open(newer(), Access::Held).keeps_drafts);
+        assert!(!open(loaded(None), Access::Held).access.can_write());
+        assert!(!open(unreadable(), Access::Held).access.can_write());
+        assert!(!open(newer(), Access::Held).access.can_write());
         // A state file this session will not save still leaves the drafts its own.
-        assert!(open(loaded(None), Access::Unguarded).keeps_drafts);
-        assert!(open(unreadable(), Access::Unguarded).keeps_drafts);
-        assert!(open(newer(), Access::Unguarded).keeps_drafts);
+        assert!(open(loaded(None), Access::Unguarded).access.can_write());
+        assert!(open(unreadable(), Access::Unguarded).access.can_write());
+        assert!(open(newer(), Access::Unguarded).access.can_write());
     }
 
     #[test]
     fn a_readable_or_partly_reset_file_is_saved_by_the_lock_holder() {
-        assert!(open(loaded(None), Access::Unguarded).access.is_some());
+        assert!(open(loaded(None), Access::Unguarded).can_save);
         let partial = open(
             loaded(Some(RecoveryCause::Partial(vec!["settings".into()]))),
             Access::Unguarded,
         );
-        assert!(partial.access.is_some());
+        assert!(partial.can_save);
         assert!(partial.notice.unwrap().contains("settings"));
     }
 
@@ -191,7 +189,7 @@ mod tests {
         };
         for cause in damaged() {
             let opened = open(loaded(Some(cause)), Access::Unguarded);
-            assert!(opened.rewrite && opened.access.is_some());
+            assert!(opened.rewrite && opened.can_save);
         }
         // Nothing to repair, or not this session's file to write.
         assert!(!open(loaded(None), Access::Unguarded).rewrite);
@@ -215,7 +213,7 @@ mod tests {
             }),
             Access::Unguarded,
         );
-        assert!(opened.access.is_none() && !opened.rewrite);
+        assert!(!opened.can_save && !opened.rewrite);
         assert!(opened.notice.unwrap().contains("Saving is disabled"));
     }
 }

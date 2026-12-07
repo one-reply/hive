@@ -559,6 +559,8 @@ pub struct Tab {
     /// there rather than in a hover group, which would replace the caller's.
     pub(super) hovered: bool,
     pub(super) max_width: Option<Pixels>,
+    /// Hive patch: how selected a [`TabVariant::Tab`] looks, eased by the caller.
+    selection: Option<f32>,
     pub(super) on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
 }
 
@@ -614,6 +616,7 @@ impl Default for Tab {
             variant: TabVariant::default(),
             size: Size::default(),
             max_width: None,
+            selection: None,
             on_click: None,
         }
     }
@@ -701,6 +704,14 @@ impl Tab {
         self
     }
 
+    /// Hive patch (see `vendor/README.md`): how far a [`TabVariant::Tab`] shows
+    /// its selected background and border, from 0 to 1. The caller eases it, so
+    /// switching tabs fades them across instead of swapping them in one frame.
+    pub fn selection(mut self, amount: f32) -> Self {
+        self.selection = Some(amount.clamp(0., 1.));
+        self
+    }
+
     /// Set the click handler for the tab.
     pub fn on_click(
         mut self,
@@ -784,6 +795,20 @@ impl RenderOnce for Tab {
                 selected_style.borders.left = px(0.);
                 disabled_style.borders.left = px(0.);
                 hover_style.borders.left = px(0.);
+            }
+        }
+        // A plain tab rests on transparent fills with the same border widths in
+        // both states, so fading the selected colors by alpha lands exactly on
+        // either end.
+        if let Some(amount) = self
+            .selection
+            .filter(|_| self.variant == TabVariant::Tab && !self.disabled)
+        {
+            let bg = selected_style.bg.opacity(amount);
+            let border_color = selected_style.border_color.opacity(amount);
+            for style in [&mut normal_style, &mut selected_style] {
+                style.bg = bg;
+                style.border_color = border_color;
             }
         }
         let tab_style = if self.disabled {

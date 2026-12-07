@@ -86,6 +86,20 @@ impl FileDiff {
         }
         lines
     }
+    /// Zero-based line of the modified file where the first change is: the first added line,
+    /// or the line that now stands where the first removed one was.
+    pub fn first_change(&self) -> Option<usize> {
+        // `--unified=3` puts context before every change that is not at the top of the file.
+        let mut after_context = 0;
+        for line in self.body_lines() {
+            match (line.original, line.modified) {
+                (Some(_), Some(context)) => after_context = context,
+                (None, Some(added)) => return Some(added.saturating_sub(1)),
+                _ => return Some(after_context),
+            }
+        }
+        None
+    }
 }
 
 /// One line of a hunk, with its one-based number on each side that has it: a context line
@@ -133,7 +147,10 @@ pub fn read(
     old_path: Option<&str>,
 ) -> Result<FileDiff, GitError> {
     let args = match source {
-        DiffSource::WorkingTree => vec!["diff".into()],
+        DiffSource::WorkingTree => {
+            let [config, refresh] = super::WITHOUT_INDEX_REFRESH;
+            vec![config.into(), refresh.into(), "diff".into()]
+        }
         DiffSource::Staged => vec!["diff".into(), "--cached".into()],
         DiffSource::Commit(oid) => history::commit_args(host, cwd, oid)?,
         DiffSource::Compare(base) => history::compare_args(host, cwd, base)?,
@@ -353,6 +370,25 @@ mod tests {
             body(2, None, Some(32), "tail changed")
         );
         assert!(!lines.iter().any(|line| line.text.contains("No newline")));
+    }
+
+    #[test]
+    fn first_change_is_the_added_line_or_the_line_after_a_removal() {
+        // Captured from `git diff --unified=3` on an eight-line file.
+        let header =
+            "diff --git a/f.txt b/f.txt\nindex 71ac1b5..0cdc032 100644\n--- a/f.txt\n+++ b/f.txt\n";
+        let first = |body: &str| parse(format!("{header}{body}")).unwrap().first_change();
+        assert_eq!(
+            first("@@ -3,6 +3,7 @@ b\n c\n d\n e\n+X\n f\n g\n h\n"),
+            Some(5)
+        );
+        assert_eq!(
+            first("@@ -3,6 +3,5 @@ b\n c\n d\n e\n-f\n g\n h\n"),
+            Some(5)
+        );
+        assert_eq!(first("@@ -1,4 +1,3 @@\n-a\n b\n c\n d\n"), Some(0));
+        assert_eq!(first("@@ -0,0 +1 @@\n+new\n"), Some(0));
+        assert_eq!(first("Binary files a/f.txt and b/f.txt differ\n"), None);
     }
 
     #[test]

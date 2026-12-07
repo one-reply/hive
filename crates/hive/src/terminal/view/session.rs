@@ -12,12 +12,17 @@ impl TerminalView {
             cx.subscribe_in(session, window, |this, _, event, window, cx| match event {
                 SessionEvent::TitleChanged => cx.emit(TerminalViewEvent::TitleChanged),
                 SessionEvent::DirectoryChanged => cx.emit(TerminalViewEvent::DirectoryChanged),
-                SessionEvent::Exited
-                    if this.shell_after_exit && this.session.read(cx).host.is_local() =>
-                {
-                    this.continue_in_shell(window, cx)
+                SessionEvent::Exited => {
+                    let session = this.session.read(cx);
+                    if this.shell_after_exit
+                        && session.host.is_local()
+                        && !session.is_named_helper()
+                    {
+                        this.continue_in_shell(window, cx);
+                    } else {
+                        cx.emit(TerminalViewEvent::Exited);
+                    }
                 }
-                SessionEvent::Exited => cx.emit(TerminalViewEvent::Exited),
                 SessionEvent::PasteFailed(error) => window.push_notification(
                     Notification::error(error.clone()).title("Could not paste"),
                     cx,

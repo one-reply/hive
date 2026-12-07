@@ -27,7 +27,7 @@ fn committed_message<'a>(
 impl Git {
     pub(crate) fn push_action(&self) -> Option<Action> {
         let status = self.status.as_ref()?;
-        status.branch.as_ref()?;
+        let branch = status.branch.clone()?;
         // An upstream whose remote-tracking ref is gone has nothing to push to until the
         // branch is published again; Git counts no commits ahead of it either.
         let publish = status.tracked_upstream().is_none();
@@ -39,6 +39,7 @@ impl Git {
         Some(Action::Push {
             remote: remote.clone(),
             publish,
+            branch,
         })
     }
 
@@ -49,8 +50,9 @@ impl Git {
         self.mutate(target, Some(action), None, cx);
     }
 
-    pub fn perform_at(&mut self, target: Target, action: Action, cx: &mut Context<Self>) {
-        self.mutate(target, Some(action), None, cx);
+    /// Returns whether the worktree admitted the mutation.
+    pub fn perform_at(&mut self, target: Target, action: Action, cx: &mut Context<Self>) -> bool {
+        self.mutate(target, Some(action), None, cx)
     }
 
     /// Runs `action` like [`Git::perform_at`] for a caller that continues once it is done:
@@ -63,7 +65,7 @@ impl Git {
         action: Action,
         cx: &mut Context<Self>,
     ) -> Option<async_channel::Receiver<bool>> {
-        if !self.mutate(target.clone(), Some(action), None, cx) {
+        if !self.perform_at(target.clone(), action, cx) {
             return None;
         }
         let (done, outcome) = async_channel::bounded(1);
@@ -154,7 +156,20 @@ impl Git {
                 {
                     this.drafts.remove(&target);
                 }
-                if result.is_ok() || message.is_some() {
+                // A checkout or rebase can change HEAD even if a hook fails or the user
+                // selects another worktree before its status refresh completes.
+                if matches!(
+                    action,
+                    Some(
+                        Action::Switch(_)
+                            | Action::CreateBranch { .. }
+                            | Action::Rebase { .. }
+                            | Action::Sync { .. }
+                            | Action::CommitAndSync { .. }
+                            | Action::AbortOperation
+                            | Action::ContinueOperation
+                    )
+                ) {
                     this.projects.update(cx, |p, cx| p.rescan(cx)).detach();
                 }
                 if let Err(error) = result {
@@ -179,10 +194,103 @@ impl Git {
 #[cfg(test)]
 mod tests {
     use super::committed_message;
-    use crate::state::git::tests::source_control;
+    use crate::state::git::tests::{repository, source_control};
     use gpui_kit as gpui;
-    use gpui_kit::TestAppContext;
+    use gpui_kit::{AppContext as _, Task, TestAppContext};
     use hive_core::git::{GitError, changes::Action, status::Status};
+    use hive_core::{git::testing, host::Host, projects::Target};
+
+    #[gpui::test]
+    fn a_saved_resolution_reports_refused_staging_and_can_be_retried(cx: &mut TestAppContext) {
+        use crate::state::git_conflict::{GitConflict, tests::Fixture};
+
+        let fixture = Fixture::new("base\n", "ours\n", "theirs\n");
+        let request = fixture.request();
+        let target = request.target.clone();
+        let repo = &target.path;
+        let (_, git) = source_control(cx);
+        let conflict = cx.new(|cx| GitConflict::new(request, git.clone(), cx));
+        cx.run_until_parked();
+
+        conflict.update(cx, |conflict, cx| conflict.apply("resolved\n".into(), cx));
+        // Take the mutation slot between Apply's async write and its staging request.
+        git.update(cx, |git, _| {
+            git.operations.insert(target.clone(), Task::ready(()))
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+            "resolved\n"
+        );
+        assert!(!testing::run(repo, &["ls-files", "-u"]).is_empty());
+        conflict.read_with(cx, |conflict, _| {
+            let message = conflict
+                .error
+                .as_deref()
+                .expect("show why staging was refused");
+            assert!(
+                message.contains("saved") && message.contains("not staged"),
+                "{message}"
+            );
+        });
+
+        git.update(cx, |git, _| git.operations.remove(&target));
+        conflict.update(cx, |conflict, cx| conflict.mark_resolved(cx));
+        cx.run_until_parked();
+        assert!(testing::run(repo, &["ls-files", "-u"]).is_empty());
+        assert_eq!(testing::run(repo, &["show", ":a.txt"]), "resolved");
+        conflict.read_with(cx, |conflict, _| assert!(conflict.error.is_none()));
+    }
+
+    #[gpui::test]
+    fn staging_and_committing_do_not_rescan_projects_but_a_background_switch_does(
+        cx: &mut TestAppContext,
+    ) {
+        let repo = repository("hive-git-mutation-scans");
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        let target = Target {
+            host: Host::Local,
+            project: repo.clone(),
+            path: repo.clone(),
+        };
+        let (projects, git) = source_control(cx);
+        cx.run_until_parked();
+        let (scanned, scans) = std::sync::mpsc::channel();
+        let _observer =
+            cx.update(|cx| cx.observe(&projects, move |_, _| scanned.send(()).unwrap()));
+
+        git.update(cx, |git, cx| {
+            git.target = Some(target.clone());
+            git.perform(Action::Stage(vec!["a.txt".into()]), cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            scans.try_recv().is_err(),
+            "staging triggered a project scan"
+        );
+        git.update(cx, |git, cx| {
+            git.perform(Action::Commit("first".into()), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(testing::run(&repo, &["log", "-1", "--format=%s"]), "first");
+        assert!(
+            scans.try_recv().is_err(),
+            "committing triggered a project scan"
+        );
+
+        testing::run(&repo, &["branch", "topic"]);
+        git.update(cx, |git, cx| {
+            git.perform(Action::Switch("topic".into()), cx);
+            git.target = None;
+        });
+        cx.run_until_parked();
+        assert_eq!(testing::run(&repo, &["branch", "--show-current"]), "topic");
+        assert!(
+            scans.try_recv().is_ok(),
+            "the background checkout must update Projects"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
 
     #[gpui::test]
     fn a_push_publishes_a_branch_whose_upstream_is_missing_or_gone(cx: &mut TestAppContext) {
@@ -199,7 +307,9 @@ mod tests {
             let mut publishes = |status: &Status| {
                 git.status = Some(status.clone());
                 match git.push_action() {
-                    Some(Action::Push { remote, publish }) if remote == "origin" => publish,
+                    Some(Action::Push {
+                        remote, publish, ..
+                    }) if remote == "origin" => publish,
                     other => panic!("unexpected push action: {other:?}"),
                 }
             };

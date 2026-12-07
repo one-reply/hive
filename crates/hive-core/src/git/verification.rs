@@ -24,7 +24,9 @@ pub fn inspect(host: &Host, cwd: &Path, action: Option<&Action>) -> Result<Strin
     );
     let pushed = match action {
         Some(
-            Action::Push { remote, publish }
+            Action::Push {
+                remote, publish, ..
+            }
             | Action::CommitAndPush {
                 remote, publish, ..
             },

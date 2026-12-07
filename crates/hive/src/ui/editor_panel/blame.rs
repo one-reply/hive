@@ -10,6 +10,7 @@
 //! clicks.
 use super::fade::Fade;
 use super::*;
+use crate::ui::copied::Copied;
 use crate::ui::workspace::ShowGitPanel;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use hive_core::git::blame::{Commit, Origin};
@@ -487,6 +488,7 @@ impl EditorPanel {
             .cloned()
             .unwrap_or_else(|| commit.summary.clone().into());
         let copy_hover = Hover::new("blame-copy-sha", window, cx);
+        let copied = Copied::new("blame-copy-sha", window, cx);
         let open_hover = Hover::new("blame-open-commit", window, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -572,12 +574,10 @@ impl EditorPanel {
                         Button::new("blame-copy-sha")
                             .small()
                             .cursor_pointer()
-                            .icon(Lucide::Copy)
+                            .icon(copied.icon())
                             .accessibility_label("Copy commit SHA")
                             .tooltip("Copy commit SHA")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(oid.clone()))
-                            })
+                            .on_click(move |_, _, cx| copied.copy(oid.clone(), cx))
                             .smooth_hover(ButtonLook::Ghost, &copy_hover, cx),
                     ),
             );

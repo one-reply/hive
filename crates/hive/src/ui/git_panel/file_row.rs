@@ -183,28 +183,19 @@ impl GitPanel {
 
         let mut actions = h_flex().justify_end().items_center();
         let open_hover = Hover::new(("file-open", index), window, cx);
-        let open_path = file.path.clone();
-        let target = self.git.read(cx).target.clone();
+        let open =
+            self.git.read(cx).target.as_ref().map(|target| {
+                crate::state::git::DiffRequest::for_file(target, file, source.clone())
+            });
         actions = actions.child(
             action_button(("file-open", index), Lucide::FileCode, "Open file")
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    if let Some(target) = target.clone() {
+                    if let Some(open) = open.clone() {
                         AppState::get(cx)
                             .documents
                             .clone()
-                            .update(cx, |documents, cx| {
-                                documents.request(
-                                    crate::state::documents::OpenFile {
-                                        target,
-                                        path: open_path.clone().into(),
-                                        position: None,
-                                        preview: false,
-                                        placement: Default::default(),
-                                    },
-                                    cx,
-                                )
-                            });
+                            .update(cx, |documents, cx| documents.open_at_first_change(open, cx));
                     }
                 })
                 .smooth_hover(ButtonLook::Ghost, &open_hover, cx),

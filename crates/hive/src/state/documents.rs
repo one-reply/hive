@@ -1,4 +1,5 @@
 //! Open buffers have independent entities; the registry never owns a second copy of text.
+use super::git::DiffRequest;
 use super::store::Store;
 use gpui_kit::component::input::Position;
 use gpui_kit::*;
@@ -11,6 +12,8 @@ use std::sync::Arc;
 mod completions;
 mod definitions;
 mod document;
+#[cfg(test)]
+mod first_change_tests;
 mod gutter;
 pub(crate) mod history;
 mod language;
@@ -103,6 +106,8 @@ pub(crate) struct Documents {
     )>,
     /// The language-tools setting the open documents were last attached under.
     language_tools: bool,
+    /// An open waiting for its patch; a newer one replaces it, so the last click wins.
+    opening: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<DocumentEvent> for Documents {}
@@ -158,6 +163,7 @@ impl Documents {
             navigator: Arc::default(),
             language_sessions: Vec::new(),
             language_tools,
+            opening: None,
         }
     }
 
@@ -179,6 +185,41 @@ impl Documents {
             request.target.project = document.read(cx).target.project.clone();
         }
         cx.emit(DocumentEvent::Open(request));
+    }
+
+    /// Opens the working copy at the first line `diff` changes, or at the top when the patch
+    /// cannot be read.
+    pub(crate) fn open_at_first_change(&mut self, diff: DiffRequest, cx: &mut Context<Self>) {
+        let read = diff.clone();
+        let patch = cx.background_executor().spawn(async move {
+            hive_core::git::diff::read(
+                &read.target.host,
+                &read.target.path,
+                &read.path,
+                &read.source,
+                read.old_path.as_deref(),
+            )
+        });
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            let line = patch
+                .await
+                .inspect_err(|e| tracing::warn!(path = %diff.path, %e, "first change unavailable"))
+                .ok()
+                .and_then(|patch| patch.first_change())
+                .and_then(|line| u32::try_from(line).ok());
+            let _ = this.update(cx, |this, cx| {
+                this.request(
+                    OpenFile {
+                        target: diff.target,
+                        path: diff.path.into(),
+                        position: line.map(|line| Position::new(line, 0).into()),
+                        preview: false,
+                        placement: Default::default(),
+                    },
+                    cx,
+                )
+            });
+        }));
     }
 
     pub fn get(

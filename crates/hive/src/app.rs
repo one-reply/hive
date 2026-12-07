@@ -32,6 +32,7 @@ pub struct AppState {
     pub(crate) keep_awake: Entity<crate::state::keep_awake::KeepAwake>,
     _quit: Subscription,
     _quit_requests: Task<()>,
+    _frame_recovery: Task<()>,
 }
 
 impl Global for AppState {}
@@ -99,6 +100,10 @@ impl AppState {
             });
             Task::ready(())
         });
+        let frame_recovery = crate::frame_recovery::init(cx).unwrap_or_else(|error| {
+            tracing::error!(%error, "frame recovery after display changes unavailable");
+            Task::ready(())
+        });
         let ports = cx.new(|cx| crate::state::ports::Ports::new(store.clone(), cx));
         let remote_changes = cx.new(|_| Default::default());
         cx.set_global(AppState {
@@ -120,6 +125,7 @@ impl AppState {
             pull_requests,
             _quit: quit,
             _quit_requests: quit_requests,
+            _frame_recovery: frame_recovery,
         });
     }
 

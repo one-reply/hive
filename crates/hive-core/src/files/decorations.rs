@@ -1,14 +1,17 @@
 //! Git decorations shared by file trees; no UI types or per-file processes.
 use super::FileError;
 use crate::{
-    git::status::{Change, FileChange},
+    git::{
+        self, GitError,
+        status::{Change, FileChange},
+    },
     host::Host,
 };
 use std::{
     collections::{BTreeMap, HashSet},
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 /// Independent index/worktree changes plus an aggregate for ancestor directories.
@@ -53,33 +56,56 @@ pub fn ignored(host: &Host, root: &Path, paths: &[PathBuf]) -> Result<HashSet<Pa
     if paths.is_empty() {
         return Ok(HashSet::new());
     }
-    let mut input = Vec::new();
-    for path in paths {
-        input.extend_from_slice(path.as_os_str().as_bytes());
-        input.push(0);
-    }
-    let result = crate::command::run(
-        host.command("git", &["check-ignore", "-z", "--stdin"], Some(root)),
-        &input,
-        &crate::command::Cancellation::default(),
-        Duration::from_secs(10),
-        32 * 1024 * 1024,
-    )
-    .map_err(|e| FileError::Listing {
+    const LIMIT: usize = 32 * 1024 * 1024;
+    let listing_error = |e: GitError| FileError::Listing {
         path: root.into(),
         message: e.to_string(),
-    })?;
-    if !matches!(result.code, Some(0 | 1)) {
-        return Err(FileError::Listing {
-            path: root.into(),
-            message: String::from_utf8_lossy(&result.stderr).into_owned(),
-        });
+    };
+    let check = |paths: &[&Path]| {
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_os_str().as_bytes());
+            input.push(0);
+        }
+        git::bytes(
+            host,
+            root,
+            &["check-ignore", "-z", "--stdin"],
+            Some(&input),
+            LIMIT,
+            true,
+        )
+    };
+    let mut candidates: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
+    let mut result = check(&candidates);
+    // Git rejects the entire batch for a single path below an indexed submodule.
+    if matches!(&result, Err(GitError::Failed { code: Some(128), stderr, .. }) if stderr.contains("is in submodule"))
+    {
+        let index = git::bytes(
+            host,
+            root,
+            &["ls-files", "--stage", "-z"],
+            None,
+            LIMIT,
+            false,
+        )
+        .map_err(listing_error)?;
+        let submodules: HashSet<_> = index
+            .split(|&b| b == 0)
+            .filter(|entry| entry.starts_with(b"160000 "))
+            .filter_map(|entry| entry.splitn(2, |&b| b == b'\t').nth(1))
+            .map(|path| Path::new(OsStr::from_bytes(path)))
+            .collect();
+        candidates.retain(|path| !path.ancestors().skip(1).any(|p| submodules.contains(p)));
+        if candidates.len() < paths.len() {
+            result = check(&candidates);
+        }
     }
     Ok(result
-        .stdout
+        .map_err(listing_error)?
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
-        .map(|p| PathBuf::from(std::ffi::OsString::from_vec(p.to_vec())))
+        .map(|p| PathBuf::from(OsStr::from_bytes(p)))
         .collect())
 }
 

@@ -1,8 +1,8 @@
 //! Selectable diagnostics with actions kept outside the scrolling text.
 use super::*;
+use crate::ui::copied::Copied;
 use crate::ui::disclosure::{lingering, reveal};
 use gpui_kit::base::SelectableText;
-use gpui_kit::component::{WindowExt as _, notification::Notification};
 
 const ERROR_HEIGHT: Pixels = px(120.);
 const ERROR_BACKGROUND_OPACITY: f32 = 0.04;
@@ -49,6 +49,7 @@ impl GitPanel {
             "error-verified",
         ]
         .map(|id| Hover::new(id, window, cx));
+        let copied = Copied::new("copy-git-error", window, cx);
         let state = self.git.read(cx);
         let target = state.target.clone();
         let needs_verification = state.needs_verification();
@@ -82,18 +83,10 @@ impl GitPanel {
                                 Button::new("copy-git-error")
                                     .cursor_pointer()
                                     .small()
-                                    .icon(Lucide::Copy)
+                                    .icon(copied.icon())
                                     .accessibility_label("Copy error")
                                     .tooltip("Copy full error")
-                                    .on_click(move |_, window, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy.to_string(),
-                                        ));
-                                        window.push_notification(
-                                            Notification::success("Error copied"),
-                                            cx,
-                                        );
-                                    })
+                                    .on_click(move |_, _, cx| copied.copy(copy.to_string(), cx))
                                     .smooth_hover(ButtonLook::Ghost, &copy_hover, cx),
                             )
                             .child(

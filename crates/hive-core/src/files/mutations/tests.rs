@@ -219,6 +219,35 @@ fn batched_ignore_rules_preserve_spaces_and_unicode() {
 }
 
 #[test]
+fn submodule_contents_do_not_hide_ignored_paths_in_the_parent_repository() {
+    use crate::git::testing::{init, run};
+    let f = Fixture::new();
+    let (parent, child) = (f.0.join("parent"), f.0.join("child"));
+    init(&child);
+    fs::write(child.join("file.cache"), "tracked by child").unwrap();
+    run(&child, &["add", "file.cache"]);
+    run(&child, &["commit", "-qm", "child"]);
+    init(&parent);
+    run(
+        &parent,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "../child",
+            "lib",
+        ],
+    );
+    fs::write(parent.join(".gitignore"), "*.cache\n").unwrap();
+    fs::create_dir(parent.join("lib-other")).unwrap();
+    fs::write(parent.join("lib-other/file.cache"), "ignored").unwrap();
+    let paths = ["lib", "lib/file.cache", "lib-other/file.cache"].map(PathBuf::from);
+    let ignored = super::super::decorations::ignored(&Host::Local, &parent, &paths).unwrap();
+    assert_eq!(ignored, [paths[2].clone()].into_iter().collect());
+}
+
+#[test]
 fn name_taken_matches_siblings_ignoring_case() {
     let siblings = [Path::new("src/main.rs"), Path::new("src/Lib.rs")];
     assert!(name_taken(&Host::Local, siblings, "main.rs", None));

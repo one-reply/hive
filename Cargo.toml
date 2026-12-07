@@ -9,7 +9,7 @@ gpui-component = { path = "vendor/gpui-component" }
 core-text = { path = "vendor/core-text" }
 
 [workspace.package]
-version = "1.0.73"
+version = "1.0.74"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/one-reply/hive"
@@ -38,7 +38,7 @@ gpui-pre = "=0.3.11"
 # Compare editor snapshots in constant time using the rope already linked by GPUI.
 ropey = { version = "=2.0.0-beta.1", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
+serde_json = "1.0.157"
 # Official MCP lifecycle, JSON-RPC validation and cancellation; only the window-less app mode.
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "macros", "net"] }
@@ -62,7 +62,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 async-channel = "2.5"
 polling = "3.11"
-rustix = { version = "1.1", default-features = false, features = ["std", "process", "termios", "fs", "event"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "process", "termios", "fs", "event", "net"] }
 tracing = "0.1"
 # Grammars for hive-core import navigation; gpui-kit owns its highlighting versions.
 tree-sitter = "0.26"
@@ -90,6 +90,8 @@ objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue"] }
 # Already built for GPUI's notifications; Hive only reads its own permission.
 block2 = { version = "0.6", default-features = false, features = ["std"] }
+# A GPUI window's AppKit view, which GPUI exposes only through this trait; already in the tree.
+raw-window-handle = { version = "0.6", default-features = false }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 # Dictation records through AVAudioRecorder and asks macOS for the microphone. Both are bindings
 # of the objc2 family already in the tree, without build scripts; cpal would bring bindgen.

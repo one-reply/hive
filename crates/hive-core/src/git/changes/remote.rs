@@ -114,11 +114,13 @@ pub(super) fn pull(host: &Host, cwd: &Path, stop: &Cancellation) -> Result<Synce
 pub(super) fn push_branch(
     host: &Host,
     cwd: &Path,
+    confirmed: &str,
     remote: &str,
     publish: bool,
     stop: &Cancellation,
 ) -> Result<Synced, GitError> {
     let (branch, destination) = push_route(host, cwd, remote, publish)?;
+    branches::require_current(Some(&branch), confirmed)?;
     let ahead = status::read(host, cwd)?.ahead;
     push(host, cwd, remote, publish, &branch, &destination, stop)?;
     Ok(if publish {

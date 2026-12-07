@@ -40,8 +40,8 @@ mod header_tests;
 use crate::app::AppState;
 use crate::state::projects::Projects;
 use crate::state::store::Store;
-use crate::ui::disclosure::reveal;
-use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _};
+use crate::ui::disclosure::{lingering, reveal};
+use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _, mix_colors};
 use crate::ui::list_motion::{moved_item, placed};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::{project_badge, settings};
@@ -500,11 +500,17 @@ impl Sidebar {
     ) -> (AnyElement, Pixels) {
         let theme = cx.theme();
         let (fg, muted_fg) = (theme.sidebar_foreground, theme.muted_foreground);
-        let dot = if card.is_active {
-            rgb(ACTIVE_COLOR).into()
-        } else {
-            muted_fg.opacity(0.4)
-        };
+        let lit = transition(
+            format!(
+                "worktree-dot:{:?}:{:?}:{:?}",
+                project.host, project.path, card.path
+            ),
+            if card.is_active { 1.0_f32 } else { 0. },
+            Transition::new(SELECTION_DURATION).ease(ease_in_out),
+            window,
+            cx,
+        );
+        let dot = mix_colors(muted_fg.opacity(0.4), rgb(ACTIVE_COLOR).into(), lit);
         let title_row = h_flex()
             .gap_2()
             .child(div().size(STATUS_DOT).flex_none().rounded_full().bg(dot))
@@ -579,8 +585,9 @@ impl Sidebar {
             .border_1()
             .hover_bg(
                 &card_hover,
-                fg.opacity(SELECTED_BACKGROUND_OPACITY * selection),
-                fg.opacity(hover),
+                card.agents
+                    .tinted(fg.opacity(SELECTED_BACKGROUND_OPACITY * selection)),
+                card.agents.tinted(fg.opacity(hover)),
             )
             .border_color(fg.opacity(SELECTED_BORDER_OPACITY * selection))
             .cursor_pointer()
@@ -652,6 +659,14 @@ impl Render for Sidebar {
             .filter(|(_, s)| s.unread)
             .count()
             + AppState::get(cx).pipelines.read(cx).attention(cx).len();
+        // Holds the last count while the badge fades out; a count already there at launch is
+        // drawn at rest.
+        let badge = lingering(
+            "attention-count",
+            (attention > 0).then_some(attention),
+            window,
+            cx,
+        );
         let theme = cx.theme();
         let (fg, muted_fg) = (theme.sidebar_foreground, theme.muted_foreground);
 
@@ -678,18 +693,34 @@ impl Render for Sidebar {
                         h_flex()
                             .gap_1()
                             .child(
-                                // The badge hides itself at zero, leaving a quiet bell.
-                                Badge::new().count(attention).child(
-                                    Button::new("needs-attention")
-                                        .cursor_pointer()
-                                        .small()
-                                        .icon(Lucide::Bell)
-                                        .tooltip(format!("Needs attention · {attention}"))
-                                        .on_click(|_, window, cx| {
-                                            crate::ui::workspace::switcher::open(true, window, cx)
-                                        })
-                                        .smooth_hover(ButtonLook::Ghost, &attention_hover, cx),
-                                ),
+                                // Without a count the bell stays quiet. The badge is an empty
+                                // `Badge` pinned to the bell's corner, so its count hangs off it
+                                // as it would around the bell, and it can fade.
+                                div()
+                                    .relative()
+                                    .child(
+                                        Button::new("needs-attention")
+                                            .cursor_pointer()
+                                            .small()
+                                            .icon(Lucide::Bell)
+                                            .tooltip(format!("Needs attention · {attention}"))
+                                            .on_click(|_, window, cx| {
+                                                crate::ui::workspace::switcher::open(
+                                                    true, window, cx,
+                                                )
+                                            })
+                                            .smooth_hover(ButtonLook::Ghost, &attention_hover, cx),
+                                    )
+                                    .when_some(badge, |bell, (count, shown)| {
+                                        bell.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .right_0()
+                                                .opacity(shown)
+                                                .child(Badge::new().count(count)),
+                                        )
+                                    }),
                             )
                             .child(
                                 Button::new("add-project")

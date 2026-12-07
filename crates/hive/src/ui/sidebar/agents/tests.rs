@@ -1,6 +1,5 @@
 use super::super::Sidebar;
 use crate::state::{projects::Projects, store::Store};
-use crate::ui::hover::Hover;
 use gpui_kit as gpui;
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -19,13 +18,12 @@ impl Render for Harness {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected = self.selected;
         let strip = self.sidebar.update(cx, |sidebar, cx| {
-            let hover = Hover::new("test-strip", window, cx);
             sidebar.render_strip(
                 &[],
                 &(Host::Local, "/project".into()),
-                &hover,
                 0.,
                 selected,
+                window,
                 cx,
             )
         });
@@ -96,4 +94,23 @@ fn inactive_strip_selects_card_then_active_strip_only_toggles_agents(cx: &mut Te
             );
         });
     }
+}
+
+#[test]
+fn a_card_flashes_only_for_an_agent_that_just_came_to_need_the_user() {
+    use super::flash;
+    use hive_core::agent::AgentStatus::{Done, Failed, Working};
+
+    assert_eq!(flash(&[]), None);
+    assert_eq!(flash(&[(Working, 0.5)]), None, "working needs no one");
+    assert_eq!(
+        flash(&[(Done, 1.)]),
+        None,
+        "a status at rest has no tint left"
+    );
+    assert_eq!(
+        flash(&[(Done, 0.25), (Failed, 0.75), (Working, 0.)]),
+        Some((Done, 0.75)),
+        "the freshest arrival wins"
+    );
 }

@@ -217,7 +217,7 @@ impl Run {
     pub(super) fn regression_prompt(&self) -> Result<String, Error> {
         let r = self.regression.as_ref().ok_or(Error::InactiveAttempt)?;
         let mut prompt = format!(
-            "Independently write one regression test before the fix. User task: {}\nApproved criterion: {}\nWork only on one dedicated integration test file; do not implement the fix, edit other files or change checks. Use a Cargo tests/<target>.rs file or a Jest/Vitest *.test.* or *.spec.* file. Include a distinctive expected assertion failure. Report {{\"kind\":\"regression\",\"test\":{{\"runner\":\"cargo|jest|vitest\",\"path\":\"relative test path\",\"name\":\"exact full test name\",\"expected\":\"assertion diagnostic substring\"}}}}.",
+            "Independently write one regression test before the fix. User task: {}\nApproved criterion: {}\nWork only on one dedicated integration test file; do not implement the fix, edit other files or change checks. Use a Cargo tests/<target>.rs file or a Jest/Vitest *.test.* or *.spec.* file. Include a distinctive expected assertion failure. Always use the `ponytail` skill when writing code: activate it before your first edit. Report {{\"kind\":\"regression\",\"test\":{{\"runner\":\"cargo|jest|vitest\",\"path\":\"relative test path\",\"name\":\"exact full test name\",\"expected\":\"assertion diagnostic substring\"}}}}.",
             self.task, r.criterion
         );
         if !r.problem.is_empty() {

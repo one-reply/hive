@@ -1,5 +1,6 @@
 mod app;
 mod cli;
+mod frame_recovery;
 mod mcp;
 mod microphone;
 mod notify;
@@ -24,8 +25,9 @@ fn init_logging() {
         .create(true)
         .append(true)
         .open(dir.join("hive.log"));
+    // Warnings from GPUI and other dependencies too: a window that stops drawing says why only there.
     let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new("hive=info,hive_core=info"));
+        .unwrap_or_else(|_| EnvFilter::new("warn,hive=info,hive_core=info"));
     match file {
         Ok(file) => tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -193,7 +195,7 @@ fn main() -> std::process::ExitCode {
                     // After the read, so the copy a recovery reports is among those kept.
                     if let Ok(loaded) = &loaded {
                         hive_core::state::tidy(&access);
-                        hive_core::pipeline::images::tidy(&access, &loaded.state.pipelines);
+                        hive_core::pipeline::images::tidy(&access, loaded);
                     }
                     // Recovery must be available before any restored buffer becomes editable.
                     let recovery = state::store::load_drafts(&access);

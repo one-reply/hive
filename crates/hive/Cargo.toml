@@ -26,6 +26,7 @@ objc2-user-notifications.workspace = true
 objc2-avf-audio.workspace = true
 objc2-av-foundation.workspace = true
 block2.workspace = true
+raw-window-handle.workspace = true
 
 [dev-dependencies]
 # Feed captured TUI output into the terminal grid in window tests.

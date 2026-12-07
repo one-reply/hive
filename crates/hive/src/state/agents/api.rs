@@ -477,34 +477,21 @@ impl Agents {
         lines: Option<usize>,
         cx: &App,
     ) -> Result<Response, ApiError> {
-        let found = self.resolve(target, cx)?;
-        if self.agent(found.id).is_none() && !self.opened_for_helper(&found, cx) {
+        let found = self.find_pane(target, cx)?;
+        let session = found.session.read(cx);
+        if !session.is_named_helper() && (session.exited || self.agent(found.id).is_none()) {
             return Err(no_agent(target));
         }
         let lines = lines
             .unwrap_or(protocol::READ_LINES)
             .min(protocol::MAX_READ_LINES);
-        let text = found
-            .session
-            .read(cx)
+        let text = session
             .terminal()
             .map(|terminal| terminal.last_lines(lines))
             .ok_or_else(|| {
                 ApiError::new(ErrorCode::NotReady, format!("{target} has not started yet"))
             })?;
         Ok(Response::Text { text })
-    }
-
-    /// Whether `hive agent start` opened the pane in this run of the app: it carries a name
-    /// and Hive launched its agent. It began empty, so it shows what the helper printed, which
-    /// its parent wants to see once the helper has exited. A name alone is not enough: a pane
-    /// restored after a restart keeps it, but is a plain shell again.
-    fn opened_for_helper(&self, found: &Found, cx: &App) -> bool {
-        found.session.read(cx).name.is_some()
-            && self
-                .watched
-                .iter()
-                .any(|watched| watched.id == found.id && watched.probe.launched_agent.is_some())
     }
 
     fn agent_response(&self, target: &Address, cx: &App) -> Result<Response, ApiError> {
@@ -514,6 +501,17 @@ impl Agents {
 
     /// The live local terminal `address` names.
     fn resolve(&self, address: &Address, cx: &App) -> Result<Found, ApiError> {
+        let found = self.find_pane(address, cx)?;
+        if found.session.read(cx).exited {
+            return Err(ApiError::new(
+                ErrorCode::AgentGone,
+                format!("{address} has exited"),
+            ));
+        }
+        Ok(found)
+    }
+
+    fn find_pane(&self, address: &Address, cx: &App) -> Result<Found, ApiError> {
         let watched = self.watched.iter().find(|watched| match address {
             Address::Terminal(id) => watched.id.as_u64() == *id,
             Address::Name(name) => watched
@@ -533,8 +531,9 @@ impl Agents {
                 "Agents in SSH terminals cannot be reached yet",
             ));
         }
-        let session = self
-            .live_session(watched.id, cx)
+        let session = watched
+            .session
+            .upgrade()
             .ok_or_else(|| ApiError::new(ErrorCode::AgentGone, format!("{address} has exited")))?;
         Ok(Found {
             session,
@@ -558,11 +557,15 @@ impl Agents {
             .iter()
             .find(|watched| watched.id.as_u64() == id)
             .ok_or_else(caller_unknown)?;
-        let name = watched
-            .session
-            .upgrade()
-            .and_then(|session| session.read(cx).name.clone());
-        Ok(name.map_or(Address::Terminal(id), Address::Name))
+        let session = watched.session.upgrade().ok_or_else(caller_unknown)?;
+        let session = session.read(cx);
+        if session.exited {
+            return Err(caller_unknown());
+        }
+        Ok(session
+            .name
+            .clone()
+            .map_or(Address::Terminal(id), Address::Name))
     }
 
     fn name_taken(&self, name: &str, cx: &App) -> bool {
@@ -770,7 +773,11 @@ mod tests {
         let mut pane = |launched: Option<AgentKind>| {
             let terminal =
                 Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
-            let session = cx.new(|_| TerminalSession::for_test(terminal));
+            let session = cx.new(|_| {
+                let mut session = TerminalSession::for_test(terminal);
+                session.launched_agent = launched;
+                session
+            });
             agents.update(cx, |agents, cx| {
                 let terminal = session.read(cx).terminal().unwrap();
                 agents.watch(
@@ -825,11 +832,25 @@ mod tests {
         // A pane `hive agent start` opened keeps its name when its agent exits, and what the
         // agent left on screen is why its parent wants to read it.
         helper.update(cx, |session, cx| {
-            session.set_name(Some("reviewer".into()), cx)
+            session.set_name(Some("reviewer".into()), cx);
+            let mut parser: alacritty_terminal::vte::ansi::Processor = Default::default();
+            parser.advance(
+                &mut *session.terminal().unwrap().term().lock(),
+                b"final answer",
+            );
+            session.exited = true;
         });
         // After a restart the same name is on a plain shell Hive launched no agent in.
         restored.update(cx, |session, cx| {
             session.set_name(Some("planner".into()), cx)
+        });
+        agents.update(cx, |agents, cx| {
+            assert!(
+                agents
+                    .probes(cx)
+                    .iter()
+                    .all(|(id, _)| *id != helper.entity_id())
+            );
         });
         agents.read_with(cx, |agents, cx| {
             let plain = agents.read_terminal(&Address::Name("planner".into()), None, cx);
@@ -844,12 +865,34 @@ mod tests {
             ] {
                 assert!(matches!(
                     agents.read_terminal(&address, None, cx),
-                    Ok(Response::Text { .. })
+                    Ok(Response::Text { text }) if text.contains("final answer")
                 ));
             }
             // Its other requests still need a running agent.
             let gone = agents.working_agent(&Address::Name("reviewer".into()), cx);
-            assert_eq!(gone.unwrap_err().code, ErrorCode::NoAgent);
+            assert_eq!(gone.unwrap_err().code, ErrorCode::AgentGone);
+            assert!(agents.name_taken("reviewer", cx));
+            let caller = Some(shell.entity_id().as_u64());
+            let reviewer = Address::Name("reviewer".into());
+            assert_eq!(
+                agents
+                    .send(caller, &reviewer, "task", cx)
+                    .err()
+                    .unwrap()
+                    .code,
+                ErrorCode::AgentGone
+            );
+            assert!(
+                agents
+                    .sender(Some(helper.entity_id().as_u64()), cx)
+                    .is_err()
+            );
+        });
+        drop(helper);
+        cx.run_until_parked();
+        agents.update(cx, |agents, cx| {
+            agents.probes(cx);
+            assert!(!agents.name_taken("reviewer", cx));
         });
     }
 

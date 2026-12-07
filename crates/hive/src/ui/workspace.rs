@@ -779,6 +779,8 @@ impl Render for Workspace {
             .size_full()
             .track_focus(&self.focus)
             .key_context("Workspace")
+            // A click is when a window that stopped drawing gets noticed; bring it back then.
+            .capture_any_mouse_down(|_, window, cx| crate::frame_recovery::check(window, cx))
             .on_action(cx.listener(|_, _: &ShowCommands, window, cx| commands::open(window, cx)))
             .on_action(cx.listener(Self::new_terminal))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {

@@ -14,7 +14,7 @@ pub(in crate::files) const PREVIEW_WIRE_LIMIT: usize = PREVIEW_MAX_BYTES + ELLIP
 struct Line {
     number: u32,
     start: usize,
-    /// End of the line's content, excluding `\n` and a trailing `\r`.
+    /// Byte offset of the line's `\n`, or the end of the document.
     end: usize,
     ranges: Vec<Range<usize>>,
 }
@@ -23,7 +23,7 @@ impl Line {
     /// The preview clips multiline matches; navigation needs their original end.
     fn add(&mut self, range: Range<usize>) {
         // Non-empty matches never overlap, so a byte-limited preview can show at most this many.
-        if range.start < self.end && self.ranges.len() < PREVIEW_MAX_BYTES {
+        if self.ranges.len() < PREVIEW_MAX_BYTES {
             self.ranges
                 .push(range.start - self.start..range.end - self.start);
         }
@@ -32,14 +32,22 @@ impl Line {
     fn finish(self, text: &str) -> Option<LineMatch> {
         let first = self.ranges.first()?;
         let line = &text[self.start..self.end];
-        let (extra_lines, last_line) = text[self.start..self.start + first.end]
-            .split('\n')
-            .enumerate()
-            .last()?;
+        let line = if self.end < text.len() {
+            line.strip_suffix('\r').unwrap_or(line)
+        } else {
+            line
+        };
+        let mut end = self.start + first.end;
+        // The editor has no cursor position between the two bytes of CRLF.
+        if text.as_bytes()[end - 1..].starts_with(b"\r\n") {
+            end += 1;
+        }
+        let (extra_lines, last_line) = text[self.start..end].split('\n').enumerate().last()?;
         let (preview, ranges) = preview(line, &self.ranges);
         Some(LineMatch {
             line: self.number,
-            column: u32::try_from(line[..first.start].chars().count()).unwrap_or(u32::MAX),
+            column: u32::try_from(line[..first.start.min(line.len())].chars().count())
+                .unwrap_or(u32::MAX),
             end: Some(lsp_types::Position::new(
                 self.number
                     .saturating_add(u32::try_from(extra_lines).unwrap_or(u32::MAX)),
@@ -62,7 +70,7 @@ pub(super) fn matches(text: &str, regex: &Regex, limit: usize) -> Vec<LineMatch>
             continue;
         }
         if let Some(line) = &mut current
-            && found.start() < line.end
+            && found.start() <= line.end
         {
             line.add(found.range());
             continue;
@@ -80,11 +88,6 @@ pub(super) fn matches(text: &str, regex: &Regex, limit: usize) -> Vec<LineMatch>
         number = number.saturating_add(u32::try_from(newlines).unwrap_or(u32::MAX));
         counted = start;
         let end = text[start..].find('\n').map_or(text.len(), |ix| start + ix);
-        let end = if text[..end].ends_with('\r') {
-            end - 1
-        } else {
-            end
-        };
         let mut line = Line {
             number,
             start,
@@ -120,14 +123,21 @@ fn preview(line: &str, ranges: &[Range<usize>]) -> (String, Vec<Range<usize>>) {
         suffix = ELLIPSIS;
     }
     let shift = prefix.len();
-    let shifted = ranges
+    let mut shifted: Vec<_> = ranges
         .iter()
         .filter_map(|range| {
             let (start, end) = (range.start.max(from), range.end.min(to));
             (start < end).then(|| start - from + shift..end - from + shift)
         })
         .collect();
-    (format!("{prefix}{}{suffix}", &line[from..to]), shifted)
+    let mut text = format!("{prefix}{}{suffix}", &line[from..to]);
+    // A hit on the line ending needs a visible target even on a blank line.
+    if to == line.len() && ranges.last().is_some_and(|range| range.start >= to) {
+        let start = text.len();
+        text.push('↵');
+        shifted.push(start..text.len());
+    }
+    (text, shifted)
 }
 
 #[cfg(test)]

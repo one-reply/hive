@@ -10,13 +10,12 @@ use hive_core::agent::AgentKind;
 
 use crate::ui::agent_logo;
 use crate::ui::hover::{Hover, SmoothHoverBg as _};
+use crate::ui::loading::risen;
 
 // List measures one item for every row, so every row has this height.
 pub(super) const ROW_HEIGHT: Rems = rems(3.25);
 const SELECTION_DURATION: Duration = Duration::from_millis(200);
 const PILL_DURATION: Duration = Duration::from_millis(180);
-/// How far below its place a row starts rising from as the list appears.
-const ENTRANCE_RISE: Pixels = px(4.);
 /// Lines the age up with the title: the logo's width plus the gap after it.
 const DETAIL_INDENT: Rems = rems(1.375);
 
@@ -98,7 +97,6 @@ impl RenderOnce for Row {
         let rest = theme.list_active.alpha(0.);
         let idle = rest.lerp(&theme.list_active, selection);
         let hovered = theme.list_hover.lerp(&theme.list_active, selection);
-        let entrance = self.entrance.unwrap_or(1.);
         v_flex()
             .id(SharedString::from(format!("{}-row", self.key)))
             .w_full()
@@ -108,9 +106,7 @@ impl RenderOnce for Row {
             .gap_0p5()
             .rounded(theme.radius)
             .cursor_pointer()
-            .relative()
-            .top(ENTRANCE_RISE * (1. - entrance))
-            .opacity(entrance)
+            .map(|row| risen(row, self.entrance))
             .hover_bg(&hover, idle, hovered)
             .child(
                 h_flex()

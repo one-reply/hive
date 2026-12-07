@@ -148,10 +148,8 @@ impl Document {
             }
             DiskUpdate::Unchanged => {
                 let changed = self.conflict.take().is_some();
-                let read_error = matches!(
-                    self.error,
-                    Some(DocumentError::Read(_) | DocumentError::Save(_))
-                );
+                // The disk reads again; a failed write keeps its reason until the next save.
+                let read_error = matches!(self.error, Some(DocumentError::Read(_)));
                 if read_error {
                     self.error = None;
                 }
@@ -213,10 +211,12 @@ impl Document {
     ) {
         if self.content.is_raster()
             || (!self.target.host.is_local()
-                && matches!(
-                    self.error,
-                    Some(DocumentError::Read(_) | DocumentError::Save(_))
-                ))
+                && match self.error {
+                    // A remote file is written again only once a read has checked it.
+                    Some(DocumentError::Read(_)) => true,
+                    Some(DocumentError::Save(_)) => self.loading,
+                    None => false,
+                })
             || self.path_busy
             || self.base.is_none()
             || (self.conflict.is_some() && overwrite.is_none())

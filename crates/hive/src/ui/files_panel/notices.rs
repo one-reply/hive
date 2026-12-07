@@ -16,7 +16,7 @@ impl FilesPanel {
         let mut notices = Vec::new();
         let selected = (self.selection.count() > 1).then_some(self.selection.count());
         if let Some((count, amount)) = lingering("files-selection", selected, window, cx) {
-            let label = format!("{count} files selected");
+            let label = format!("{count} items selected");
             let status = div()
                 .id("files-selection-status")
                 .role(Role::Status)

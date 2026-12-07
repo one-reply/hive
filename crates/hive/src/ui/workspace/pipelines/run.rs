@@ -115,8 +115,6 @@ pub(super) struct RunView {
     description_open: bool,
     criteria_expanded: bool,
     summary_expanded: bool,
-    /// Set while the completion card's copy button says the reports were copied.
-    reports_copied: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 impl RunView {
@@ -210,7 +208,6 @@ impl RunView {
             description_open: false,
             criteria_expanded: false,
             summary_expanded: false,
-            reports_copied: None,
             _subscriptions: subscriptions,
         }
     }

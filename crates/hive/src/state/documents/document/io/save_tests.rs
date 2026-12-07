@@ -244,6 +244,33 @@ fn a_file_deleted_on_disk_fails_the_save_with_the_reason(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_failed_write_keeps_its_reason_while_the_file_is_unchanged(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let worktree = Worktree::new();
+    let (document, cx) = open(cx, &worktree, "a.txt", ["old\n", "old\n", "mine\n"]);
+    // Nothing can be created in the folder, so the write fails and the file stays as read.
+    fs::set_permissions(&worktree.0, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let saved = save(&document, cx);
+    fs::set_permissions(&worktree.0, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(!saved);
+    assert_eq!(
+        fs::read_to_string(worktree.0.join("a.txt")).unwrap(),
+        "old\n"
+    );
+    cx.read(|cx| {
+        let document = document.read(cx);
+        assert!(document.dirty);
+        // The read after the failed write found the file as it was, which is no answer.
+        let Some(SaveBlocker::Failed(reason)) = document.save_blocker() else {
+            panic!("expected the failure to be reported");
+        };
+        assert!(reason.contains("Permission denied"), "{reason}");
+    });
+}
+
+#[gpui::test]
 fn an_upgrade_rewrites_only_the_requirement_its_row_offers(cx: &mut TestAppContext) {
     use hive_core::package_lens::{Change, Channel, Lens, Manifest, Upgrade, Version, Versions};
     let worktree = Worktree::new();

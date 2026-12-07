@@ -35,12 +35,18 @@ pub fn unused_color(used: &[u32]) -> u32 {
 }
 
 /// User-chosen display details of one project. `Default` is what "Reset" restores.
+///
+/// Each detail reads on its own: a badge kind from a newer Hive costs only the badge, not the
+/// name and color, which this build would otherwise save over.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 #[serde(default)]
 pub struct ProjectIdentity {
+    #[serde(deserialize_with = "crate::state::lenient::or_default")]
     name: Option<String>,
     /// `0xRRGGBB`; `None` picks a palette color by the project's position.
+    #[serde(deserialize_with = "crate::state::lenient::or_default")]
     color: Option<u32>,
+    #[serde(deserialize_with = "crate::state::lenient::or_default")]
     badge: Badge,
 }
 

@@ -1,6 +1,7 @@
 //! Forwarded localhost ports for the SSH project in the sidebar.
 use super::*;
 use crate::state::ports::Ports;
+use crate::ui::{copied::Copied, loading};
 use gpui_kit::component::Disableable as _;
 use std::num::NonZeroU16;
 
@@ -61,12 +62,19 @@ impl Render for Form {
                     .smooth_hover(ButtonLook::Ghost, &hover, cx),
             ),
         );
-        for p in ports.items.iter().filter(|p| p.target == self.target) {
-            let n = p.remote;
+        // Plain values, so the rows can build their copy confirmations.
+        let rows: Vec<_> = ports
+            .items
+            .iter()
+            .filter(|p| p.target == self.target)
+            .map(|p| (p.remote, p.local(), p.error.clone()))
+            .collect();
+        for (n, local, error) in rows {
             let mut row = h_flex().gap_1p5().child(format!("{} →", n));
-            if let Some(port) = p.local() {
+            if let Some(port) = local {
                 let url = format!("http://127.0.0.1:{port}");
                 let copy = url.clone();
+                let copied = Copied::new(("port-copy", port as usize), window, cx);
                 row = row
                     .child(div().flex_1().child(format!("localhost:{port}")))
                     .child(
@@ -80,13 +88,13 @@ impl Render for Form {
                         Button::new(("port-copy", port as usize))
                             .small()
                             .cursor_pointer()
+                            .icon(copied.icon())
                             .label("Copy")
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                            }),
+                            .on_click(move |_, _, cx| copied.copy(copy.clone(), cx)),
                     );
-            } else if p.error.is_none() {
-                row = row.child("Connecting…");
+            } else if error.is_none() {
+                let shown = loading::placeholder(("port-connecting", n.get() as usize), window, cx);
+                row = row.child(div().opacity(shown).child("Connecting…"));
             }
             row = row.child(
                 Button::new(("port-stop", n.get() as usize))
@@ -98,13 +106,8 @@ impl Render for Form {
                     })),
             );
             form = form.child(row);
-            if let Some(error) = &p.error {
-                form = form.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(error.clone()),
-                );
+            if let Some(error) = error {
+                form = form.child(div().text_sm().text_color(cx.theme().danger).child(error));
             }
         }
         form

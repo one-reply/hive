@@ -87,6 +87,20 @@ fn dirty_check_agrees_with_the_saved_bytes_for_any_line_ending() {
 }
 
 #[test]
+fn saving_what_was_opened_writes_the_same_bytes_for_any_line_ending() {
+    let parts = ["", "ї", "\r", "\n", "\r\n", "\r\r\n", "\u{feff}"];
+    for a in parts {
+        for b in parts {
+            for c in parts {
+                let raw = format!("{a}{b}{c}");
+                let base = Snapshot::parse(Path::new("qa.txt"), raw.as_bytes()).unwrap();
+                assert_eq!(base.encode(&base.text()), raw, "opened {raw:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn stale_save_and_missing_file_never_overwrite_or_recreate() {
     let f = Fixture::new();
     let path = f.0.join("a");
@@ -176,6 +190,31 @@ fn recovery_roundtrip_private_permissions_corruption_and_removal() {
     recovery::remove(&dir, &draft.key()).unwrap();
     assert!(recovery::load(&dir).0.is_empty());
     assert!(dir.join("bad.json").exists());
+}
+
+#[test]
+fn recovery_rejects_mixed_case_git_components_on_write_and_load() {
+    let f = Fixture::new();
+    let dir = f.0.join("drafts");
+    fs::create_dir(&dir).unwrap();
+    let draft = recovery::Draft {
+        host: Host::Local,
+        project: f.0.clone(),
+        root: f.0.clone(),
+        path: "nested/.GiT/config".into(),
+        base: Snapshot::parse(Path::new("base"), b"base").unwrap(),
+        text: "draft".into(),
+    };
+    assert!(matches!(
+        recovery::write(&dir, &draft.key(), &draft),
+        Err(FileError::Recovery { .. })
+    ));
+    let record = dir.join("old.json");
+    fs::write(&record, serde_json::to_vec(&draft).unwrap()).unwrap();
+    let (loaded, errors) = recovery::load(&dir);
+    assert!(loaded.is_empty());
+    assert_eq!(errors.len(), 1);
+    assert!(record.exists());
 }
 
 #[test]

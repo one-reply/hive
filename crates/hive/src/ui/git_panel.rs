@@ -2,6 +2,7 @@
 use super::{git_controls, merge_dialog};
 use crate::ui::entrance::entering;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _};
+use crate::ui::loading::{self, Arrival, risen};
 use crate::ui::text_field::TextField;
 use crate::{
     app::AppState,
@@ -282,10 +283,12 @@ fn section_tab(label: &'static str, window: &mut Window, cx: &mut App) -> Tab {
 
 impl Render for GitPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // A commit opened from History replaces the list, so it fades in like a section.
+        // A commit opened from History replaces the list, so it fades in like a section, and
+        // so do the changes of a worktree when its status first arrives.
         let shown = {
             let git = self.git.read(cx);
-            (git.section, git.selected_commit.is_some())
+            let changes_arrived = git.section == Section::Changes && git.status.is_some();
+            (git.section, git.selected_commit.is_some(), changes_arrived)
         };
         let entered = entering("git-section", shown, window, cx);
         let state = self.git.read(cx);
@@ -414,13 +417,21 @@ fn empty_state(
         )
 }
 
-fn loading_row(label: &'static str, cx: &App) -> impl IntoElement {
+/// A quick load shows nothing; a slow one fades the row in, and only then mounts the spinner,
+/// which asks for a frame on every display refresh.
+fn loading_row(label: &'static str, window: &mut Window, cx: &mut App) -> AnyElement {
+    let opacity = loading::placeholder(label, window, cx);
+    if opacity == 0. {
+        return div().into_any_element();
+    }
     h_flex()
         .p_3()
+        .opacity(opacity)
         .gap_2()
         .items_center()
         .text_size(META_TEXT)
         .text_color(cx.theme().muted_foreground)
         .child(Spinner::new().icon(Lucide::LoaderCircle).xsmall())
         .child(label)
+        .into_any_element()
 }

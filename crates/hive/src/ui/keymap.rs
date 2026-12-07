@@ -18,7 +18,8 @@ use crate::ui::editor_panel::{
     CloseFile, EDITOR_PANEL_CONTEXT, GoToSymbol, OpenFileSearch, SaveFile, SearchInFiles,
 };
 use crate::ui::files_panel::{
-    CancelFileEdit, DeleteSelectedFile, OpenSelectedFile, PasteFiles, RenameSelectedFile,
+    CancelFileEdit, DeleteSelectedFile, ExtendFileSelectionDown, ExtendFileSelectionUp,
+    OpenSelectedFile, PasteFiles, RenameSelectedFile,
 };
 use crate::ui::git_panel::CommitChanges;
 use crate::ui::settings::OpenSettings;
@@ -585,6 +586,7 @@ pub fn init(cx: &mut App) {
         Some("FileSearch > Input"),
     )]);
     cx.bind_keys(content_results_bindings());
+    cx.bind_keys(file_selection_bindings());
     cx.bind_keys(crate::ui::workspace::task_key_bindings());
     let store = AppState::get(cx).store.clone();
     let mut installed = store.read(cx).state.settings.keybindings().clone();
@@ -597,6 +599,14 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub(super) fn file_selection_bindings() -> [KeyBinding; 2] {
+    let tree = Some(FILES_TREE_CONTEXT);
+    [
+        KeyBinding::new("shift-up", ExtendFileSelectionUp, tree),
+        KeyBinding::new("shift-down", ExtendFileSelectionDown, tree),
+    ]
 }
 
 /// Arrow keys, Enter and Escape in the content search results, plus a key for the editor's

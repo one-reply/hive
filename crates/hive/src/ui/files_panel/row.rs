@@ -28,11 +28,7 @@ pub(super) fn render(
     let missing = state.missing.contains(&path);
     let unsupported = state.entry(&path).is_some_and(|e| e.unsupported);
     let disabled = entry.is_disabled();
-    let selected = if !folder && !missing && !unsupported && !disabled {
-        panel.read(cx).selection.contains(&path)
-    } else {
-        selected
-    };
+    let selected = selected || (!disabled && panel.read(cx).selection.contains(&path));
     let ignored = state.ignored.contains(&path);
     let dirty = state.dirty.contains(&path);
     let agent_touched = state.is_agent_touched(&path);
@@ -105,6 +101,7 @@ pub(super) fn render(
     let mut content = appearance
         .render(rename_field, cx)
         .id(row_key)
+        .debug_selector(|| format!("files-row-{ix}"))
         .cursor_pointer()
         .when(!renaming, |row| {
             row.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
@@ -268,7 +265,7 @@ impl Render for DragPreview {
                         .text_color(cx.theme().foreground)
                         .font_family(cx.theme().font_family.clone())
                         .text_size(rems(META_SIZE / 16.))
-                        .child(format!("{} files", self.count)),
+                        .child(format!("{} items", self.count)),
                 )
             })
     }
