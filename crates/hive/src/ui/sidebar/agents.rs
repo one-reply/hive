@@ -340,8 +340,8 @@ fn render_session(
         })
 }
 
-/// The icon of `status` in `slot`; a status that changes grows in and fades in over the old
-/// one. An agent works for minutes, so its indicator steps: a per-frame spinner would redraw
+/// The icon of `status` in `slot`; a changed status replaces the old icon at once and grows and
+/// fades in from nothing. An agent works for minutes, so its indicator steps: a per-frame spinner would redraw
 /// the window at display rate the whole time.
 fn status_icon(
     slot: impl Into<ElementId>,

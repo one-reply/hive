@@ -43,7 +43,7 @@ impl Sidebar {
             .read(cx)
             .status(&project.host, &worktree.path, &worktree.head)
             .cloned();
-        let slot = SharedString::from(format!("pr-row:{}", worktree.path.display()));
+        let slot = row_slot(&project.host, &worktree.path);
         let shown = entering(slot.clone(), status.is_some(), window, cx);
         div()
             .opacity(shown)
@@ -52,6 +52,11 @@ impl Sidebar {
             ))
             .into_any_element()
     }
+}
+
+/// The state slot of a worktree's PR row: the same path on two hosts is two worktrees.
+fn row_slot(host: &hive_core::host::Host, path: &Path) -> SharedString {
+    format!("pr-row:{host:?}:{}", path.display()).into()
 }
 
 fn pr_row(
@@ -214,11 +219,23 @@ fn passive_label(text: impl Into<SharedString>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Provider, PullRequest, request_labels, request_row};
+    use super::{Provider, PullRequest, request_labels, request_row, row_slot};
     use gpui_kit as gpui;
     use gpui_kit::prelude::*;
     use gpui_kit::{Context, Modifiers, Render, TestAppContext, Window, div, px};
     use std::path::Path;
+
+    #[test]
+    fn the_same_path_on_two_hosts_has_its_own_row_slot() {
+        use hive_core::host::Host;
+        let path = Path::new("/srv/app");
+        let ssh = |target: &str| Host::Ssh {
+            target: target.into(),
+        };
+        let (first, second) = (ssh("first"), ssh("second"));
+        assert_ne!(row_slot(&first, path), row_slot(&second, path));
+        assert_eq!(row_slot(&first, path), row_slot(&first, path));
+    }
 
     const REQUEST_URL: &str = "https://github.com/one-reply/hive/pull/121";
     const CHECK_URL: &str = "https://github.com/one-reply/hive/actions/runs/7";
