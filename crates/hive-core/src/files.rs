@@ -160,7 +160,10 @@ impl Snapshot {
     }
 
     fn is_crlf(&self) -> bool {
-        self.raw.contains("\r\n") && !self.raw.replace("\r\n", "").contains('\n')
+        // A CR before a CRLF would end up in the editor text and fold into that CRLF on save.
+        self.raw.contains("\r\n")
+            && !self.raw.contains("\r\r\n")
+            && !self.raw.replace("\r\n", "").contains('\n')
     }
 
     /// Encode editor text using this document's original BOM and newline convention.
@@ -179,8 +182,9 @@ impl Snapshot {
     /// Whether the editor contains the saved version, including after Undo.
     pub fn matches(&self, mut text: &str) -> bool {
         let mut saved = self.raw.strip_prefix('\u{feff}').unwrap_or(&self.raw);
-        // Encoding can only add bytes to the editor text, one CR per bare LF.
-        if text.len() >= saved.len() {
+        // Encoding can only add bytes to the editor text, one CR per bare LF, and only to a
+        // CRLF document.
+        if text.len() >= saved.len() || !self.is_crlf() {
             return text == saved;
         }
         while let Some((line, tail)) = text.split_once('\n') {

@@ -22,6 +22,9 @@ impl Discard {
         }
         match file.unstaged? {
             status::Change::Conflicted => None,
+            // Intent to add (`git add -N`): the index holds an empty file, so a restore would
+            // empty the file for good, and the content is in no commit to bring back.
+            status::Change::Added => None,
             status::Change::Untracked => Some(Self::Delete),
             _ => Some(Self::Restore),
         }

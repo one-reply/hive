@@ -86,6 +86,7 @@ fn failed_push_keeps_local_commit_and_can_retry_without_committing() {
     repo.action(Action::Push {
         remote: "origin".into(),
         publish: false,
+        branch: "main".into(),
     })
     .unwrap();
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), committed);
@@ -120,6 +121,7 @@ fn verification_reads_actual_remote_without_pushing_or_losing_staged_work() {
     let action = Action::Push {
         remote: "origin".into(),
         publish: true,
+        branch: "main".into(),
     };
     let inspect =
         || crate::git::verification::inspect(&Host::Local, &repo.0, Some(&action)).unwrap();
@@ -153,6 +155,7 @@ fn verification_of_an_interrupted_push_still_reports_when_the_remote_cannot_be_r
     let action = Action::Push {
         remote: "origin".into(),
         publish: false,
+        branch: "main".into(),
     };
 
     let report = crate::git::verification::inspect(&Host::Local, &repo.0, Some(&action)).unwrap();

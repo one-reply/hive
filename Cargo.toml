@@ -62,7 +62,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.46", default-features = false, features = ["text", "system-fonts", "raster-images"] }
 async-channel = "2.5"
 polling = "3.11"
-rustix = { version = "1.1", default-features = false, features = ["std", "process", "termios", "fs", "event"] }
+rustix = { version = "1.1", default-features = false, features = ["std", "process", "termios", "fs", "event", "net"] }
 tracing = "0.1"
 # Grammars for hive-core import navigation; gpui-kit owns its highlighting versions.
 tree-sitter = "0.26"

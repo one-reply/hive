@@ -478,6 +478,7 @@ fn the_push_target_names_an_upstream_of_another_name_apart() {
     let push = |remote: &str, publish| Action::Push {
         remote: remote.into(),
         publish,
+        branch: "feature".into(),
     };
     let tracking = |upstream: &str| Status {
         upstream: Some(upstream.into()),

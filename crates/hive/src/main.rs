@@ -193,7 +193,7 @@ fn main() -> std::process::ExitCode {
                     // After the read, so the copy a recovery reports is among those kept.
                     if let Ok(loaded) = &loaded {
                         hive_core::state::tidy(&access);
-                        hive_core::pipeline::images::tidy(&access, &loaded.state.pipelines);
+                        hive_core::pipeline::images::tidy(&access, loaded);
                     }
                     // Recovery must be available before any restored buffer becomes editable.
                     let recovery = state::store::load_drafts(&access);

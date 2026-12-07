@@ -3,11 +3,9 @@
 //! saved state, the run header, a pull request) carries a path into the user's home. An
 //! agent gets absolute paths when its prompt is built.
 
-#[cfg(feature = "desktop")]
-use super::Library;
-#[cfg(feature = "desktop")]
-use crate::state::Access;
 use crate::state::hive_dir;
+#[cfg(feature = "desktop")]
+use crate::state::{Access, LoadedState};
 #[cfg(feature = "desktop")]
 use crate::terminal::paste::{PasteError, save_image_in};
 use regex::{Captures, Regex};
@@ -86,15 +84,24 @@ pub fn without(text: &str) -> Cow<'_, str> {
     REFERENCE.replace_all(text, PLACEHOLDER)
 }
 
-/// Blocking: removes the saved images that no draft or run of `library` refers to. Called
-/// once at startup, before a form can hold a reference the library has not saved yet.
+/// Blocking: removes the saved images that no draft or run of the `loaded` state refers to.
+/// Called once at startup, before a form can hold a reference the library has not saved yet.
 ///
 /// Does nothing for a Hive that only reads the data folder: the files are another's.
 #[cfg(feature = "desktop")]
-pub fn tidy(access: &Access, library: &Library) {
-    if !access.can_write() {
+pub fn tidy(access: &Access, loaded: &LoadedState) {
+    if access.can_write() {
+        tidy_loaded(&directory(), loaded);
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn tidy_loaded(directory: &Path, loaded: &LoadedState) {
+    // A state not read whole may have lost the drafts and runs that still show these images.
+    if loaded.recovery.is_some() {
         return;
     }
+    let library = &loaded.state.pipelines;
     let tasks = library
         .drafts
         .iter()
@@ -103,7 +110,7 @@ pub fn tidy(access: &Access, library: &Library) {
     let kept = tasks
         .flat_map(|task| references(task).into_iter().map(|(_, name)| name))
         .collect();
-    tidy_in(&directory(), &kept);
+    tidy_in(directory, &kept);
 }
 
 #[cfg(feature = "desktop")]
@@ -129,7 +136,8 @@ fn tidy_in(directory: &Path, kept: &HashSet<&str>) {
 
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
-    use super::{directory, for_agent, references, save, tidy_in, without};
+    use super::{directory, for_agent, references, save, tidy_in, tidy_loaded, without};
+    use crate::state::{LoadedState, Recovery, RecoveryCause, State};
     #[cfg(feature = "desktop")]
     use crate::terminal::paste::PasteError;
     #[cfg(feature = "desktop")]
@@ -249,6 +257,24 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["kept-1.png", "notes.txt", "photo.jpg"]);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_state_not_read_whole_keeps_every_image() {
+        let folder = folder("recovered");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("unused-2.png"), b"x").unwrap();
+        // A corrupt file loads as an empty state, which refers to no image at all.
+        let loaded = LoadedState {
+            state: State::default(),
+            recovery: Some(Recovery {
+                backup: folder.join("state.json.corrupt"),
+                cause: RecoveryCause::Corrupt,
+            }),
+        };
+        tidy_loaded(&folder, &loaded);
+        assert!(folder.join("unused-2.png").exists());
         fs::remove_dir_all(folder).unwrap();
     }
 

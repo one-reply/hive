@@ -25,7 +25,8 @@ pub(super) fn read(
     args: &[&str],
     paths: &[&str],
 ) -> Result<HashMap<String, LineStats>, GitError> {
-    let mut command = vec!["--literal-pathspecs"];
+    let mut command = super::WITHOUT_INDEX_REFRESH.to_vec();
+    command.push("--literal-pathspecs");
     command.extend_from_slice(args);
     command.extend([
         "--numstat",
@@ -372,6 +373,40 @@ mod tests {
             untracked_settings(&Host::Local, &root, &status).unwrap().1,
             2048
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn counting_lines_leaves_the_index_alone() {
+        let root = std::env::temp_dir().join(format!("hive-numstat-index-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        crate::git::testing::init(&root);
+        std::fs::write(root.join("same.txt"), "same\n").unwrap();
+        std::fs::write(root.join("edited.txt"), "old\n").unwrap();
+        crate::git::testing::run(&root, &["add", "."]);
+        crate::git::testing::run(&root, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("edited.txt"), "new\n").unwrap();
+        // Same content, newer time: a stat-only change `git diff` would write back into the
+        // index, holding `index.lock` while an agent's `git add` could need it.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("same.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+
+        let mut status = super::super::status::read(&Host::Local, &root).unwrap();
+        fill_status(&Host::Local, &root, &mut status);
+
+        let edited = status
+            .files
+            .iter()
+            .find(|f| f.path == "edited.txt")
+            .unwrap();
+        assert!(edited.unstaged_stats.is_some());
+        assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -72,10 +72,11 @@ pub(super) fn onto(
 pub(super) fn onto_branch(
     host: &Host,
     cwd: &Path,
+    branch: &str,
     reference: &str,
     stop: &Cancellation,
 ) -> Result<Option<Synced>, GitError> {
-    let (base, before) = fetched_base(host, cwd, reference, stop)?;
+    let (base, before) = fetched_base(host, cwd, branch, reference, stop)?;
     if onto(host, cwd, &base.reference, stop)? == Outcome::Paused {
         return Ok(None);
     }
@@ -87,18 +88,21 @@ pub(super) fn onto_branch(
     }))
 }
 
-/// The branch `reference` names, which a rebase or a merge brings into the current branch,
-/// and the status of the current branch before it moves. A remote-tracking branch is fetched
-/// first, but only once the worktree is known to allow the move.
+/// The branch `reference` names, which a rebase or a merge brings into `branch`, the current
+/// branch the user confirmed it for, and the status of that branch before it moves. A
+/// remote-tracking branch is fetched first, but only once the worktree is known to allow the
+/// move.
 pub(super) fn fetched_base(
     host: &Host,
     cwd: &Path,
+    branch: &str,
     reference: &str,
     stop: &Cancellation,
 ) -> Result<(branches::Branch, status::Status), GitError> {
     let base = branches::selected(host, cwd, reference)?
         .ok_or_else(|| GitError::Invalid("Select an existing branch.".into()))?;
     let before = require_branch(host, cwd)?;
+    branches::require_current(before.branch.as_deref(), branch)?;
     if before
         .branch
         .as_ref()

@@ -1,8 +1,12 @@
 use super::*;
 use crate::git::conflicts::{self, Operation};
 
+/// A rebase of `feature`, where most of these tests start.
 fn rebase(onto: &str) -> Action {
-    Action::Rebase { onto: onto.into() }
+    Action::Rebase {
+        onto: onto.into(),
+        branch: "feature".into(),
+    }
 }
 
 fn rebased(onto: &str, changed: bool, needs_force_push: bool) -> Option<Synced> {
@@ -140,7 +144,17 @@ fn rebase_refuses_what_it_cannot_replay_before_fetching() {
     repo.git(&["switch", "--orphan", "unrelated"]);
     repo.write("other", "other\n");
     repo.commit();
-    refused("refs/heads/main", "shares no history");
+    // Confirmed for `feature`, which an agent switched away from meanwhile.
+    refused(
+        "refs/remotes/origin/main",
+        "feature is no longer checked out",
+    );
+    let unrelated = Action::Rebase {
+        onto: "refs/heads/main".into(),
+        branch: "unrelated".into(),
+    };
+    let error = repo.action(unrelated).unwrap_err().to_string();
+    assert!(error.contains("shares no history"), "{error}");
 
     repo.git(&["switch", "feature"]);
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);

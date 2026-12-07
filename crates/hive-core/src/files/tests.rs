@@ -87,6 +87,20 @@ fn dirty_check_agrees_with_the_saved_bytes_for_any_line_ending() {
 }
 
 #[test]
+fn saving_what_was_opened_writes_the_same_bytes_for_any_line_ending() {
+    let parts = ["", "ї", "\r", "\n", "\r\n", "\r\r\n", "\u{feff}"];
+    for a in parts {
+        for b in parts {
+            for c in parts {
+                let raw = format!("{a}{b}{c}");
+                let base = Snapshot::parse(Path::new("qa.txt"), raw.as_bytes()).unwrap();
+                assert_eq!(base.encode(&base.text()), raw, "opened {raw:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn stale_save_and_missing_file_never_overwrite_or_recreate() {
     let f = Fixture::new();
     let path = f.0.join("a");

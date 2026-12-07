@@ -49,15 +49,19 @@ fn published() -> (Repo, Repo) {
 }
 
 fn refusal(repo: &Repo) -> String {
-    remote_branch(&Host::Local, &repo.0)
-        .unwrap_err()
-        .to_string()
+    remote_branch(
+        &Host::Local,
+        &repo.0,
+        &repo.git(&["branch", "--show-current"]),
+    )
+    .unwrap_err()
+    .to_string()
 }
 
 #[test]
 fn the_source_is_the_remote_branch_holding_the_checked_out_commit() {
     let (repo, remote) = published();
-    let source = remote_branch(&Host::Local, &repo.0).unwrap();
+    let source = remote_branch(&Host::Local, &repo.0, "main").unwrap();
     assert_eq!(source.branch, "main");
     assert_eq!(source.commit, repo.git(&["rev-parse", "HEAD"]));
     assert_eq!(source.url, remote.0.to_str().unwrap());
@@ -74,9 +78,22 @@ fn the_source_is_named_as_the_remote_names_it() {
     repo.git(&["fetch", "origin"]);
     repo.git(&["switch", "-c", "topic", "--track", "origin/review"]);
     assert_eq!(
-        remote_branch(&Host::Local, &repo.0).unwrap().branch,
+        remote_branch(&Host::Local, &repo.0, "topic")
+            .unwrap()
+            .branch,
         "review"
     );
+}
+
+#[test]
+fn a_request_is_refused_once_another_branch_is_checked_out() {
+    let (repo, _remote) = published();
+    repo.git(&["push", "origin", "main:other"]);
+    repo.git(&["switch", "-c", "other", "--track", "origin/other"]);
+    let error = remote_branch(&Host::Local, &repo.0, "main")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("main is no longer checked out"), "{error}");
 }
 
 #[test]
@@ -93,7 +110,7 @@ fn a_request_needs_the_latest_commit_on_the_remote() {
         "{error}"
     );
     repo.git(&["push", "origin", "main"]);
-    assert!(remote_branch(&Host::Local, &repo.0).is_ok());
+    assert!(remote_branch(&Host::Local, &repo.0, "main").is_ok());
 
     // The remote moved on after the last fetch: the local commit is no longer its tip.
     let other = Repo::new();
@@ -174,7 +191,7 @@ fn hosting_selector_is_bound_to_the_git_remote_and_excludes_credentials() {
 #[test]
 fn a_local_remote_has_no_hosting_repository() {
     let (repo, _remote) = published();
-    let error = published_branch(&Host::Local, &repo.0)
+    let error = published_branch(&Host::Local, &repo.0, "main")
         .unwrap_err()
         .to_string();
     assert!(

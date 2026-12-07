@@ -44,11 +44,14 @@ impl GitPanel {
         ) else {
             return;
         };
-        let Some(Action::Push { remote, publish }) = state.push_action() else {
+        let Some(push) = state.push_action() else {
             return;
         };
-        let base = request_base(state.base.as_deref(), &remote);
-        let push = push_first.then_some(Action::Push { remote, publish });
+        let Action::Push { remote, .. } = &push else {
+            return;
+        };
+        let base = request_base(state.base.as_deref(), remote);
+        let push = push_first.then_some(push);
         let hint = request_hint(&branch, push.as_ref());
         let prefill = self.pull_requests.read(cx).prefill(&target, base, cx);
         let (git, requests) = (self.git.clone(), self.pull_requests.clone());
@@ -65,7 +68,14 @@ impl GitPanel {
                 cx.update(|window, cx| {
                     pull_request_dialog::open(hint, &draft, window, cx, move |draft, _, cx| {
                         requests.update(cx, |requests, cx| {
-                            requests.open(git.clone(), target.clone(), draft, push.clone(), cx)
+                            requests.open(
+                                git.clone(),
+                                target.clone(),
+                                branch.clone(),
+                                draft,
+                                push.clone(),
+                                cx,
+                            )
                         });
                     });
                 })
@@ -126,6 +136,7 @@ fn request_hint(branch: &str, push: Option<&Action>) -> String {
         Some(Action::Push {
             remote,
             publish: true,
+            ..
         }) => {
             format!("Hive publishes {branch} to {remote} first, then opens its request {SIGN_IN}.")
         }
@@ -165,6 +176,7 @@ mod tests {
         let push = |publish| Action::Push {
             remote: "origin".into(),
             publish,
+            branch: "feature".into(),
         };
         assert!(
             request_hint("feature", Some(&push(true)))

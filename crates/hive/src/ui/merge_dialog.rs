@@ -58,7 +58,7 @@ pub(crate) fn open(git: Entity<Git>, window: &mut Window, cx: &mut App) {
     let message = cx.new(|cx| InputState::new(window, cx).placeholder("Git's standard message"));
     let references = sources.references;
     window.open_alert_dialog(cx, move |dialog, _, cx| {
-        let (git, target) = (git.clone(), target.clone());
+        let (git, target, branch) = (git.clone(), target.clone(), into.clone());
         let (source, mode, message) = (source.clone(), mode.clone(), message.clone());
         let references = references.clone();
         let chosen = selected(&source, &references, cx);
@@ -105,6 +105,7 @@ pub(crate) fn open(git: Entity<Git>, window: &mut Window, cx: &mut App) {
                             from,
                             mode: selected_mode(&mode, cx),
                             message: message.read(cx).value().to_string(),
+                            branch: branch.clone(),
                         };
                         git.update(cx, |g, cx| g.perform_at(target.clone(), action, cx));
                         true

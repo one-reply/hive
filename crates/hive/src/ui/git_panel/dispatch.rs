@@ -68,7 +68,10 @@ impl GitPanel {
     }
 
     fn commit_and_push(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Action::Push { remote, publish }) = self.git.read(cx).push_action() else {
+        let Some(Action::Push {
+            remote, publish, ..
+        }) = self.git.read(cx).push_action()
+        else {
             return;
         };
         let description = format!(
@@ -100,20 +103,16 @@ impl GitPanel {
     /// Pushes to the upstream, or publishes the branch under its own name once the user
     /// confirms where to; publishing a branch that tracks another name moves its upstream.
     fn push(&self, publish: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.git.read(cx);
-        let Some(Action::Push { remote, .. }) = state.push_action() else {
-            return;
-        };
-        let Some(branch) = state
-            .status
-            .as_ref()
-            .and_then(|status| status.branch.as_ref())
-        else {
+        let Some(Action::Push { remote, branch, .. }) = self.git.read(cx).push_action() else {
             return;
         };
         let description =
             format!("{branch} will be pushed to {remote} and start tracking {remote}/{branch}.");
-        let action = Action::Push { remote, publish };
+        let action = Action::Push {
+            remote,
+            publish,
+            branch,
+        };
         if publish {
             git_controls::confirm(
                 self.git.clone(),
@@ -146,6 +145,7 @@ impl GitPanel {
             Some(Action::Push {
                 remote,
                 publish: false,
+                ..
             }) => Some(remote),
             _ => None,
         }
@@ -226,7 +226,10 @@ impl GitPanel {
             .is_some_and(|status| status.tracked_upstream().is_some());
         git_controls::confirm(
             self.git.clone(),
-            Action::Rebase { onto: base.clone() },
+            Action::Rebase {
+                onto: base.clone(),
+                branch: branch.clone(),
+            },
             git_controls::Confirmation {
                 title: "Rebase Branch",
                 description: rebase_warning(&branch, &base, published),

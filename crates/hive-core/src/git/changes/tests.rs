@@ -518,6 +518,7 @@ fn remote_publish_fetch_pull_and_divergence() {
         .action(Action::Push {
             remote: "origin".into(),
             publish: true,
+            branch: "main".into(),
         })
         .unwrap();
     assert_eq!(
@@ -552,6 +553,7 @@ fn remote_publish_fetch_pull_and_divergence() {
             .action(Action::Push {
                 remote: "origin".into(),
                 publish: false,
+                branch: "main".into(),
             })
             .unwrap(),
         Some(Synced::Pushed {
@@ -576,6 +578,7 @@ fn remote_publish_fetch_pull_and_divergence() {
         .action(Action::Push {
             remote: "origin".into(),
             publish: false,
+            branch: "main".into(),
         })
         .unwrap();
     assert_eq!(
@@ -589,7 +592,8 @@ fn remote_publish_fetch_pull_and_divergence() {
     assert!(
         repo.action(Action::Push {
             remote: "origin".into(),
-            publish: false
+            publish: false,
+            branch: "main".into(),
         })
         .is_err()
     );
@@ -700,10 +704,12 @@ fn every_action_that_runs_hooks_or_asks_a_remote_can_be_stopped() {
         },
         Action::Rebase {
             onto: "refs/remotes/origin/main".into(),
+            branch: "main".into(),
         },
         Action::Push {
             remote: origin(),
             publish: false,
+            branch: "main".into(),
         },
     ];
     for action in slow {

@@ -79,6 +79,7 @@ fn a_branch_that_tracks_another_name_is_never_pushed_there() {
     let push = Action::Push {
         remote: "origin".into(),
         publish: false,
+        branch: "topic".into(),
     };
 
     for error in [repo.action(sync()), repo.action(push)].map(Result::unwrap_err) {
@@ -96,6 +97,7 @@ fn a_branch_that_tracks_another_name_is_never_pushed_there() {
         .action(Action::Push {
             remote: "origin".into(),
             publish: true,
+            branch: "topic".into(),
         })
         .unwrap();
     assert_eq!(
@@ -107,6 +109,24 @@ fn a_branch_that_tracks_another_name_is_never_pushed_there() {
     assert_eq!(head(&repo), remote.git(&["rev-parse", "topic"]));
     assert_eq!(remote.git(&["rev-parse", "develop"]), develop);
     assert_eq!(repo.action(sync()).unwrap(), synced(0, 0));
+}
+
+#[test]
+fn a_publish_confirmed_for_another_branch_pushes_nothing() {
+    let (repo, remote) = published();
+    // An agent switched the worktree while the user read the confirmation for `main`.
+    repo.git(&["switch", "-c", "feature"]);
+    repo.write("feature", "feature\n");
+    repo.commit();
+    let publish = Action::Push {
+        remote: "origin".into(),
+        publish: true,
+        branch: "main".into(),
+    };
+
+    let error = repo.action(publish).unwrap_err().to_string();
+    assert!(error.contains("main is no longer checked out"), "{error}");
+    assert!(remote.git(&["branch", "--list", "feature"]).is_empty());
 }
 
 #[test]
@@ -190,6 +210,7 @@ fn a_branch_whose_upstream_was_pruned_is_unpublished_until_it_is_published_again
     let publish = Action::Push {
         remote: "origin".into(),
         publish: true,
+        branch: "feature".into(),
     };
     assert_eq!(
         repo.action(publish).unwrap(),
@@ -220,6 +241,7 @@ fn the_first_commit_of_a_cloned_empty_repository_is_published_not_pushed() {
     let publish = Action::Push {
         remote: "origin".into(),
         publish: true,
+        branch: "main".into(),
     };
     repo.action(publish).unwrap();
     assert_eq!(head(&repo), remote.git(&["rev-parse", "main"]));
@@ -255,6 +277,7 @@ fn sync_pauses_on_a_conflict_without_pushing_and_a_plain_push_finishes_it() {
         repo.action(Action::Push {
             remote: "origin".into(),
             publish: false,
+            branch: "main".into(),
         })
         .unwrap(),
         Some(Synced::Pushed {

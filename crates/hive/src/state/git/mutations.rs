@@ -27,7 +27,7 @@ fn committed_message<'a>(
 impl Git {
     pub(crate) fn push_action(&self) -> Option<Action> {
         let status = self.status.as_ref()?;
-        status.branch.as_ref()?;
+        let branch = status.branch.clone()?;
         // An upstream whose remote-tracking ref is gone has nothing to push to until the
         // branch is published again; Git counts no commits ahead of it either.
         let publish = status.tracked_upstream().is_none();
@@ -39,6 +39,7 @@ impl Git {
         Some(Action::Push {
             remote: remote.clone(),
             publish,
+            branch,
         })
     }
 
@@ -199,7 +200,9 @@ mod tests {
             let mut publishes = |status: &Status| {
                 git.status = Some(status.clone());
                 match git.push_action() {
-                    Some(Action::Push { remote, publish }) if remote == "origin" => publish,
+                    Some(Action::Push {
+                        remote, publish, ..
+                    }) if remote == "origin" => publish,
                     other => panic!("unexpected push action: {other:?}"),
                 }
             };
