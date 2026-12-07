@@ -4,6 +4,8 @@ pub(crate) mod agent_logo;
 pub mod app_menu;
 pub(crate) mod code_reference;
 pub(crate) mod conflict_panel;
+#[cfg(test)]
+mod control_motion_tests;
 pub(crate) mod count;
 pub(crate) mod destructive;
 mod dialog;

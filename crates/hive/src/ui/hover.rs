@@ -99,7 +99,7 @@ impl Hover {
 /// The channels are mixed as red, green and blue. Mixing hue, saturation and lightness
 /// instead turns the hue on its way from a gray to a color, so a gray border would flash
 /// through unrelated colors before it reached the accent.
-fn mix_colors(idle: Hsla, hovered: Hsla, progress: f32) -> Hsla {
+pub(crate) fn mix_colors(idle: Hsla, hovered: Hsla, progress: f32) -> Hsla {
     // A transparent end fades in alpha only; mixing its black channels would dim the
     // color on the way.
     let idle = if idle.a == 0. {

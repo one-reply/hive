@@ -6,9 +6,11 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::ui::list_motion::{Moved, moved_item};
 use gpui_kit::base::ResizeHandleContext;
+use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockArea, DockAreaRenderer, DockContext, DockSkin, DragPanel,
@@ -29,6 +31,8 @@ const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
 const CLOSE_BUTTON_PULL: Pixels = px(8.);
 /// Width of the left border gpui-component draws on every `Tab`, the first one included.
 const FIRST_TAB_BORDER: Pixels = px(1.);
+/// How long a tab's selected background and border take to fade in or out.
+const TAB_SELECTION_FADE: Duration = Duration::from_millis(180);
 
 /// `DockSkin` with Hive's own tab bar. Build it with [`CenterDock::dock_area`].
 pub(super) struct CenterDock {
@@ -330,6 +334,14 @@ impl CenterTabs {
                 this.suffix(render_close_button(group, ix, panel_id, cx))
             })
             .selected(selected)
+            // Keyed by panel, so closing or moving a tab before it replays nothing.
+            .selection(transition(
+                (panel_id.as_u64() as usize, "tab-selection"),
+                if selected { 1.0_f32 } else { 0. },
+                Transition::new(TAB_SELECTION_FADE).ease(ease_in_out),
+                window,
+                cx,
+            ))
             .on_click({
                 let group = group.clone();
                 let last_active_ix = self.last_active_ix.clone();

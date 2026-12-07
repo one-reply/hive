@@ -1,5 +1,5 @@
 use crate::{
-    ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
+    ActiveTheme, Colorize as _, Disableable, FocusableExt, Side, Sizable, Size, StyleSized as _, StyledExt,
     ThemeStyled as _, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
@@ -7,7 +7,7 @@ use gpui::{
     RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
     px,
 };
-use gpui_base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring};
+use gpui_base::{Switch as BaseSwitch, SwitchThumb, SwitchTrack, transition};
 use std::{rc::Rc, time::Duration};
 
 /// A Switch element that can be toggled on or off.
@@ -208,22 +208,33 @@ impl RenderOnce for Switch {
             cx.theme().radius
         };
 
-        // The thumb's position is geometry, not a semantic state style: a
-        // `checked` style setting `left` outranks the instance style by the
-        // documented precedence, which left the travel visible in one direction
-        // only. The spring owns it end to end and reverses from wherever the
-        // thumb is when the switch is toggled again mid-travel.
-        let thumb_x = spring(
-            (self.id.clone(), "thumb"),
-            if checked {
-                bg_width - bar_width - inset * 2
-            } else {
-                px(0.)
-            },
-            cx.theme().motion_tokens().spring_move,
+        // The thumb's position and the track's color are geometry and a blend,
+        // not semantic state styles: a `checked` style setting `left` outranks
+        // the instance style by the documented precedence, which left the travel
+        // visible in one direction only. One fixed-duration transition (Hive
+        // patch, see `vendor/README.md`) owns both end to end and reverses from
+        // wherever it is when the switch is toggled again mid-travel.
+        let on = transition(
+            (self.id.clone(), "on"),
+            if checked { 1.0_f32 } else { 0. },
+            cx.theme().motion_tokens().move_transition(),
             window,
             cx,
         );
+        let thumb_x = (bg_width - bar_width - inset * 2) * on;
+        // Oklab has no hue to turn, so the blend never passes through a third color.
+        let track_bg = if on <= 0. {
+            unchecked_bg
+        } else if on >= 1. {
+            checked_bg
+        } else {
+            // Mid-travel the ends blend as solid colors; at rest a gradient token
+            // shows as itself.
+            let checked_color = self.color.unwrap_or(cx.theme().tokens.primary.color);
+            checked_color
+                .mix_oklab(cx.theme().tokens.switch.color, on)
+                .into()
+        };
 
         div().refine_style(&self.style).child(
             BaseSwitch::new(self.id.clone())
@@ -270,12 +281,8 @@ impl RenderOnce for Switch {
                         .border_1()
                         .border_color(cx.theme().transparent)
                         .p(inset - px(1.))
-                        .when(!checked, |this| this.bg(unchecked_bg))
-                        .styles(|styles| {
-                            styles
-                                .checked(|style| style.bg(checked_bg))
-                                .disabled(|style| style.bg(disabled_bg))
-                        })
+                        .bg(track_bg)
+                        .styles(|styles| styles.disabled(|style| style.bg(disabled_bg)))
                         // The ring hugs the track, not the row, so the label
                         // stays outside it.
                         .when(is_focused && self.focus_ring_enabled, |this| {

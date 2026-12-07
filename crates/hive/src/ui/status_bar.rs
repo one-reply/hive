@@ -2,8 +2,7 @@
 //! provider limits, the controls of the file on screen and workspace controls.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::animation::Lerp as _;
-use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::base::motion::{Transition, TransitionId, transition};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
@@ -18,7 +17,7 @@ use crate::state::keep_awake::KeepAwake;
 use crate::state::store::Store;
 use crate::state::usage::Usage;
 use crate::ui::editor_panel::{EditorPanel, status as file_status};
-use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
+use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, mix_colors};
 use crate::ui::hover_card::hover_card;
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::workspace::{PipelinesOverview, TogglePipelines, Workspace};
@@ -115,11 +114,15 @@ impl StatusBarView {
             cx,
         );
         let theme = cx.theme();
-        let color = theme
-            .muted_foreground
-            .opacity(INACTIVE_ICON_OPACITY)
-            .lerp(&theme.foreground, on)
-            .lerp(&theme.success, held);
+        let color = mix_colors(
+            mix_colors(
+                theme.muted_foreground.opacity(INACTIVE_ICON_OPACITY),
+                theme.foreground,
+                on,
+            ),
+            theme.success,
+            held,
+        );
         let hover = Hover::new("keep-awake", window, cx);
         let store = self.store.clone();
         Button::new("keep-awake")
@@ -173,12 +176,40 @@ fn vendor_title(vendor: Vendor) -> Div {
         .child(div().font_weight(FontWeight::SEMIBOLD).child(vendor.name()))
 }
 
-fn level_color(level: UsageLevel, cx: &App) -> Hsla {
+/// The color of a limit's level, blending into the next one when the level changes, in step
+/// with the bar's own fill.
+fn level_color(
+    id: impl Into<TransitionId>,
+    level: UsageLevel,
+    window: &mut Window,
+    cx: &mut App,
+) -> Hsla {
+    let position = transition(
+        id,
+        level_position(level),
+        cx.theme().motion_tokens().move_transition(),
+        window,
+        cx,
+    );
     let theme = cx.theme();
+    level_ramp(position, [theme.success, theme.warning, theme.danger])
+}
+
+fn level_position(level: UsageLevel) -> f32 {
     match level {
-        UsageLevel::Ok => theme.success,
-        UsageLevel::Warning => theme.warning,
-        UsageLevel::Critical => theme.danger,
+        UsageLevel::Ok => 0.,
+        UsageLevel::Warning => 1.,
+        UsageLevel::Critical => 2.,
+    }
+}
+
+/// The color at `position` along ok → warning → critical. A jump from ok to critical passes
+/// through the warning color, as the levels themselves do.
+fn level_ramp(position: f32, [ok, warning, critical]: [Hsla; 3]) -> Hsla {
+    if position <= 1. {
+        mix_colors(ok, warning, position)
+    } else {
+        mix_colors(warning, critical, position - 1.)
     }
 }
 
@@ -191,7 +222,12 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
             .with_size(BAR_HEIGHT)
             .w(BAR_WIDTH)
             .value(binding.remaining_percent() as f32)
-            .color(level_color(binding.level(), cx))
+            .color(level_color(
+                (provider.vendor.name(), "usage-level"),
+                binding.level(),
+                window,
+                cx,
+            ))
             .into_any_element()
     } else {
         // An unavailable limit has no numeric value to announce as zero remaining.
@@ -236,7 +272,7 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
         ("usage-card", ix),
         Anchor::BottomLeft,
         trigger,
-        move |_, _, cx| usage_card(&provider, cx).p_3(),
+        move |_, window, cx| usage_card(&provider, window, cx).p_3(),
         window,
         cx,
     )
@@ -249,7 +285,7 @@ fn available_window(provider: &Provider) -> Option<&UsageWindow> {
     usage::binding_window(&provider.windows)
 }
 
-fn usage_card(provider: &Provider, cx: &App) -> Div {
+fn usage_card(provider: &Provider, window: &mut Window, cx: &mut App) -> Div {
     let card = v_flex()
         .w(CARD_WIDTH)
         .gap_3()
@@ -265,34 +301,33 @@ fn usage_card(provider: &Provider, cx: &App) -> Div {
             .windows
             .iter()
             .enumerate()
-            .map(|(ix, w)| window_details(ix, w, cx)),
+            .map(|(ix, limit)| window_details(ix, limit, window, cx)),
     )
 }
 
-fn window_details(ix: usize, window: &UsageWindow, cx: &App) -> Div {
-    let reset = window
+fn window_details(ix: usize, limit: &UsageWindow, window: &mut Window, cx: &mut App) -> Div {
+    let reset = limit
         .resets_at
-        .map(|t| {
-            format!(
-                "{:.0}% used · resets in {}",
-                window.percent,
-                usage::until(t)
-            )
-        })
-        .unwrap_or_else(|| format!("{:.0}% used", window.percent));
+        .map(|t| format!("{:.0}% used · resets in {}", limit.percent, usage::until(t)))
+        .unwrap_or_else(|| format!("{:.0}% used", limit.percent));
     v_flex()
         .gap_1()
         .child(
             h_flex()
                 .justify_between()
-                .child(div().font_weight(FontWeight::MEDIUM).child(window.label))
-                .child(format!("{:.0}% left", window.remaining_percent())),
+                .child(div().font_weight(FontWeight::MEDIUM).child(limit.label))
+                .child(format!("{:.0}% left", limit.remaining_percent())),
         )
         .child(
             Progress::new(("usage-card-bar", ix))
                 .small()
-                .value(window.remaining_percent() as f32)
-                .color(level_color(window.level(), cx)),
+                .value(limit.remaining_percent() as f32)
+                .color(level_color(
+                    (ix, "usage-card-level"),
+                    limit.level(),
+                    window,
+                    cx,
+                )),
         )
         .child(
             div()
@@ -378,7 +413,25 @@ impl Render for StatusBarView {
 
 #[cfg(test)]
 mod tests {
-    use super::{available_window, keep_awake_tooltip};
+    use super::{available_window, keep_awake_tooltip, level_position, level_ramp};
+    use crate::ui::hover::mix_colors;
+    use gpui_kit::hsla;
+    use hive_core::usage::UsageLevel;
+
+    #[test]
+    fn a_usage_bar_rests_on_its_level_color_and_blends_between_levels() {
+        let (ok, warning, critical) = (
+            hsla(0.35, 0.6, 0.45, 1.),
+            hsla(0.1, 0.9, 0.5, 1.),
+            hsla(0., 0.8, 0.5, 1.),
+        );
+        let ramp = |level| level_ramp(level, [ok, warning, critical]);
+        assert_eq!(ramp(level_position(UsageLevel::Ok)), ok);
+        assert_eq!(ramp(level_position(UsageLevel::Warning)), warning);
+        assert_eq!(ramp(level_position(UsageLevel::Critical)), critical);
+        assert_eq!(ramp(0.5), mix_colors(ok, warning, 0.5));
+        assert_eq!(ramp(1.5), mix_colors(warning, critical, 0.5));
+    }
 
     #[test]
     fn keep_awake_tooltip_names_each_state() {
