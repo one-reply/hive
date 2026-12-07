@@ -126,7 +126,10 @@ impl FilesPanel {
             .map(|(ix, entry)| (ix, tree::path(entry.item().id.as_ref())))
             .collect();
         // Read each sibling list once, rather than scanning it for every visible row.
-        let directories: BTreeSet<_> = visible.iter().filter_map(|(_, path)| path.parent()).collect();
+        let directories: BTreeSet<_> = visible
+            .iter()
+            .filter_map(|(_, path)| path.parent())
+            .collect();
         let supported: BTreeSet<_> = directories
             .into_iter()
             .filter_map(|directory| files.listing(directory))
@@ -134,7 +137,9 @@ impl FilesPanel {
             .filter(|entry| !entry.unsupported)
             .map(|entry| entry.path.as_path())
             .collect();
-        visible.retain(|(_, path)| !files.missing.contains(path) && supported.contains(path.as_path()));
+        visible.retain(|(_, path)| {
+            !files.missing.contains(path) && supported.contains(path.as_path())
+        });
         visible
     }
 
@@ -144,14 +149,24 @@ impl FilesPanel {
             self.row_scans += 1;
         }
         self.synced_cursor = tree.selected_item().map(|item| item.id.clone());
-        if tree.selected_entry().is_some_and(|entry| entry.is_disabled()) {
+        if tree
+            .selected_entry()
+            .is_some_and(|entry| entry.is_disabled())
+        {
             // A placeholder's key decodes to its parent, which is independently selectable.
             let changed = self.selection.count() > 0;
             self.selection = Selection::default();
             return changed;
         }
-        let path = self.synced_cursor.as_ref().map(|id| tree::path(id.as_ref()));
-        let visible: Vec<_> = self.selectable_rows(tree, cx).into_iter().map(|(_, path)| path).collect();
+        let path = self
+            .synced_cursor
+            .as_ref()
+            .map(|id| tree::path(id.as_ref()));
+        let visible: Vec<_> = self
+            .selectable_rows(tree, cx)
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
         self.selection.sync(&visible, path)
     }
 
@@ -162,35 +177,61 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let visible: Vec<_> = self.selectable_rows(self.tree.read(cx), cx).into_iter().map(|(_, path)| path).collect();
+        let visible: Vec<_> = self
+            .selectable_rows(self.tree.read(cx), cx)
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
         self.selection.click(path, gesture, &visible);
         let id = self.selection.cursor.as_deref().map(tree::key);
         let index = id.as_ref().and_then(|id| self.tree.read(cx).index_of(id));
         self.set_selection_cursor(index, window, cx);
     }
 
-    pub(super) fn extend_selection(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn extend_selection(
+        &mut self,
+        down: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tree = self.tree.read(cx);
         let cursor = tree.selected_index();
-        let (indices, visible): (Vec<_>, Vec<_>) = self.selectable_rows(tree, cx).into_iter().unzip();
+        let (indices, visible): (Vec<_>, Vec<_>) =
+            self.selectable_rows(tree, cx).into_iter().unzip();
         let next = if down {
-            indices.iter().position(|&ix| cursor.is_none_or(|cursor| ix > cursor))
+            indices
+                .iter()
+                .position(|&ix| cursor.is_none_or(|cursor| ix > cursor))
         } else {
-            indices.iter().rposition(|&ix| cursor.is_none_or(|cursor| ix < cursor))
+            indices
+                .iter()
+                .rposition(|&ix| cursor.is_none_or(|cursor| ix < cursor))
         };
         let Some(next) = next else { return };
-        self.selection.click(&visible[next], Gesture::Range, &visible);
+        self.selection
+            .click(&visible[next], Gesture::Range, &visible);
         let index = indices[next];
-        self.tree.update(cx, |tree, _| tree.scroll_to_item(index, ScrollStrategy::Nearest));
+        self.tree.update(cx, |tree, _| {
+            tree.scroll_to_item(index, ScrollStrategy::Nearest)
+        });
         self.set_selection_cursor(Some(index), window, cx);
     }
 
-    fn set_selection_cursor(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_selection_cursor(
+        &mut self,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tree.update(cx, |tree, cx| {
             tree.set_selected_index(index, cx);
             tree.focus(window, cx);
         });
-        self.synced_cursor = self.tree.read(cx).selected_item().map(|item| item.id.clone());
+        self.synced_cursor = self
+            .tree
+            .read(cx)
+            .selected_item()
+            .map(|item| item.id.clone());
         cx.notify();
     }
 }

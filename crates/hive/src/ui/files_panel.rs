@@ -324,9 +324,11 @@ impl Render for FilesPanel {
             .on_action(cx.listener(|this, _: &ExtendFileSelectionUp, window, cx| {
                 this.extend_selection(false, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &ExtendFileSelectionDown, window, cx| {
-                this.extend_selection(true, window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &ExtendFileSelectionDown, window, cx| {
+                    this.extend_selection(true, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &OpenSelectedFile, _, cx| {
                 if let Some(path) = this.selected(cx) {
                     let folder = this.selected_is_folder(cx);

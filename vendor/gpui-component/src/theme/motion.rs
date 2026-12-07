@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui::{Rems, rems};
-use gpui_base::{Easing, Spring};
+use gpui_base::{Easing, Spring, Transition};
 
 /// Semantic motion policy shared by styled components.
 #[derive(Clone, Debug)]
@@ -40,6 +40,14 @@ impl Default for MotionTokens {
             distance_short: rems(0.25),
             distance_medium: rems(0.5),
         }
+    }
+}
+
+impl MotionTokens {
+    /// Hive patch (see `vendor/README.md`): the fixed-duration move that replaces
+    /// `spring_move` in the controls Hive renders, so none overshoots or settles late.
+    pub fn move_transition(&self) -> Transition {
+        Transition::new(self.duration_normal).easing(self.easing_move.clone())
     }
 }
 
