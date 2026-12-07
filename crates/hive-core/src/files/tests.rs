@@ -193,6 +193,31 @@ fn recovery_roundtrip_private_permissions_corruption_and_removal() {
 }
 
 #[test]
+fn recovery_rejects_mixed_case_git_components_on_write_and_load() {
+    let f = Fixture::new();
+    let dir = f.0.join("drafts");
+    fs::create_dir(&dir).unwrap();
+    let draft = recovery::Draft {
+        host: Host::Local,
+        project: f.0.clone(),
+        root: f.0.clone(),
+        path: "nested/.GiT/config".into(),
+        base: Snapshot::parse(Path::new("base"), b"base").unwrap(),
+        text: "draft".into(),
+    };
+    assert!(matches!(
+        recovery::write(&dir, &draft.key(), &draft),
+        Err(FileError::Recovery { .. })
+    ));
+    let record = dir.join("old.json");
+    fs::write(&record, serde_json::to_vec(&draft).unwrap()).unwrap();
+    let (loaded, errors) = recovery::load(&dir);
+    assert!(loaded.is_empty());
+    assert_eq!(errors.len(), 1);
+    assert!(record.exists());
+}
+
+#[test]
 fn directory_listing_keeps_dotfiles_but_not_git_or_symlink_traversal() {
     let f = Fixture::new();
     fs::create_dir(f.0.join(".git")).unwrap();

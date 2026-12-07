@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::*;
 use hive_core::host::Host;
 use hive_core::projects::{self, Project, Target, Worktree};
+use hive_core::state::ProjectRef;
 use hive_core::worktree::{self, Removal, WorktreeError};
 
 use super::store::Store;
@@ -34,14 +35,19 @@ impl Projects {
         let mut previous = store.read(cx).state.projects.clone();
         let observer = cx.observe(store, move |this, store, cx| {
             let current = &store.read(cx).state.projects;
-            if current.len() != previous.len()
+            if *current == previous {
+                return;
+            }
+            let rescan = current.len() != previous.len()
                 || current
                     .iter()
                     .zip(&previous)
-                    .any(|(a, b)| !a.has_same_scan_settings(b))
-            {
-                previous = current.clone();
+                    .any(|(a, b)| !a.has_same_scan_settings(b));
+            previous.clone_from(current);
+            if rescan {
                 this.rescan(cx).detach();
+            } else if sync_identities(&mut this.items, &previous) {
+                cx.notify();
             }
         });
         let mut this = Self {
@@ -282,7 +288,9 @@ impl Projects {
                 if generation != this.scan_generation {
                     return;
                 }
-                let (items, errors) = merge_scans(&this.items, items);
+                let (mut items, errors) = merge_scans(&this.items, items);
+                // The picker can change identity while this scan is in flight.
+                sync_identities(&mut items, &this.store.read(cx).state.projects);
                 let retained_selection = this
                     .pending_selection
                     .as_ref()
@@ -308,6 +316,27 @@ impl Projects {
             .ok();
         })
     }
+}
+
+fn sync_identities(items: &mut [Project], refs: &[ProjectRef]) -> bool {
+    let mut changed = false;
+    for (index, project) in items.iter_mut().enumerate() {
+        // The order only differs while a scan for an added, moved or removed project is pending.
+        let same_folder = |r: &&ProjectRef| r.host == project.host && r.path == project.path;
+        if let Some(reference) = refs
+            .get(index)
+            .filter(same_folder)
+            .or_else(|| refs.iter().find(same_folder))
+            && reference.identity != project.identity
+        {
+            *project = Project {
+                worktrees: std::mem::take(&mut project.worktrees),
+                ..Project::from(reference)
+            };
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn merge_scans(
@@ -384,6 +413,67 @@ mod tests {
     use super::{Project, Selection, Target, Worktree, apply_scan, contains_target};
     use gpui_kit as gpui;
     use hive_core::{host::Host, identity::ProjectIdentity, projects::Head, state::WorktreeFilter};
+
+    #[gpui::test]
+    fn identity_changes_survive_inflight_scans_without_starting_another(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::state::store::Store;
+        use gpui_kit::AppContext as _;
+        use hive_core::state::ProjectRef;
+
+        let path =
+            std::env::temp_dir().join(format!("hive-project-identity-{}", std::process::id()));
+        hive_core::git::testing::init(&path);
+        let store = cx.new(Store::with_held_recovery);
+        store.update(cx, |store, _| {
+            store
+                .state
+                .projects
+                .push(ProjectRef::new(path.clone(), Host::Local));
+        });
+        let projects = cx.new(|cx| super::Projects::new(&store, cx));
+        cx.run_until_parked();
+
+        let generation = projects.update(cx, |projects, cx| {
+            projects.rescan(cx).detach();
+            projects.scan_generation
+        });
+        store.update(cx, |store, cx| {
+            store.update_identity(
+                &Host::Local,
+                &path,
+                |id| {
+                    id.set_color(0x123456);
+                    id.set_name("Renamed");
+                    id.set_emoji("🐝");
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        projects.update(cx, |projects, cx| {
+            assert_eq!(projects.scan_generation, generation);
+            let project = &projects.items[0];
+            assert_eq!(project.name, "Renamed");
+            assert_eq!(project.identity, store.read(cx).state.projects[0].identity);
+            assert_eq!(project.worktrees.len(), 1);
+        });
+
+        store.update(cx, |store, cx| {
+            store.update_identity(&Host::Local, &path, |id| *id = Default::default(), cx);
+        });
+        cx.run_until_parked();
+        projects.update(cx, |projects, _| {
+            assert_eq!(projects.scan_generation, generation);
+            assert_eq!(
+                projects.items[0].name,
+                path.file_name().unwrap().to_string_lossy()
+            );
+            assert!(projects.items[0].identity.is_default());
+        });
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[gpui::test]
     fn project_selection_handles_hosts_folders_and_removed_projects(cx: &mut gpui::TestAppContext) {

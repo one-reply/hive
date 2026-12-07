@@ -226,6 +226,31 @@ fn a_request_for_the_keyboard_is_spent_on_the_first_display(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_named_helpers_pane_stays_open_after_exit(cx: &mut TestAppContext) {
+    let (stage, cx) = stage(cx);
+    let (tab, panes) = open_tab(&stage, 2, Reveal::Requested, cx);
+    let helper = cx.read(|cx| panes[0].read(cx).session().clone());
+    helper.update(cx, |session, _| {
+        session.name = Some("reviewer".into());
+        let kind = hive_core::agent::AgentKind::Codex;
+        session.launched_agent = Some(kind);
+        session.resume = hive_core::agent::launch::ResumeSession::new(kind, "a1");
+        session.exited = true;
+    });
+
+    exit(&panes[0], cx);
+    cx.read(|cx| {
+        use hive_core::state::workspace::{Layout, Tab};
+        let tab = tab.read(cx);
+        assert!(tab.pane_of(helper.entity_id(), cx).is_some());
+        let Tab::Terminal { panes: Layout::Split { children, .. }, .. } = tab.snapshot(cx) else {
+            panic!("the helper and its neighbor should be saved");
+        };
+        assert!(matches!(&children[0], Layout::Leaf { value } if value.name.as_deref() == Some("reviewer") && value.resume.is_none()));
+    });
+}
+
+#[gpui::test]
 fn a_pane_that_exits_on_its_own_leaves_the_keyboard_in_the_field_being_typed_in(
     cx: &mut TestAppContext,
 ) {

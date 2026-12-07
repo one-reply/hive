@@ -45,7 +45,7 @@ pub struct TerminalView {
     session: Entity<TerminalSession>,
     focus_handle: FocusHandle,
     cwd: Option<PathBuf>,
-    /// Restored and in-place agents hand their tile back to a shell when they exit.
+    /// Restored and in-place agents may hand the tile back to a shell; named helpers keep their screen.
     shell_after_exit: bool,
     /// Keep the original shell and its scrollback alive during an in-place agent launch.
     shell: Option<Entity<TerminalSession>>,
@@ -480,8 +480,7 @@ fn option_as_meta(cx: &App) -> bool {
         .is_some_and(|app| app.store.read(cx).state.settings.option_as_meta)
 }
 
-/// A resumed conversation leaves its shell behind: when the CLI rejects the id or the user
-/// quits, the tab stays with the reason on screen instead of vanishing.
+/// A resumed conversation requests a fallback shell. A named helper keeps its own screen at exit.
 fn continues_in_shell(launch: Option<&Launch>) -> bool {
     matches!(launch, Some(Launch::Resume(_)))
 }
@@ -489,6 +488,7 @@ fn continues_in_shell(launch: Option<&Launch>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{continues_in_shell, shorten_title};
+    use gpui_kit as gpui;
     use hive_core::agent::AgentKind;
     use hive_core::agent::launch::{Launch, ResumeSession};
 
@@ -498,6 +498,39 @@ mod tests {
         assert!(continues_in_shell(Some(&Launch::Resume(session))));
         assert!(!continues_in_shell(Some(&Launch::New(AgentKind::Codex))));
         assert!(!continues_in_shell(None));
+    }
+
+    #[gpui::test]
+    fn only_a_named_resumed_helper_keeps_its_session_after_exit(cx: &mut gpui::TestAppContext) {
+        use super::{SessionEvent, TerminalSession, TerminalView};
+        use gpui_kit::AppContext as _;
+        cx.update(gpui_kit::init);
+        for name in [None, Some("reviewer")] {
+            let resume = ResumeSession::new(AgentKind::Codex, "a1").unwrap();
+            let agent = cx.new(|_| {
+                let mut session = TerminalSession::starting_for_test();
+                session.launched_agent = Some(resume.agent());
+                session.name = name.map(str::to_owned);
+                session
+            });
+            let shell = cx.new(|_| TerminalSession::starting_for_test());
+            let (view, window) = cx.add_window_view(|window, cx| {
+                let mut view = TerminalView::with_session(agent.clone(), None, window, cx);
+                view.shell_after_exit = continues_in_shell(Some(&Launch::Resume(resume)));
+                view.shell = Some(shell.clone());
+                view
+            });
+            agent.update(window, |session, cx| {
+                session.exited = true;
+                cx.emit(SessionEvent::Exited);
+            });
+            window.run_until_parked();
+            let expected = if name.is_some() { &agent } else { &shell };
+            assert_eq!(
+                view.read_with(window, |view, _| view.session.entity_id()),
+                expected.entity_id()
+            );
+        }
     }
 
     #[test]

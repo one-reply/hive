@@ -1,5 +1,5 @@
 //! File mutations are relative to opened directory handles, never symlink traversal.
-use super::{FileError, io_error, unsupported};
+use super::{FileError, io_error, safe_name, unsupported};
 use crate::host::Host;
 use rustix::{
     fd::OwnedFd,
@@ -7,7 +7,7 @@ use rustix::{
 };
 use std::os::unix::ffi::OsStrExt;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Component, Path, PathBuf},
 };
 
@@ -21,15 +21,13 @@ pub(crate) use paste::transfer;
 mod paste;
 pub use paste::{paste_entries, paste_name};
 
+fn mutable_name(name: &OsStr) -> bool {
+    safe_name(name) && !name.as_bytes().starts_with(b".hive-write-")
+}
+
 /// Turn one user-entered name into a relative entry path, without permitting traversal.
 pub fn entry_path(parent: &Path, name: &str) -> Result<PathBuf, FileError> {
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\0'])
-        || name.eq_ignore_ascii_case(".git")
-        || name.starts_with(".hive-write-")
-    {
+    if !mutable_name(OsStr::new(name)) {
         return Err(unsupported(
             Path::new(name),
             "enter one file or folder name, outside Git internals",
@@ -84,10 +82,15 @@ fn parent(host: &Host, root: &Path, path: &Path) -> Result<(OwnedFd, OsString), 
             "file operations require an absolute local worktree",
         ));
     }
-    if path.as_os_str().is_empty() || path.components().any(|part| {
-        !matches!(part, Component::Normal(name) if !name.as_bytes().eq_ignore_ascii_case(b".git") && !name.as_bytes().starts_with(b".hive-write-"))
-    }) {
-        return Err(unsupported(path, "the path must stay inside the worktree, outside Git internals"));
+    if path.as_os_str().is_empty()
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(name) if mutable_name(name)))
+    {
+        return Err(unsupported(
+            path,
+            "the path must stay inside the worktree, outside Git internals",
+        ));
     }
     let mut directory = fs::open(root, DIRECTORY_FLAGS, Mode::empty())
         .map_err(|e| io_error("open worktree", root, e.into()))?;
@@ -249,7 +252,7 @@ fn inspect_directory(
         .map_err(|e| io_error("open directory", path, e.into()))?;
     for child in directory_names(&directory, path)? {
         let child_path = path.join(&child);
-        if child.as_bytes().eq_ignore_ascii_case(b".git") {
+        if !safe_name(&child) {
             return Err(unsupported(
                 path,
                 "contains a nested Git repository; manage it separately",
@@ -286,7 +289,7 @@ pub fn delete_entry(host: &Host, root: &Path, path: &Path) -> Result<(), FileErr
     if entry_kind == FileType::Directory {
         inspect_directory(&directory, &name, &absolute, 0)?;
     }
-    remove(&directory, &name, &absolute, 0).map_err(|source| {
+    remove(&directory, &name, &absolute, MAX_DEPTH).map_err(|source| {
         if entry_kind == FileType::Directory {
             FileError::PartialDelete {
                 path: absolute,
@@ -302,15 +305,15 @@ fn remove(
     parent: &OwnedFd,
     name: &std::ffi::OsStr,
     path: &Path,
-    depth: usize,
+    remaining_depth: usize,
 ) -> Result<(), FileError> {
-    if depth >= MAX_DEPTH {
+    if remaining_depth == 0 {
         return Err(unsupported(
             path,
             "directory nesting exceeds the safe operation limit",
         ));
     }
-    if name.as_bytes().eq_ignore_ascii_case(b".git") {
+    if !safe_name(name) {
         return Err(unsupported(path, "Git internals cannot be deleted"));
     }
     let directory = kind(parent, name, path)? == FileType::Directory;
@@ -318,7 +321,7 @@ fn remove(
         let child = fs::openat(parent, name, DIRECTORY_FLAGS, Mode::empty())
             .map_err(|e| io_error("open directory", path, e.into()))?;
         for entry in directory_names(&child, path)? {
-            remove(&child, &entry, &path.join(&entry), depth + 1)?;
+            remove(&child, &entry, &path.join(&entry), remaining_depth - 1)?;
         }
     }
     fs::unlinkat(

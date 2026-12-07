@@ -577,24 +577,27 @@ impl Agents {
     }
 
     fn probes(&mut self, cx: &mut Context<Self>) -> Vec<(EntityId, Probe)> {
-        let (closed, open): (Vec<_>, Vec<_>) = std::mem::take(&mut self.watched)
-            .into_iter()
-            .partition(|watched| {
-                watched.session.upgrade().is_none_or(|session| {
-                    let session = session.read(cx);
-                    session.exited && session.remote_pty.is_none()
-                })
-            });
-        self.watched = open;
-        for watched in closed {
-            if let Some(helper) = watched.helper.filter(|_| watched.sighted.is_some()) {
-                self.tell_parent(&helper, HelperEvent::Exited, cx);
+        let mut probes = Vec::new();
+        let mut gone = Vec::new();
+        self.watched.retain_mut(|watched| {
+            let session = watched.session.upgrade();
+            if let Some(session) = &session {
+                let session = session.read(cx);
+                if !session.exited || session.remote_pty.is_some() {
+                    probes.push((watched.id, watched.probe.clone()));
+                    return true;
+                }
             }
+            if let Some(helper) = watched.helper.take().filter(|_| watched.sighted.is_some()) {
+                gone.push(helper);
+            }
+            // Keep the address of the helper's scrollback until its pane is closed.
+            session.is_some_and(|session| session.read(cx).is_named_helper())
+        });
+        for helper in gone {
+            self.tell_parent(&helper, HelperEvent::Exited, cx);
         }
-        self.watched
-            .iter()
-            .map(|watched| (watched.id, watched.probe.clone()))
-            .collect()
+        probes
     }
 
     /// Drops what belonged to an agent that left its terminal: its reports and its parent.

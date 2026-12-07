@@ -37,8 +37,8 @@ pub struct Store {
     pub state: State,
     pub(crate) notice: Option<String>,
     writer: Option<Writer>,
-    /// The data folder lock, kept for as long as `writer` may save.
-    _access: Option<Access>,
+    /// Holds the data folder lock while either state or editor drafts may be written.
+    _access: Access,
     recovery: recovery::RecoveryWriter,
     _recovery_errors: Task<()>,
     stopping: bool,
@@ -63,7 +63,7 @@ impl Store {
             state: State::default(),
             notice: None,
             writer: None,
-            _access: None,
+            _access: Access::Held,
             recovery: recovery::RecoveryWriter::held(cx.background_executor()),
             _recovery_errors: Task::ready(()),
             stopping: false,
@@ -356,12 +356,14 @@ impl Store {
         access: Access,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::start(open(loaded, access), State::save, cx)
+        let drafts = startup::keeps_drafts(&access).then(recovery_directory);
+        Self::start(open(loaded, access), drafts, State::save, cx)
     }
 
     /// `save` writes a snapshot to disk; a test passes its own to stay out of the data folder.
     fn start(
         opened: Opened,
+        drafts: Option<PathBuf>,
         save: impl Fn(&State) -> Result<(), StateError> + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -369,10 +371,9 @@ impl Store {
             state,
             notice,
             access,
-            keeps_drafts,
+            can_save,
             rewrite,
         } = opened;
-        let drafts = keeps_drafts.then(recovery_directory);
         let (recovery, recovery_errors) =
             recovery::RecoveryWriter::new(cx.background_executor(), drafts);
         let recovery_errors = cx.spawn(async move |this, cx| {
@@ -382,18 +383,18 @@ impl Store {
                 }
             }
         });
-        let Some(access) = access else {
+        if !can_save {
             return Self {
                 state,
                 notice,
                 writer: None,
-                _access: None,
+                _access: access,
                 recovery,
                 _recovery_errors: recovery_errors,
                 stopping: false,
                 _errors: None,
             };
-        };
+        }
         let (writer, errors) = Writer::with_save(cx.background_executor(), save);
         if rewrite {
             writer.submit(state.clone());
@@ -409,7 +410,7 @@ impl Store {
             state,
             notice,
             writer: Some(writer),
-            _access: Some(access),
+            _access: access,
             recovery,
             _recovery_errors: recovery_errors,
             stopping: false,

@@ -5,6 +5,7 @@ pub use access::Access;
 use crate::host::Host;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -231,7 +232,13 @@ pub fn resolve(host: &Host, root: &Path, relative: &Path) -> Result<PathBuf, Fil
 fn stays_inside(relative: &Path) -> bool {
     relative
         .components()
-        .all(|part| matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")))
+        .all(|part| matches!(part, Component::Normal(name) if safe_name(name)))
+}
+
+fn safe_name(name: &OsStr) -> bool {
+    Path::new(name).file_name() == Some(name)
+        && !name.as_encoded_bytes().contains(&0)
+        && !name.eq_ignore_ascii_case(".git")
 }
 
 fn outside_worktree(relative: &Path) -> FileError {

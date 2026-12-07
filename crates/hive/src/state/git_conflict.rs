@@ -57,7 +57,7 @@ pub(crate) struct GitConflict {
     content: Option<Content>,
     /// Changes whenever `content` does, so a panel can skip reloading its widget.
     generation: u64,
-    /// Why the last resolution was not written.
+    /// Why the last resolution could not be saved or staged.
     pub error: Option<String>,
     pub loading: bool,
     saving: bool,
@@ -200,8 +200,15 @@ impl GitConflict {
     pub fn mark_resolved(&mut self, cx: &mut Context<Self>) {
         let target = self.request.target.clone();
         let action = Action::Stage(vec![self.request.path.clone()]);
-        self.git
+        let started = self
+            .git
             .update(cx, |git, cx| git.perform_at(target, action, cx));
+        self.error = (!started).then(|| {
+            tracing::warn!(path = %self.request.path, "conflict staging could not start");
+            "The file is saved but was not staged. Retry Mark Resolved when the worktree is ready."
+                .into()
+        });
+        cx.notify();
     }
 
     fn set_content(&mut self, content: Content) {
@@ -217,7 +224,7 @@ impl GitConflict {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{Content, GitConflict};
     use crate::state::{
         git::{ConflictRequest, Git},
@@ -234,14 +241,14 @@ mod tests {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     /// A repository where merging `feature` into `main` left `a.txt` unmerged.
-    struct Fixture(PathBuf);
+    pub(in crate::state) struct Fixture(PathBuf);
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
     impl Fixture {
-        fn new(base: &str, ours: &str, theirs: &str) -> Self {
+        pub(in crate::state) fn new(base: &str, ours: &str, theirs: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "hive-conflict-{}-{}",
                 std::process::id(),
@@ -276,7 +283,7 @@ mod tests {
         fn read(&self) -> String {
             std::fs::read_to_string(self.0.join("a.txt")).unwrap()
         }
-        fn request(&self) -> ConflictRequest {
+        pub(in crate::state) fn request(&self) -> ConflictRequest {
             ConflictRequest {
                 target: Target {
                     host: Host::Local,

@@ -4,7 +4,7 @@
 //! records `<config>/sessions/<pid>.json` for every interactive process, Codex writes each
 //! thread to a rollout that names its directory and client, and Antigravity keeps the latest
 //! conversation of each workspace in one cache file.
-mod codex;
+pub(crate) mod codex;
 mod discovery;
 pub mod history;
 #[cfg(feature = "desktop")]

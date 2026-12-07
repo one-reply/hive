@@ -33,7 +33,8 @@ impl Access {
         Self::acquire_in(&hive_dir())
     }
 
-    fn acquire_in(dir: &Path) -> Self {
+    /// Blocking: lock the given data folder without waiting.
+    pub fn acquire_in(dir: &Path) -> Self {
         let path = dir.join(LOCK_FILE);
         let file = fs::create_dir_all(dir).and_then(|()| {
             OpenOptions::new()

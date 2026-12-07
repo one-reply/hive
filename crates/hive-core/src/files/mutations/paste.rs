@@ -10,7 +10,7 @@ use rustix::{
     fs::{self, AtFlags, FileType, Mode, OFlags},
     io::Errno,
 };
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -46,13 +46,15 @@ pub fn paste_name(name: &str, directory: bool, attempt: usize) -> String {
 /// and Unicode form) is pasted as the next free [`paste_name`]. An entry that fails is removed
 /// again, while entries pasted before it stay and the error says how many there are. Folders
 /// containing a Git repository, a folder pasted inside itself, and special files (sockets,
-/// devices, FIFOs) are refused.
+/// devices, FIFOs) are refused. `progress` gets the size of each chunk of file data written
+/// or sent. SSH copies are streamed to the host.
 pub fn paste_entries(
     host: &Host,
     root: &Path,
     directory: &Path,
     sources: &[PathBuf],
     cancellation: &Cancellation,
+    mut progress: impl FnMut(usize) + Send,
 ) -> Result<Vec<PathBuf>, FileError> {
     if !host.is_local() {
         return crate::remote::transfer::upload(
@@ -61,7 +63,7 @@ pub fn paste_entries(
             directory,
             sources,
             cancellation,
-            |_| {},
+            progress,
         );
     }
     let destination = open_destination(host, root, directory)?;
@@ -75,7 +77,7 @@ pub fn paste_entries(
     };
     let mut pasted = Vec::with_capacity(sources.len());
     for source in sources {
-        match paste_one(source, &folder, cancellation) {
+        match paste_one(source, &folder, cancellation, &mut progress) {
             Ok(name) => pasted.push(directory.join(name)),
             Err(error) if pasted.is_empty() => return Err(error),
             Err(error) => {
@@ -119,7 +121,8 @@ fn paste_one(
     source: &Path,
     folder: &Folder,
     cancellation: &Cancellation,
-) -> Result<String, FileError> {
+    progress: &mut dyn FnMut(usize),
+) -> Result<OsString, FileError> {
     check_cancelled(source, cancellation)?;
     if !source.is_absolute() {
         return Err(unsupported(source, "a pasted path must be absolute"));
@@ -151,34 +154,38 @@ fn paste_one(
             ));
         }
     }
-    for attempt in 0..MAX_ATTEMPTS {
-        let candidate = paste_name(name, directory, attempt);
-        let target = folder.path.join(&candidate);
-        // The volume decides what is taken: a listing would miss an entry created a moment
-        // ago and the volume's own rules for case and Unicode form.
-        let created = match entry.create(folder.handle, OsStr::new(&candidate)) {
-            Ok(created) => created,
-            Err(Errno::EXIST) => continue,
-            Err(error) => return Err(io_error("create", &target, error.into())),
-        };
-        if let Err(error) = entry.fill(created, source, &target, 0, cancellation) {
-            discard(folder.handle, &candidate, &target);
-            return Err(error);
-        }
-        return Ok(candidate);
-    }
-    Err(unsupported(
-        source,
-        "too many copies with this name already exist in the folder",
-    ))
+    let target = folder.path.join(name);
+    transfer::staged(
+        folder.handle,
+        folder.path,
+        OsStr::new(name),
+        |error| io_error("paste", &target, error),
+        || {
+            unsupported(
+                source,
+                "too many copies with this name already exist in the folder",
+            )
+        },
+        |stage, restricted| {
+            let created = entry
+                .create(stage, OsStr::new("entry"))
+                .map_err(|error| io_error("create", &target, error.into()))?;
+            let mut copy = Copy {
+                cancellation,
+                progress,
+                restricted,
+            };
+            entry.fill(created, source, &target, 0, &mut copy)?;
+            check_cancelled(source, cancellation)?;
+            Ok(directory)
+        },
+    )
 }
 
-/// Remove an entry this paste created and could not finish. Its data came from elsewhere, so a
-/// leftover is only clutter: log it rather than hide the copy error behind it.
-fn discard(folder: &OwnedFd, name: &str, path: &Path) {
-    if let Err(error) = remove(folder, OsStr::new(name), path, 0) {
-        tracing::warn!(%error, ?path, "could not remove an unfinished pasted entry");
-    }
+struct Copy<'a> {
+    cancellation: &'a Cancellation,
+    progress: &'a mut dyn FnMut(usize),
+    restricted: &'a mut Vec<OwnedFd>,
 }
 
 fn check_cancelled(path: &Path, cancellation: &Cancellation) -> Result<(), FileError> {
@@ -269,18 +276,22 @@ impl Source {
         path: &Path,
         target: &Path,
         depth: usize,
-        cancellation: &Cancellation,
+        copy: &mut Copy<'_>,
     ) -> Result<(), FileError> {
         const CREATED: &str = "files and folders are created with a handle";
         match self {
             Self::File { handle, .. } => {
-                copy_bytes(handle, created.expect(CREATED), path, target, cancellation)
+                copy_bytes(handle, created.expect(CREATED), path, target, copy)
             }
             Self::Directory { handle, mode } => {
                 let created = created.expect(CREATED);
-                copy_children(&handle, path, &created, target, depth + 1, cancellation)?;
+                copy_children(&handle, path, &created, target, depth + 1, copy)?;
                 fs::fchmod(&created, mode)
-                    .map_err(|e| io_error("set permissions", target, e.into()))
+                    .map_err(|e| io_error("set permissions", target, e.into()))?;
+                if !mode.contains(Mode::RWXU) {
+                    copy.restricted.push(created);
+                }
+                Ok(())
             }
             Self::Link(_) => Ok(()),
         }
@@ -297,7 +308,7 @@ fn copy_children(
     folder: &OwnedFd,
     target: &Path,
     depth: usize,
-    cancellation: &Cancellation,
+    copy: &mut Copy<'_>,
 ) -> Result<(), FileError> {
     if depth >= MAX_DEPTH {
         return Err(unsupported(
@@ -307,8 +318,8 @@ fn copy_children(
     }
     for name in directory_names(source, path)? {
         let (child_path, child_target) = (path.join(&name), target.join(&name));
-        check_cancelled(&child_path, cancellation)?;
-        if name.as_bytes().eq_ignore_ascii_case(b".git") {
+        check_cancelled(&child_path, copy.cancellation)?;
+        if !super::safe_name(&name) {
             return Err(unsupported(
                 path,
                 "contains a nested Git repository; copy it separately",
@@ -318,7 +329,7 @@ fn copy_children(
         let created = entry
             .create(folder, &name)
             .map_err(|e| io_error("create", &child_target, e.into()))?;
-        entry.fill(created, &child_path, &child_target, depth, cancellation)?;
+        entry.fill(created, &child_path, &child_target, depth, copy)?;
     }
     Ok(())
 }
@@ -328,13 +339,13 @@ fn copy_bytes(
     target: OwnedFd,
     path: &Path,
     target_path: &Path,
-    cancellation: &Cancellation,
+    copy: &mut Copy<'_>,
 ) -> Result<(), FileError> {
     let mut reader = std::fs::File::from(source);
     let mut writer = std::fs::File::from(target);
     let mut buffer = vec![0; COPY_BUFFER];
     loop {
-        check_cancelled(path, cancellation)?;
+        check_cancelled(path, copy.cancellation)?;
         let read = match reader.read(&mut buffer) {
             Ok(0) => return Ok(()),
             Ok(read) => read,
@@ -344,6 +355,7 @@ fn copy_bytes(
         writer
             .write_all(&buffer[..read])
             .map_err(|e| io_error("write", target_path, e))?;
+        (copy.progress)(read);
     }
 }
 

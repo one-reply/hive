@@ -126,10 +126,7 @@ fn validate(draft: &Draft, path: &Path) -> Result<(), FileError> {
     if !draft.root.is_absolute()
         || !draft.project.is_absolute()
         || draft.path.as_os_str().is_empty()
-        || draft
-            .path
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(name) if name != ".git"))
+        || !super::stays_inside(&draft.path)
         || draft.base.raw.len() > MAX_FILE_BYTES
         || draft.text.len() > MAX_FILE_BYTES * 4
         || draft.text.contains('\0')

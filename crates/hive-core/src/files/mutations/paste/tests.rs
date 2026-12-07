@@ -27,6 +27,7 @@ impl Paste {
             Path::new(directory),
             sources,
             &Cancellation::default(),
+            |_| {},
         )
     }
     fn names(&self, directory: &str) -> Vec<String> {
@@ -374,10 +375,58 @@ fn cancellation_stops_before_creating_anything() {
         Path::new(""),
         &[paste.source("a.txt")],
         &cancellation,
+        |_| {},
     );
 
     assert!(result.is_err());
     assert!(paste.names("").is_empty());
+}
+
+#[test]
+fn cancelling_after_a_read_only_subdirectory_leaves_no_visible_or_staged_copy() {
+    let paste = Paste::new();
+    let folders = [paste.source("folder/a"), paste.source("folder/b")];
+    for folder in &folders {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("file"), b"x").unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let stop = Cancellation::default();
+    let mut copied = 0;
+    let mut visible = false;
+    let result = paste_entries(
+        &Host::Local,
+        &paste.root(),
+        Path::new(""),
+        &[paste.source("folder")],
+        &stop,
+        |bytes| {
+            visible |= paste.root().join("folder").exists();
+            copied += bytes;
+            if copied == 2 {
+                stop.cancel();
+            }
+        },
+    );
+    let remaining = paste.names("");
+    for folder in folders {
+        // Leave the fixture removable even if the cancellation cleanup regresses.
+        for stale in &remaining {
+            let child = paste
+                .root()
+                .join(stale)
+                .join("entry")
+                .join(folder.file_name().unwrap());
+            if child.is_dir() {
+                fs::set_permissions(child, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(result.is_err());
+    assert_eq!(copied, 2);
+    assert!(!visible);
+    assert!(remaining.is_empty(), "{remaining:?}");
 }
 
 #[test]

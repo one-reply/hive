@@ -89,17 +89,14 @@ impl FileOperation {
                 progress,
             )
             .map(|_| Vec::new()),
-            Self::Paste { directory, sources } if !target.host.is_local() => {
-                hive_core::remote::transfer::upload(
-                    &target.host,
-                    &target.path,
-                    directory,
-                    sources,
-                    cancellation,
-                    progress,
-                )
-            }
-            Self::Paste { directory, sources } => access.paste(&target.path, directory, sources),
+            Self::Paste { directory, sources } => files::paste_entries(
+                &target.host,
+                &target.path,
+                directory,
+                sources,
+                cancellation,
+                progress,
+            ),
         }
     }
 }
@@ -114,6 +111,46 @@ impl Files {
     pub(crate) fn cancel_transfer(&self) {
         if let Some(t) = &self.transfer {
             t.cancel.cancel();
+        }
+    }
+
+    fn track_transfer(
+        &mut self,
+        operation: &FileOperation,
+        cancellation: &Arc<Cancellation>,
+        bytes: &Arc<AtomicU64>,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(
+            operation,
+            FileOperation::Paste { .. } | FileOperation::Download { .. }
+        ) {
+            let progress = cx.spawn(async |this, cx| {
+                let mut last = 0;
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    if this
+                        .update(cx, |this, cx| {
+                            if let Some(bytes) = this.transfer_bytes()
+                                && last != bytes
+                            {
+                                last = bytes;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            self.transfer = Some(Transfer {
+                cancel: cancellation.clone(),
+                bytes: bytes.clone(),
+                _progress: progress,
+            });
         }
     }
 
@@ -183,39 +220,7 @@ impl Files {
         });
         let cancellation = Arc::new(Cancellation::default());
         let bytes = Arc::new(AtomicU64::default());
-        if !target.host.is_local()
-            && matches!(
-                operation,
-                FileOperation::Paste { .. } | FileOperation::Download { .. }
-            )
-        {
-            let progress = cx.spawn(async |this, cx| {
-                let mut last = 0;
-                loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(200))
-                        .await;
-                    if this
-                        .update(cx, |this, cx| {
-                            if let Some(bytes) = this.transfer_bytes()
-                                && last != bytes
-                            {
-                                last = bytes;
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-            self.transfer = Some(Transfer {
-                cancel: cancellation.clone(),
-                bytes: bytes.clone(),
-                _progress: progress,
-            });
-        }
+        self.track_transfer(&operation, &cancellation, &bytes, cx);
         self._operation = Some(cx.spawn_in(window, async move |this, cx| {
             let (background_operation, background_target) = (operation.clone(), target.clone());
             let result = crate::state::file_io::run_with(cx.background_executor().clone(), cancellation, move |cancellation| {
@@ -350,7 +355,8 @@ fn update_saved_paths(target: &Target, operation: &FileOperation, cx: &mut App) 
 
 #[cfg(test)]
 mod tests {
-    use super::{FileOperation, lock_paths, unlock_paths};
+    use super::{FileOperation, Files, lock_paths, unlock_paths};
+    use gpui_kit as gpui;
     use hive_core::{command::Cancellation, host::Host, projects::Target};
     use std::{
         fs,
@@ -400,6 +406,69 @@ mod tests {
         );
         let delete = FileOperation::Delete("src".into());
         assert_eq!(delete.changed_path(), Some(Path::new("src")));
+    }
+
+    #[test]
+    fn cancelling_local_paste_on_progress_keeps_only_completed_entries() {
+        let temporary = TemporaryDirectory(
+            std::env::temp_dir().join(format!("hive-cancel-local-paste-{}", std::process::id())),
+        );
+        let root = temporary.0.join("worktree");
+        fs::create_dir_all(&root).unwrap();
+        let first = temporary.0.join("first");
+        fs::write(&first, "done").unwrap();
+        let source = temporary.0.join("folder");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("large"), vec![1; 512 * 1024]).unwrap();
+        let target = Target {
+            host: Host::Local,
+            project: root.clone(),
+            path: root.clone(),
+        };
+        let paste = FileOperation::Paste {
+            directory: PathBuf::new(),
+            sources: Arc::from([first, source]),
+        };
+        let cancel = Cancellation::default();
+        let mut copied = 0;
+        let result = paste.run(&target, &cancel, |bytes| {
+            copied += bytes;
+            if copied > 4 {
+                cancel.cancel();
+            }
+        });
+        assert!(matches!(
+            result,
+            Err(hive_core::files::FileError::PartialPaste {
+                pasted: 1,
+                total: 2,
+                ..
+            })
+        ));
+        assert!(copied > 4 && copied < 4 + 512 * 1024);
+        assert_eq!(fs::read(root.join("first")).unwrap(), b"done");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[gpui::test]
+    fn local_paste_shows_live_progress_and_cancel_stops_its_worker(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let files = cx.new(|cx| Files::listed_for_test(Default::default(), Default::default(), cx));
+        files.update(cx, |files, cx| {
+            files.target = Some(worktree("/project"));
+            let paste = FileOperation::Paste {
+                directory: PathBuf::new(),
+                sources: Arc::from([]),
+            };
+            let cancel = Arc::new(Cancellation::default());
+            let bytes = Arc::new(AtomicU64::default());
+            files.track_transfer(&paste, &cancel, &bytes, cx);
+            bytes.store(128, Ordering::Relaxed);
+            assert_eq!(files.transfer_bytes(), Some(128));
+            files.cancel_transfer();
+            assert!(cancel.is_cancelled());
+        });
     }
 
     fn worktree(path: &str) -> Target {

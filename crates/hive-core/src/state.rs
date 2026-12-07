@@ -81,11 +81,9 @@ impl ProjectRef {
         self.path == other.path && self.host == other.host
     }
 
-    /// Whether scanning these references would produce the same project metadata.
+    /// Whether the project and its worktree filter can reuse the same scan.
     pub fn has_same_scan_settings(&self, other: &Self) -> bool {
-        self.is_same_folder(other)
-            && self.worktrees == other.worktrees
-            && self.identity == other.identity
+        self.is_same_folder(other) && self.worktrees == other.worktrees
     }
 }
 
