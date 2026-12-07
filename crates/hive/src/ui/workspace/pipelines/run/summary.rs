@@ -1,5 +1,6 @@
 //! An inline completion notice keeps the current tab and reveals its saved reports on demand.
 use super::*;
+use crate::ui::copied::Copied;
 use gpui_kit::base::{
     MotionReveal,
     motion::{Transition, transition},
@@ -9,8 +10,6 @@ use hive_core::pipeline::{CheckTally, Report};
 const REVEAL_DURATION: Duration = Duration::from_millis(260);
 const REPORTS_UNFOLD_DURATION: Duration = Duration::from_millis(220);
 const REPORTS_MAX_HEIGHT: f32 = 12.;
-/// How long the copy button says the reports are on the clipboard.
-const COPIED_DURATION: Duration = Duration::from_millis(1500);
 
 fn check_outcome(tally: CheckTally) -> String {
     match tally.required {
@@ -78,22 +77,15 @@ impl RunView {
                 cx.notify();
             },
         );
+        let copied = Copied::new("copy-completion-reports", w, cx);
         let copy = button_with_icon(
             "copy-completion-reports",
-            if self.reports_copied.is_some() {
-                "Copied"
-            } else {
-                "Copy reports"
-            },
-            if self.reports_copied.is_some() {
-                Lucide::Check
-            } else {
-                Lucide::Copy
-            },
+            "Copy reports",
+            copied.icon(),
             ButtonLook::Outline,
             w,
             cx,
-            |view, _, cx| view.copy_reports(cx),
+            move |view, _, cx| view.copy_reports(&copied, cx),
         );
         let (title, outcome) = if run.is_test() {
             ("Testing complete", test_outcome(run))
@@ -153,19 +145,10 @@ impl RunView {
     }
 
     /// Puts every listed report on the clipboard as Markdown and says so on the button.
-    fn copy_reports(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = &self.run else {
-            return;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(reports_text(run)));
-        self.reports_copied = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(COPIED_DURATION).await;
-            let _ = view.update(cx, |view, cx| {
-                view.reports_copied = None;
-                cx.notify();
-            });
-        }));
-        cx.notify();
+    fn copy_reports(&self, copied: &Copied, cx: &mut Context<Self>) {
+        if let Some(run) = &self.run {
+            copied.copy(reports_text(run), cx);
+        }
     }
 }
 

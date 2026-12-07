@@ -334,7 +334,11 @@ fn literal_paths_unborn_unstage_discard_and_index_only_commit() {
     repo.action(Action::Unstage(vec![path.into()])).unwrap();
     assert!(repo.0.join(path).exists());
     repo.action(Action::Stage(vec![path.into()])).unwrap();
-    repo.action(Action::Commit("initial".into())).unwrap();
+    assert_eq!(
+        repo.action(Action::Commit("initial".into())).unwrap(),
+        Some(Synced::Committed),
+        "a commit confirms itself like a remote operation"
+    );
     repo.write(path, "two");
     repo.action(Action::Stage(vec![path.into()])).unwrap();
     repo.write(path, "three");
@@ -732,6 +736,7 @@ fn every_action_that_runs_hooks_or_asks_a_remote_can_be_stopped() {
 fn synced_summaries_read_naturally() {
     let origin = || "origin".to_string();
     let cases = [
+        (Synced::Committed, "Committed"),
         (
             Synced::Fetched {
                 remote: origin(),

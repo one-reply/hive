@@ -5,6 +5,7 @@
 //! again with the reason, so a close never ends without the user knowing why.
 use super::*;
 use crate::state::documents::{Documents, OpenFile, SaveBlocker};
+use crate::ui::copied::Copied;
 use gpui_kit::component::WindowExt as _;
 use std::cell::Cell;
 use std::path::Path;
@@ -274,6 +275,7 @@ pub(crate) fn recovered(
         let (copy, key) = (record.draft.text.clone(), record.key.clone());
         let [copy_hover, delete_hover] =
             ["recovery-copy", "recovery-delete"].map(|id| Hover::new(id, window, cx));
+        let copied = Copied::new("recovery-copy", window, cx);
         dialog
             .title(format!("Recovered draft · {}", record.draft.path.display()))
             .child(format!(
@@ -284,10 +286,9 @@ pub(crate) fn recovered(
             .child(
                 Button::new("recovery-copy")
                     .cursor_pointer()
+                    .icon(copied.icon())
                     .label("Copy")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                    })
+                    .on_click(move |_, _, cx| copied.copy(copy.clone(), cx))
                     .smooth_hover(ButtonLook::Ghost, &copy_hover, cx),
             )
             .child(

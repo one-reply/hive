@@ -2,10 +2,8 @@
 //! segmented control whose buttons count the commits they would move.
 use super::*;
 use crate::state::git::RemoteOperation;
-use std::time::Duration;
+use crate::ui::disclosure::lingering;
 
-/// Fade-in of the confirmation that replaces the upstream name after a remote operation.
-const SYNCED_FADE_IN: Duration = Duration::from_millis(200);
 /// The border around the segmented control (`border_1`) and the hairline between its buttons.
 const SEGMENT_LINE: Pixels = px(1.);
 
@@ -42,7 +40,12 @@ impl GitPanel {
             .map(Into::into)
             .unwrap_or_else(|| if detached { "Detached HEAD" } else { "…" }.into());
         let upstream = upstream_note(status);
+        // Per worktree, so switching worktrees does not fade one's note into another's header.
+        let note_key: SharedString = format!("git-synced-note:{:?}", state.target).into();
         let muted = cx.theme().muted_foreground;
+        // The confirmation fades out holding its text; the upstream name then fades back in.
+        let synced = lingering(note_key, synced, window, cx);
+        let upstream_in = entering("git-upstream-note", synced.is_some(), window, cx);
 
         h_flex()
             .gap_2()
@@ -73,7 +76,7 @@ impl GitPanel {
                 s.child(Tag::warning().xsmall().child("detached"))
             })
             .child(match synced {
-                Some(synced) => synced_note(synced, cx).into_any_element(),
+                Some((synced, shown)) => synced_note(synced, cx).opacity(shown).into_any_element(),
                 None => div()
                     .flex_1()
                     .min_w_0()
@@ -81,6 +84,7 @@ impl GitPanel {
                     .text_color(muted)
                     .truncate()
                     .text_right()
+                    .opacity(upstream_in)
                     .child(upstream)
                     .into_any_element(),
             })
@@ -316,7 +320,7 @@ fn upstream_note(status: Option<&Status>) -> SharedString {
 }
 
 /// What the last remote operation changed, in place of the upstream name for a few seconds.
-fn synced_note(text: SharedString, cx: &App) -> impl IntoElement {
+fn synced_note(text: SharedString, cx: &App) -> Div {
     h_flex()
         .flex_1()
         .min_w_0()
@@ -327,11 +331,6 @@ fn synced_note(text: SharedString, cx: &App) -> impl IntoElement {
         .text_color(cx.theme().success)
         .child(Icon::new(Lucide::Check).size_3())
         .child(div().min_w_0().truncate().child(text))
-        .with_animation(
-            "git-synced-note",
-            Animation::new(SYNCED_FADE_IN).with_easing(ease_in_out),
-            |note, progress| note.opacity(progress),
-        )
 }
 
 #[cfg(test)]

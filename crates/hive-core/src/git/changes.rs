@@ -114,9 +114,12 @@ impl Action {
     }
 }
 
-/// What a remote operation, a rebase or a merge changed, for a short confirmation once it finishes.
+/// What a commit, a remote operation, a rebase or a merge changed, for a short confirmation
+/// once it finishes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Synced {
+    /// Committed what was staged.
+    Committed,
     /// Fetched `remote`; `incoming` counts upstream commits not yet in HEAD, known only
     /// when the current branch tracks that remote.
     Fetched {
@@ -154,6 +157,7 @@ pub enum Synced {
 impl fmt::Display for Synced {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Committed => f.write_str("Committed"),
             Self::Fetched {
                 remote,
                 incoming: Some(0),
@@ -322,7 +326,9 @@ pub fn execute(
             }
         }
         Action::Discard { kind, paths } => kind.execute(host, cwd, paths),
-        Action::Commit(message) => commit(host, cwd, message, stop),
+        Action::Commit(message) => {
+            return commit(host, cwd, message, stop).map(|()| Some(Synced::Committed));
+        }
         Action::CommitAndPush {
             message,
             remote,

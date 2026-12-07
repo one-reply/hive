@@ -6,6 +6,7 @@ pub(crate) mod code_reference;
 pub(crate) mod conflict_panel;
 #[cfg(test)]
 mod control_motion_tests;
+pub(crate) mod copied;
 pub(crate) mod count;
 pub(crate) mod destructive;
 mod dialog;

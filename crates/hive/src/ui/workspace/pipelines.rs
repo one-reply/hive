@@ -481,7 +481,7 @@ fn button_with_size<V: 'static>(
 fn button_with_icon<V: 'static>(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    icon: Lucide,
+    icon: impl Into<Icon>,
     look: ButtonLook,
     window: &mut Window,
     cx: &mut Context<V>,
@@ -493,7 +493,7 @@ fn button_with_icon<V: 'static>(
 fn button_with_icon_and_size<V: 'static>(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    icon: Lucide,
+    icon: impl Into<Icon>,
     look: ButtonLook,
     size: ButtonSize,
     window: &mut Window,
@@ -505,7 +505,7 @@ fn button_with_icon_and_size<V: 'static>(
     Button::new(id)
         .cursor_pointer()
         .with_size(size)
-        .icon(icon)
+        .icon(icon.into())
         .label(label)
         .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
         .smooth_hover(look, &hover, cx)
