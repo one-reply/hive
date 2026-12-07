@@ -1,4 +1,5 @@
-//! Content that fades in when what a slot shows changes: a page, a section, a panel.
+//! Content that fades in when what a slot shows changes: a page, a section, a panel, a status
+//! icon.
 //!
 //! Only the incoming content moves; nothing keeps the outgoing one, so it is gone in the
 //! frame of the switch. The first content a slot shows is drawn at rest, so nothing fades
@@ -18,6 +19,18 @@ pub(crate) fn entering<K: PartialEq + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) -> f32 {
+    let fade = Transition::new(DURATION).ease(ease_out_quint());
+    entering_with(slot, key, fade, window, cx)
+}
+
+/// [`entering`] over its own `transition`: a status icon that grows in, a tint that fades out.
+pub(crate) fn entering_with<K: PartialEq + 'static>(
+    slot: impl Into<ElementId>,
+    key: K,
+    transition: Transition,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
     let slot = slot.into();
     let shown = window.use_keyed_state((slot.clone(), "shown"), cx, |_, _| None::<Shown<K>>);
     let switches = shown.update(cx, |shown, _| switches_after(shown, key));
@@ -26,7 +39,7 @@ pub(crate) fn entering<K: PartialEq + 'static>(
     }
     // A fresh presence per switch starts from nothing, however far the last one got.
     Presence::new((slot, format!("entrance-{switches}")), true)
-        .transition(Transition::new(DURATION).ease(ease_out_quint()))
+        .transition(transition)
         .sample(window, cx)
         .progress
 }
@@ -55,8 +68,9 @@ fn switches_after<K: PartialEq>(shown: &mut Option<Shown<K>>, key: K) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{DURATION, entering, switches_after};
+    use super::{DURATION, entering, entering_with, switches_after};
     use gpui_kit as gpui;
+    use gpui_kit::base::motion::Transition;
     use gpui_kit::{Context, Empty, IntoElement, Render, TestAppContext, Window, px, size};
 
     #[test]
@@ -72,13 +86,31 @@ mod tests {
     struct Slot {
         key: u8,
         entered: f32,
+        /// When set, the slot moves over this transition instead of the default fade.
+        over: Option<std::time::Duration>,
     }
 
     impl Render for Slot {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            self.entered = entering("slot", self.key, window, cx);
+            self.entered = match self.over {
+                Some(duration) => {
+                    entering_with("slot", self.key, Transition::new(duration), window, cx)
+                }
+                None => entering("slot", self.key, window, cx),
+            };
             Empty
         }
+    }
+
+    fn show(window: gpui_kit::WindowHandle<Slot>, key: u8, cx: &mut TestAppContext) -> f32 {
+        window
+            .update(cx, |slot, window, _| {
+                slot.key = key;
+                window.refresh();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window.update(cx, |slot, _, _| slot.entered).unwrap()
     }
 
     #[gpui::test]
@@ -86,17 +118,9 @@ mod tests {
         let window = cx.open_window(size(px(200.), px(200.)), |_, _| Slot {
             key: 0,
             entered: 0.,
+            over: None,
         });
-        let show = |key, cx: &mut TestAppContext| {
-            window
-                .update(cx, |slot, window, _| {
-                    slot.key = key;
-                    window.refresh();
-                })
-                .unwrap();
-            cx.run_until_parked();
-            window.update(cx, |slot, _, _| slot.entered).unwrap()
-        };
+        let show = |key, cx: &mut TestAppContext| show(window, key, cx);
         assert_eq!(show(0, cx), 1., "nothing fades in at launch");
 
         assert_eq!(show(1, cx), 0., "a switch starts from nothing");
@@ -110,5 +134,29 @@ mod tests {
 
         cx.update(|cx| cx.set_reduce_motion(true));
         assert_eq!(show(3, cx), 1., "reduced motion shows the content at once");
+    }
+
+    #[gpui::test]
+    fn a_slot_moves_over_its_own_transition(cx: &mut TestAppContext) {
+        let long = DURATION * 4;
+        let window = cx.open_window(size(px(200.), px(200.)), |_, _| Slot {
+            key: 0,
+            entered: 0.,
+            over: Some(long),
+        });
+        assert_eq!(show(window, 0, cx), 1., "the first key is drawn at rest");
+
+        assert_eq!(show(window, 1, cx), 0.);
+        cx.executor().advance_clock(DURATION * 2);
+        let middle = show(window, 1, cx);
+        assert!(
+            middle > 0. && middle < 1.,
+            "still moving past the default fade"
+        );
+        cx.executor().advance_clock(long);
+        assert_eq!(show(window, 1, cx), 1.);
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        assert_eq!(show(window, 2, cx), 1., "reduced motion lands at once");
     }
 }

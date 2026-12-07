@@ -11,6 +11,8 @@ use hive_core::agent::{AgentKind, AgentStatus};
 use super::*;
 use crate::state::agents::AgentSession;
 use crate::ui::agent_logo;
+use crate::ui::entrance::entering_with;
+use crate::ui::hover::mix_colors;
 
 const STRIP_HEIGHT: Pixels = px(24.);
 const SESSION_ROW_HEIGHT: Pixels = px(24.);
@@ -25,11 +27,29 @@ const STRIP_BACKGROUND_OPACITY: f32 = 0.03;
 const STRIP_HOVER_OPACITY: f32 = 0.07;
 const STRIP_BORDER_OPACITY: f32 = 0.06;
 const PILL_BACKGROUND_OPACITY: f32 = 0.06;
+/// A new status icon grows from this scale to its own size while it fades in, never past it.
+const ARRIVAL_SCALE: f32 = 0.85;
+const ARRIVAL_DURATION: Duration = Duration::from_millis(220);
+/// How long the card keeps the tint of an agent that just came to need the user.
+const FLASH_DURATION: Duration = Duration::from_millis(650);
+const FLASH_OPACITY: f32 = 0.12;
 
 /// The agents part of one card: its eased height (the card adds it to its own) and content.
 pub(super) struct AgentsSection {
     pub(super) height: Pixels,
     pub(super) element: Option<AnyElement>,
+    /// The status color of an agent that just came to need the user, and how much of its
+    /// tint is left, from 1 down to 0.
+    attention: Option<(Hsla, f32)>,
+}
+
+impl AgentsSection {
+    /// `color` with what is left of the attention tint laid over it.
+    pub(super) fn tinted(&self, color: Hsla) -> Hsla {
+        self.attention.map_or(color, |(accent, left)| {
+            mix_colors(color, accent.opacity(FLASH_OPACITY), left)
+        })
+    }
 }
 
 /// Where a card's agents live and where clicking one of them goes.
@@ -64,6 +84,17 @@ impl Sidebar {
             shown.update(cx, |shown, _| shown.clone_from(&live));
         }
         let sessions = shown.read(cx).clone();
+        // Sampled for every agent, folded rows included, so a card tints whichever way it shows.
+        let arrivals: Vec<(AgentStatus, f32)> = sessions
+            .iter()
+            .map(|session| {
+                let slot = ("agent-flash", session.session.as_u64() as usize);
+                let fade = Transition::new(FLASH_DURATION).ease(ease_in_out);
+                let arrived = entering_with(slot, session.status, fade, window, cx);
+                (session.status, arrived)
+            })
+            .collect();
+        let attention = flash(&arrivals).map(|(status, left)| (status_color(status, cx), left));
         let open = !live.is_empty()
             && self
                 .agents_open
@@ -87,9 +118,9 @@ impl Sidebar {
             return AgentsSection {
                 height,
                 element: None,
+                attention,
             };
         }
-        let strip_hover = Hover::new((key.clone(), "strip"), window, cx);
         // Folded rows are clipped to nothing; building them would only keep their spinners
         // asking for frames.
         let rows_shown = height > full;
@@ -115,9 +146,9 @@ impl Sidebar {
             .child(self.render_strip(
                 &sessions,
                 &(target.host.clone(), target.path.to_path_buf()),
-                &strip_hover,
                 unfolded,
                 selected,
+                window,
                 cx,
             ))
             .child(
@@ -127,13 +158,14 @@ impl Sidebar {
                     .flex_none()
                     .overflow_hidden()
                     .children(sessions.iter().zip(row_hovers).map(|(session, hover)| {
-                        render_session(session, &target, &hover, &self.working, cx)
+                        render_session(session, &target, &hover, &self.working, window, cx)
                     })),
             )
             .into_any_element();
         AgentsSection {
             height,
             element: Some(element),
+            attention,
         }
     }
 
@@ -148,11 +180,14 @@ impl Sidebar {
         &self,
         sessions: &[AgentSession],
         path: &(Host, PathBuf),
-        hover: &Hover,
         unfolded: f32,
         selected: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let strip_id =
+            SharedString::from(format!("agents-strip:{:?}:{}", path.0, path.1.display()));
+        let hover = Hover::new((ElementId::from(strip_id.clone()), "hover"), window, cx);
         let fg = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
         let status = [
@@ -173,7 +208,13 @@ impl Sidebar {
             .items_center()
             .rounded_md()
             .bg(fg.opacity(PILL_BACKGROUND_OPACITY))
-            .child(status_icon(status, &self.working, cx))
+            .child(status_icon(
+                (ElementId::from(strip_id.clone()), "status"),
+                status,
+                &self.working,
+                window,
+                cx,
+            ))
             .children(
                 sessions
                     .iter()
@@ -190,11 +231,7 @@ impl Sidebar {
             });
         let path_buf = path.clone();
         h_flex()
-            .id(SharedString::from(format!(
-                "agents-strip:{:?}:{}",
-                path.0,
-                path.1.display()
-            )))
+            .id(strip_id)
             .h(STRIP_HEIGHT)
             .flex_none()
             .mr_1p5()
@@ -206,7 +243,7 @@ impl Sidebar {
             .border_1()
             .border_color(fg.opacity(STRIP_BORDER_OPACITY))
             .hover_bg(
-                hover,
+                &hover,
                 fg.opacity(STRIP_BACKGROUND_OPACITY),
                 fg.opacity(STRIP_HOVER_OPACITY),
             )
@@ -234,6 +271,7 @@ fn render_session(
     target: &CardTarget,
     hover: &Hover,
     working: &SteppedSpinner,
+    window: &mut Window,
     cx: &mut Context<Sidebar>,
 ) -> Stateful<Div> {
     let fg = cx.theme().sidebar_foreground;
@@ -260,7 +298,13 @@ fn render_session(
         .hover_bg(hover, fg.opacity(0.), fg.opacity(STRIP_HOVER_OPACITY))
         .cursor_pointer()
         .text_size(META_TEXT)
-        .child(status_icon(session.status, working, cx))
+        .child(status_icon(
+            ("agent-status", id.as_u64() as usize),
+            session.status,
+            working,
+            window,
+            cx,
+        ))
         .child(logo(session.kind, cx))
         .when_some(session.name.clone(), |row, name| {
             row.child(
@@ -296,32 +340,56 @@ fn render_session(
         })
 }
 
-/// An agent works for minutes, so its indicator steps: a per-frame spinner would redraw the
-/// window at display rate the whole time.
-fn status_icon(status: AgentStatus, working: &SteppedSpinner, cx: &App) -> AnyElement {
+/// The icon of `status` in `slot`; a status that changes grows in and fades in over the old
+/// one. An agent works for minutes, so its indicator steps: a per-frame spinner would redraw
+/// the window at display rate the whole time.
+fn status_icon(
+    slot: impl Into<ElementId>,
+    status: AgentStatus,
+    working: &SteppedSpinner,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let grow = Transition::new(ARRIVAL_DURATION).ease(ease_out_quint());
+    let arrived = entering_with(slot, status, grow, window, cx);
+    let scale = ARRIVAL_SCALE + (1. - ARRIVAL_SCALE) * arrived;
+    let glyph = match status {
+        // The spinner turns already; a scale would replace its rotation.
+        AgentStatus::Working => None,
+        AgentStatus::WaitingInput | AgentStatus::WaitingApproval => Some(Lucide::CircleAlert),
+        AgentStatus::Done => Some(Lucide::CircleCheck),
+        AgentStatus::Failed => Some(Lucide::CircleX),
+        AgentStatus::Idle => Some(Lucide::Circle),
+    };
+    let icon = match glyph {
+        Some(glyph) => Icon::new(glyph).transform(Transformation::scale(size(scale, scale))),
+        None => working.icon(cx),
+    };
+    icon.size_3()
+        .text_color(status_color(status, cx).opacity(arrived))
+        .into_any_element()
+}
+
+fn status_color(status: AgentStatus, cx: &App) -> Hsla {
+    let theme = cx.theme();
     match status {
-        AgentStatus::Working => working
-            .icon(cx)
-            .size_3()
-            .text_color(rgb(ACTIVE_COLOR))
-            .into_any_element(),
-        AgentStatus::WaitingInput | AgentStatus::WaitingApproval => Icon::new(Lucide::CircleAlert)
-            .size_3()
-            .text_color(cx.theme().warning)
-            .into_any_element(),
-        AgentStatus::Done => Icon::new(Lucide::CircleCheck)
-            .size_3()
-            .text_color(cx.theme().success)
-            .into_any_element(),
-        AgentStatus::Failed => Icon::new(Lucide::CircleX)
-            .size_3()
-            .text_color(cx.theme().danger)
-            .into_any_element(),
-        AgentStatus::Idle => Icon::new(Lucide::Circle)
-            .size_3()
-            .text_color(cx.theme().muted_foreground)
-            .into_any_element(),
+        AgentStatus::Working => rgb(ACTIVE_COLOR).into(),
+        AgentStatus::WaitingInput | AgentStatus::WaitingApproval => theme.warning,
+        AgentStatus::Done => theme.success,
+        AgentStatus::Failed => theme.danger,
+        AgentStatus::Idle => theme.muted_foreground,
     }
+}
+
+/// The status whose tint a card shows, with how much of it is left: the agent that most
+/// recently came to need the user, while its tint lasts. `arrivals` pairs each agent's status
+/// with how far that status has arrived, from 0 to 1.
+fn flash(arrivals: &[(AgentStatus, f32)]) -> Option<(AgentStatus, f32)> {
+    arrivals
+        .iter()
+        .filter(|(status, arrived)| status.needs_attention() && *arrived < 1.)
+        .map(|&(status, arrived)| (status, 1. - arrived))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 fn logo(kind: AgentKind, cx: &App) -> impl IntoElement {
