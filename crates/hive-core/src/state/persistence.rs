@@ -373,6 +373,9 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
     if catalog_version < 8 {
         library.add_test_catalog(catalog_version);
     }
+    if catalog_version < 9 {
+        library.refresh_developer_text();
+    }
     library.sync_prompts();
     library
 }
@@ -789,6 +792,58 @@ mod tests {
         );
         saved.delete_prompt(15).unwrap();
         assert!(load(&saved).prompt(15).is_none());
+    }
+
+    #[test]
+    fn catalog_eight_gives_only_the_untouched_developer_the_ponytail_requirement() {
+        use crate::pipeline::{Lane, Library, Run};
+        let previous = include_str!("../pipeline/prompts/previous/developer-v8.md").trim_end();
+        let mut saved = Library {
+            catalog_version: 8,
+            ..Default::default()
+        };
+        saved
+            .save_prompt(Some(2), "Team developer", previous)
+            .unwrap();
+        saved.templates[2].development.prompt = None;
+        let run = Run::new(
+            1,
+            "/repo".into(),
+            "Task".into(),
+            saved.templates[0].clone(),
+            vec![Lane {
+                name: "Development".into(),
+                project: "/repo".into(),
+                ..Lane::default()
+            }],
+        )
+        .unwrap();
+        saved.runs.push(run.clone());
+        let load = |saved: &Library| {
+            let mut lost = vec![];
+            let library = pipelines(Some(serde_json::to_value(saved).unwrap()), &mut lost);
+            assert!(lost.is_empty(), "{lost:?}");
+            library
+        };
+        let updated = load(&saved);
+        let current = Library::default().prompt(2).unwrap().text.clone();
+        assert!(current.contains("Always use the `ponytail` skill"));
+        assert!(!previous.contains("Always use the `ponytail` skill"));
+        let developer = updated.prompt(2).unwrap();
+        assert_eq!(developer.name, "Team developer");
+        assert_eq!(developer.text, current);
+        assert_eq!(updated.templates[0].development.instruction, current);
+        assert_eq!(updated.templates[2], saved.templates[2]);
+        assert_eq!(updated.runs, [run]);
+        assert_eq!(load(&updated), updated);
+
+        saved
+            .save_prompt(Some(2), "Team developer", "House rules")
+            .unwrap();
+        assert_eq!(
+            load(&saved).templates[0].development.instruction,
+            "House rules"
+        );
     }
 
     #[test]
