@@ -29,11 +29,12 @@ fn key(target: &Target) -> Key {
     (target.host.clone(), target.path.clone())
 }
 
-/// Blocking: opens a request for the branch checked out at `target`, or finds the one it
+/// Blocking: opens a request for `branch`, checked out at `target`, or finds the one it
 /// already has, so asking twice never opens two.
-fn request(target: &Target, draft: &Draft) -> Result<Opened, String> {
+fn request(target: &Target, branch: &str, draft: &Draft) -> Result<Opened, String> {
     let (host, path) = (&target.host, target.path.as_path());
-    let source = pull_request::published_branch(host, path).map_err(|error| error.to_string())?;
+    let source =
+        pull_request::published_branch(host, path, branch).map_err(|error| error.to_string())?;
     let existing = pull_request::read_published(
         host,
         path,
@@ -100,18 +101,21 @@ impl PullRequests {
         })
     }
 
-    /// Opens a request for the branch checked out at `target`, after `push` when one is
-    /// given. A failed push is reported by `git` like any other; a failed request lands in
-    /// the same place, where its text can be copied.
+    /// Opens a request for `branch`, checked out at `target`, after `push` when one is given;
+    /// refused once the worktree has another branch checked out. A failed push is reported by
+    /// `git` like any other; a failed request lands in the same place, where its text can be
+    /// copied.
     pub(crate) fn open(
         &mut self,
         git: Entity<Git>,
         target: Target,
+        branch: String,
         draft: Draft,
         push: Option<Action>,
         cx: &mut Context<Self>,
     ) {
-        self.open_with(git, target, draft, push, request, cx);
+        let ask = move |target: &Target, draft: &Draft| request(target, &branch, draft);
+        self.open_with(git, target, draft, push, ask, cx);
     }
 
     /// [`PullRequests::open`] with the call to the hosting service given by the caller.

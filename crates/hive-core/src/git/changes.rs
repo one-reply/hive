@@ -51,8 +51,14 @@ pub enum Action {
     Fetch(String),
     /// Fast-forward the current branch from its configured upstream.
     Pull,
-    /// Push to the configured upstream or explicitly publish to a remote.
-    Push { remote: String, publish: bool },
+    /// Push `branch` to the configured upstream or explicitly publish it to a remote; refused
+    /// once the worktree has another branch checked out.
+    Push {
+        remote: String,
+        publish: bool,
+        #[serde(default)]
+        branch: String,
+    },
     /// Fetch the upstream's remote, replay the local commits on top of the upstream, then
     /// push them; a conflict leaves the rebase unfinished and nothing pushed.
     Sync { remote: String },
@@ -66,18 +72,25 @@ pub enum Action {
         expected: String,
         head: String,
     },
-    /// Replay the current branch on top of the branch `onto` names by its full ref, fetching
-    /// its remote first; the caller must have confirmed rewriting the branch.
-    Rebase { onto: String },
-    /// Merge the branch `from` names by its full ref into the current branch in `mode`,
-    /// fetching its remote first; a blank `message` keeps Git's. A conflict leaves the merge
-    /// unfinished.
+    /// Replay `branch`, the current branch, on top of the branch `onto` names by its full
+    /// ref, fetching its remote first; the caller must have confirmed rewriting `branch`, so
+    /// the rebase is refused once the worktree has another branch checked out.
+    Rebase {
+        onto: String,
+        #[serde(default)]
+        branch: String,
+    },
+    /// Merge the branch `from` names by its full ref into `branch`, the current branch, in
+    /// `mode`, fetching its remote first; a blank `message` keeps Git's. Refused once the
+    /// worktree has another branch checked out. A conflict leaves the merge unfinished.
     Merge {
         from: String,
         #[serde(default)]
         mode: merge::MergeMode,
         #[serde(default)]
         message: String,
+        #[serde(default)]
+        branch: String,
     },
     /// Resolve one unmerged path with a whole side, replacing the working file; the caller
     /// must have confirmed the loss of its content.
@@ -284,8 +297,12 @@ pub fn execute(
         Action::Fetch(remote) => return remote::fetch(host, cwd, remote, stop).map(Some),
         Action::DeleteRemoteBranch(deletion) => return deletion.execute(host, cwd, stop).map(Some),
         Action::Pull => return remote::pull(host, cwd, stop).map(Some),
-        Action::Push { remote, publish } => {
-            return remote::push_branch(host, cwd, remote, *publish, stop).map(Some);
+        Action::Push {
+            remote,
+            publish,
+            branch,
+        } => {
+            return remote::push_branch(host, cwd, branch, remote, *publish, stop).map(Some);
         }
         Action::Sync { remote } => return remote::sync(host, cwd, remote, stop),
         Action::CommitAndSync { message, remote } => {
@@ -306,12 +323,15 @@ pub fn execute(
         } => {
             return remote::force_push(host, cwd, remote, expected, head, stop).map(Some);
         }
-        Action::Rebase { onto } => return rebase::onto_branch(host, cwd, onto, stop),
+        Action::Rebase { onto, branch } => {
+            return rebase::onto_branch(host, cwd, branch, onto, stop);
+        }
         Action::Merge {
             from,
             mode,
             message,
-        } => return merge::from_branch(host, cwd, from, *mode, message, stop),
+            branch,
+        } => return merge::from_branch(host, cwd, branch, from, *mode, message, stop),
         Action::Stage(selected) => paths(host, cwd, &["add", "-A"], selected),
         Action::Unstage(selected) => {
             if status::read(host, cwd)?.oid.is_some() {

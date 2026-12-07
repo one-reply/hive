@@ -41,23 +41,24 @@ impl MergeMode {
     }
 }
 
-/// Blocking: merges the branch `reference` names into the current branch, fetching its
-/// remote first when it is a remote-tracking branch.
+/// Blocking: merges the branch `reference` names into `branch`, the current branch the user
+/// confirmed it for, fetching its remote first when it is a remote-tracking branch.
 ///
-/// Refused before Git changes anything on the terms a rebase is: a clean worktree on a branch
-/// with commits, and a base other than that branch. A blank `message` keeps Git's standard
+/// Refused before Git changes anything on the terms a rebase is: a clean worktree still on
+/// `branch`, with commits, and a base other than that branch. A blank `message` keeps Git's standard
 /// one ("Merge branch 'x' into y"; for a squash, the list of squashed commits). Never stashes.
 /// `None` when Git stopped on a conflict: an ordinary merge is left for [`conflicts`] to
 /// continue or abort, a squash for a plain commit once the conflicts are resolved.
 pub(super) fn from_branch(
     host: &Host,
     cwd: &Path,
+    branch: &str,
     reference: &str,
     mode: MergeMode,
     message: &str,
     stop: &Cancellation,
 ) -> Result<Option<Synced>, GitError> {
-    let (base, before) = rebase::fetched_base(host, cwd, reference, stop)?;
+    let (base, before) = rebase::fetched_base(host, cwd, branch, reference, stop)?;
     let message = message.trim();
     let mut args = vec!["merge", "--no-autostash"];
     args.extend_from_slice(mode.flags());

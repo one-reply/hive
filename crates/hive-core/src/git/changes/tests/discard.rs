@@ -40,6 +40,25 @@ fn bulk_actions_only_touch_the_confirmed_paths_and_preserve_the_index() {
 }
 
 #[test]
+fn a_file_added_with_intent_to_add_is_never_emptied() {
+    let repo = Repo::new();
+    repo.write("tracked", "base");
+    repo.commit();
+    // What an agent runs before `git diff` shows a new file.
+    repo.write("new", "agent work");
+    repo.git(&["add", "-N", "new"]);
+    let status = status::read(&Host::Local, &repo.0).unwrap();
+    let new = status.files.iter().find(|file| file.path == "new").unwrap();
+
+    assert_eq!(Discard::for_file(new), None);
+    assert!(discard(&repo, Discard::Restore, &["new"]).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.0.join("new")).unwrap(),
+        "agent work"
+    );
+}
+
+#[test]
 fn a_changed_group_aborts_the_whole_selection_before_mutation() {
     let repo = Repo::new();
     repo.write("tracked", "base");

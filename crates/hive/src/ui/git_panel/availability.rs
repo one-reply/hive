@@ -100,7 +100,10 @@ pub(super) enum PushTarget {
 impl PushTarget {
     /// Where the push `action` the worktree offers would send the branch `status` reads.
     pub(super) fn of(action: Option<&Action>, status: Option<&Status>) -> Option<Self> {
-        let Action::Push { remote, publish } = action? else {
+        let Action::Push {
+            remote, publish, ..
+        } = action?
+        else {
             return None;
         };
         if *publish {

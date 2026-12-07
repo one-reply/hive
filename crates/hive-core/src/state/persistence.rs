@@ -1157,7 +1157,7 @@ mod tests {
         fs::write(
             fixture.0.join("state.json"),
             br#"{"settings":{"theme":"neon","sidebar_width":300},
-                 "projects":[{"path":"/a","worktrees":"everything","identity":{"badge":{"kind":"hologram"}}}],
+                 "projects":[{"path":"/a","worktrees":"everything","identity":{"name":"Shop","color":15680580,"badge":{"kind":"hologram"}}}],
                  "workspace":{"projects":[{"project":"/a","layout":{"kind":"split","axis":"diagonal","children":[]}}]}}"#,
         )
         .unwrap();
@@ -1171,7 +1171,11 @@ mod tests {
             state.projects[0].worktrees,
             super::super::WorktreeFilter::Hive
         );
-        assert_eq!(state.projects[0].identity, Default::default());
+        let identity = &state.projects[0].identity;
+        // Only the badge this build cannot draw falls back; the name and color stay.
+        assert_eq!(identity.name(), Some("Shop"));
+        assert_eq!(identity.color(), Some(0xef4444));
+        assert_eq!(identity.badge(), &crate::identity::Badge::default());
         assert!(matches!(
             state.workspace.projects[0].layout,
             Some(super::super::workspace::Layout::Split {

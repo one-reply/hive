@@ -147,7 +147,10 @@ pub fn read(
     old_path: Option<&str>,
 ) -> Result<FileDiff, GitError> {
     let args = match source {
-        DiffSource::WorkingTree => vec!["diff".into()],
+        DiffSource::WorkingTree => {
+            let [config, refresh] = super::WITHOUT_INDEX_REFRESH;
+            vec![config.into(), refresh.into(), "diff".into()]
+        }
         DiffSource::Staged => vec!["diff".into(), "--cached".into()],
         DiffSource::Commit(oid) => history::commit_args(host, cwd, oid)?,
         DiffSource::Compare(base) => history::compare_args(host, cwd, base)?,

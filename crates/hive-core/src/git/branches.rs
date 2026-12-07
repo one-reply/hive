@@ -244,6 +244,17 @@ pub fn require_clean(host: &Host, cwd: &Path) -> Result<(), GitError> {
     Ok(())
 }
 
+/// Refuse an operation the user confirmed for `confirmed` once `current` is another branch:
+/// an agent in the same worktree may switch it while the confirmation is open.
+pub(crate) fn require_current(current: Option<&str>, confirmed: &str) -> Result<(), GitError> {
+    if current == Some(confirmed) {
+        return Ok(());
+    }
+    Err(GitError::Invalid(format!(
+        "{confirmed} is no longer checked out in this worktree, so nothing was done."
+    )))
+}
+
 /// Switch an existing local branch. Git enforces worktree occupancy again at execution.
 /// `stop` ends the checkout, which runs `post-checkout` and content filters.
 pub fn switch(host: &Host, cwd: &Path, name: &str, stop: &Cancellation) -> Result<(), GitError> {

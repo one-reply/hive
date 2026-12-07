@@ -53,6 +53,7 @@ impl Git {
         let Some(Action::Push {
             remote,
             publish: false,
+            ..
         }) = self.push_action()
         else {
             return None;

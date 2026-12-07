@@ -1,6 +1,7 @@
 //! Claude's session-scoped hooks. Payloads never contain prompts or tool arguments after parsing,
 //! except the path of a file a finished edit tool changed.
 use super::AgentStatus;
+use rustix::net::sockopt;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -12,6 +13,9 @@ use std::{
 
 /// A report Hive sends itself: a terminal id, a session id and a status.
 const MAX_EVENT: usize = 64 * 1024;
+/// Reports waiting for the next poll. macOS gives a local datagram socket 4 KiB, about 22
+/// reports, which agents running quick tools filled between two polls: the rest were lost.
+const RECEIVE_BUFFER: usize = 1024 * 1024;
 /// What Claude writes to a hook. `PreToolUse` and `PermissionRequest` carry the tool's input
 /// (a whole file for Write) and `PostToolUse` its output, so events run far past 64 KiB.
 /// Parsing streams over it and keeps only four short fields, so memory stays flat.
@@ -145,6 +149,9 @@ impl Server {
         let path = directory.join("e");
         let result = (|| {
             let socket = UnixDatagram::bind(&path)?;
+            if let Err(error) = sockopt::set_socket_recv_buffer_size(&socket, RECEIVE_BUFFER) {
+                tracing::warn!(%error, "hook endpoint keeps the system's receive buffer");
+            }
             socket.set_nonblocking(true)?;
             Ok(Self { socket, path })
         })();
@@ -198,6 +205,8 @@ pub fn forward(path: &Path, terminal: u64, input: impl Read) -> io::Result<()> {
     let report = read_event(input)?.for_terminal(terminal);
     let bytes = serde_json::to_vec(&report).map_err(io::Error::other)?;
     let socket = UnixDatagram::unbound()?;
+    // The send buffer is also the largest datagram it sends: 2 KiB by default on macOS.
+    sockopt::set_socket_send_buffer_size(&socket, MAX_EVENT)?;
     socket.set_write_timeout(Some(std::time::Duration::from_millis(200)))?;
     socket.send_to(&bytes, path)?;
     Ok(())
@@ -327,6 +336,33 @@ mod tests {
         let endless = std::io::repeat(b' ').take(MAX_INPUT + 1);
         assert!(forward(server.path(), 42, endless).is_err());
         assert!(server.drain().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_burst_of_reports_between_two_polls_all_arrive() {
+        let server = Server::bind().unwrap();
+        let read =
+            br#"{"session_id":"c90e-1234","hook_event_name":"PostToolUse","tool_name":"Read"}"#;
+        for _ in 0..200 {
+            forward(server.path(), 42, &read[..]).unwrap();
+        }
+        assert_eq!(server.drain().unwrap().len(), 200);
+    }
+
+    #[test]
+    fn a_report_with_a_long_path_arrives() {
+        let server = Server::bind().unwrap();
+        let path = format!("/repo/{}", "a".repeat(4000));
+        let event = serde_json::to_vec(&serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Edit",
+            "tool_input": {"file_path": path},
+        }))
+        .unwrap();
+        forward(server.path(), 42, &event[..]).unwrap();
+        let reports = server.drain().unwrap();
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].path.as_deref(), Some(Path::new(&path)));
     }
 
     #[test]
