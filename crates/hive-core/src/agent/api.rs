@@ -5,6 +5,7 @@
 //! These types are the wire format; both ends are the same binary, but unknown fields and
 //! error codes are tolerated so an app and a CLI from adjacent versions still talk.
 
+pub mod cli;
 pub mod mcp_config;
 mod pane;
 mod report;
