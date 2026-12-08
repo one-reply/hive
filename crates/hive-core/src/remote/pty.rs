@@ -14,7 +14,7 @@ use std::{
 #[cfg(feature = "remote-helper")]
 mod service;
 #[cfg(feature = "remote-helper")]
-pub use service::dispatch;
+pub use service::{dispatch, relay_socket};
 
 #[cfg(feature = "remote-helper")]
 pub(crate) fn claude_settings(id: &Id) -> io::Result<String> {
@@ -259,7 +259,19 @@ pub fn start(
     use base64::Engine as _;
     use std::os::unix::ffi::OsStrExt as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(worktree.as_os_str().as_bytes());
-    let mut args = vec!["--worktree64", &encoded];
+    // The pane's `hive agent` reaches this Hive through the relay of this name.
+    let api = match host {
+        Host::Ssh { target } => Some(crate::agent::api::relay::endpoint_name(
+            &crate::state::hive_dir(),
+            target,
+        )),
+        Host::Local => None,
+    };
+    let mut args: Vec<&str> = api
+        .iter()
+        .flat_map(|name| ["--api", name.as_str()])
+        .collect();
+    args.extend(["--worktree64", &encoded]);
     if let Some((program, arguments)) = program {
         args.push(program);
         args.extend_from_slice(arguments);

@@ -74,6 +74,10 @@ and exit with status 1; usage mistakes exit with status 2.
 `<target>` is an agent name or a numeric pane id from `list`. Every command accepts
 `--timeout <seconds>`.
 
+In a pane on an SSH host (`HIVE_PANE` is set), `hive agent` reaches the panes of that host, the
+pane that started yours and agents that wrote to you; others look unknown. `run` and `report`
+are not available there, and `start` opens the new agent on the same host.
+
 States are `Working`, `Idle`, `WaitingInput`, `WaitingApproval`, `Done` and `Failed`. Agents
 that report their state (Claude Code, Codex, OpenCode) are exact. For others `Working` and
 `Idle` are estimated from terminal output.

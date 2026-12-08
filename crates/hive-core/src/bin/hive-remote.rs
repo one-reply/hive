@@ -1,4 +1,5 @@
 //! Versioned OpenSSH entry point. Protocol replies and PTY bytes have exclusive use of stdout.
+use hive_core::agent::api;
 use hive_core::remote;
 use std::{io, process::ExitCode};
 
@@ -22,11 +23,40 @@ fn run() -> Result<u8, String> {
         Some(mode) if mode == "agent" && args.peek().is_some_and(|arg| arg == "report") => {
             remote::pipelines::dispatch(args)
         }
+        Some(mode) if mode == "agent" && args.peek().is_some_and(|arg| arg == "relay") => {
+            args.next();
+            relay(args)
+        }
         _ => Err("Unknown hive-remote command".into()),
     }
 }
 
+/// `agent relay <name>`: one per Mac and host, for as long as the Mac's SSH command lasts.
+fn relay(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<u8, String> {
+    let (Some(name), None) = (args.next(), args.next()) else {
+        return Err("expected agent relay NAME".into());
+    };
+    let socket = remote::pty::relay_socket(&name).map_err(|e| e.to_string())?;
+    api::relay::serve(&socket, io::BufReader::new(io::stdin()), io::stdout())
+        .map(|()| 0)
+        .map_err(|e| e.to_string())
+}
+
 fn main() -> ExitCode {
+    // A pane's `hive agent …` and `hive --skill`, through the `hive` launcher or `$HIVE_BIN`.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args.split_first() {
+        Some((mode, rest))
+            if mode == "agent"
+                && rest
+                    .first()
+                    .is_none_or(|arg| arg != "report" && arg != "relay") =>
+        {
+            return api::cli::run(rest);
+        }
+        Some((mode, [])) if mode == "--skill" => return api::cli::print(api::SKILL.trim_end()),
+        _ => {}
+    }
     match run() {
         Ok(code) => ExitCode::from(code),
         Err(error) => {

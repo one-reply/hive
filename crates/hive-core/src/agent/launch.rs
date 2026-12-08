@@ -130,7 +130,11 @@ impl Launch {
         host: &Host,
     ) -> Result<(&'static str, Vec<String>), LaunchError> {
         self.check_executable(host)?;
-        Ok((self.agent().executable(), self.arguments(None)?))
+        // A pane on a host calls Hive as `HIVE_PANE`, so it needs its own server as here.
+        Ok((
+            self.agent().executable(),
+            self.isolated(self.arguments(None)?),
+        ))
     }
 
     /// Selected CLI provider.
@@ -214,14 +218,16 @@ impl Launch {
         Ok(command)
     }
     fn local_arguments(&self, hook_settings: Option<&str>) -> Result<Vec<String>, LaunchError> {
-        let mut args = self.arguments(hook_settings)?;
-        // Even without our API, a shared server must not reuse another pane's MCP or env.
+        Ok(self.isolated(self.arguments(hook_settings)?))
+    }
+    /// Even without our API, a shared server must not reuse another pane's MCP or env.
+    fn isolated(&self, mut args: Vec<String>) -> Vec<String> {
         match self.agent() {
             AgentKind::Codex => args.push("--no-daemon".into()),
             AgentKind::OpenCode => args.push("--standalone".into()),
             _ => {}
         }
-        Ok(args)
+        args
     }
     fn arguments(&self, hook_settings: Option<&str>) -> Result<Vec<String>, LaunchError> {
         let mut args = match self {

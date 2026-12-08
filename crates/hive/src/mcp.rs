@@ -80,6 +80,7 @@ impl ServerHandler for Server {
         };
         let call = Call {
             from: Some(self.terminal),
+            pane: None,
             request,
         };
         let result = tokio::select! {

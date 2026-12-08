@@ -16,9 +16,11 @@ use placement::{Placement, Stage, placement};
 mod close;
 mod commands;
 mod placement;
+mod remote_calls;
 mod transcript;
 
 pub(super) use commands::{Running, Watching};
+pub(super) use remote_calls::Relays;
 
 /// What a pane opened for `hive agent` runs.
 pub(crate) enum Program {
@@ -195,9 +197,15 @@ impl Agents {
                     Ok((found, info, envelope)) => {
                         let message =
                             self.message(found.id, info, envelope, wait, deadline, incoming, cx);
-                        found
-                            .session
-                            .update(cx, |session, cx| session.queue_message(message, cx));
+                        let sender = caller.as_ref().map(|caller| caller.entity_id());
+                        found.session.update(cx, |session, cx| {
+                            if let Some(sender) = sender
+                                && !session.heard_from.contains(&sender)
+                            {
+                                session.heard_from.push(sender);
+                            }
+                            session.queue_message(message, cx);
+                        });
                         return;
                     }
                     Err(error) => Err(error),
