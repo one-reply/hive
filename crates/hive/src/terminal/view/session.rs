@@ -16,7 +16,7 @@ impl TerminalView {
                     let session = this.session.read(cx);
                     if this.shell_after_exit
                         && session.host.is_local()
-                        && !session.is_named_helper()
+                        && !session.opened_for_agents()
                     {
                         this.continue_in_shell(window, cx);
                     } else {

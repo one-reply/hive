@@ -14,8 +14,18 @@ use hive_core::agent::launch::AGENTS;
 use placement::{Placement, Stage, placement};
 
 mod close;
+mod commands;
 mod placement;
 mod transcript;
+
+pub(super) use commands::{Running, Watching};
+
+/// What a pane opened for `hive agent` runs.
+pub(crate) enum Program {
+    Agent(AgentKind),
+    /// A `hive agent run` command line.
+    Command(String),
+}
 
 /// What the workspace needs to open a named agent beside its caller.
 pub(crate) struct SpawnRequest {
@@ -23,7 +33,7 @@ pub(crate) struct SpawnRequest {
     pub(crate) caller: EntityId,
     pub(crate) host: Host,
     pub(crate) worktree: PathBuf,
-    pub(crate) kind: AgentKind,
+    pub(crate) program: Program,
     pub(crate) name: String,
     /// Open a new tab instead of splitting the caller's pane.
     pub(crate) tab: bool,
@@ -91,7 +101,24 @@ impl Agents {
         let answer = match incoming.call().request.clone() {
             Request::List => Ok(Response::Agents {
                 agents: self.infos(from, cx),
+                commands: self.commands(cx),
             }),
+            Request::Run { name, command, tab } => {
+                self.run(from, name, command, tab, incoming, cx);
+                return;
+            }
+            Request::WaitFor {
+                target,
+                text,
+                timeout_ms,
+            } => {
+                self.watch_command(&target, Some(text), timeout_ms, incoming, cx);
+                return;
+            }
+            Request::Wait { target, timeout_ms } if self.command_pane(&target, cx).is_some() => {
+                self.watch_command(&target, None, timeout_ms, incoming, cx);
+                return;
+            }
             Request::Close { target } => self.close(from, &target, cx),
             Request::Report {
                 ticket,
@@ -206,6 +233,9 @@ impl Agents {
         session: Result<Entity<TerminalSession>, String>,
         cx: &mut App,
     ) {
+        if self.command_started(name, &session, cx) {
+            return;
+        }
         let Some(index) = self
             .starts
             .iter()
@@ -292,6 +322,7 @@ impl Agents {
         for start in std::mem::take(&mut self.starts) {
             self.settle_start(start, now, cx);
         }
+        self.settle_commands(now, cx);
     }
 
     fn settle_start(&mut self, start: Starting, now: Instant, cx: &mut Context<Self>) {
@@ -473,7 +504,7 @@ impl Agents {
                     caller: id,
                     host,
                     worktree,
-                    kind,
+                    program: Program::Agent(kind),
                     name: name.to_owned(),
                     tab,
                 }));
@@ -533,7 +564,7 @@ impl Agents {
     fn readable(&self, target: &Address, cx: &App) -> Result<Entity<TerminalSession>, ApiError> {
         let found = self.find_pane(target, cx)?;
         let session = found.session.read(cx);
-        if !session.is_named_helper() && (session.exited || self.agent(found.id).is_none()) {
+        if !session.opened_for_agents() && (session.exited || self.agent(found.id).is_none()) {
             return Err(no_agent(target));
         }
         Ok(found.session)
@@ -615,6 +646,7 @@ impl Agents {
 
     fn name_taken(&self, name: &str, cx: &App) -> bool {
         self.starts.iter().any(|start| start.name == name)
+            || self.runs.iter().any(|run| run.is_named(name))
             || self.watched.iter().any(|watched| {
                 watched
                     .session

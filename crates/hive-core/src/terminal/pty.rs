@@ -25,12 +25,18 @@ const EXITING: Timer = Timer {
 #[derive(Default)]
 pub(super) struct Completion {
     closed: Mutex<bool>,
+    /// The child's exit code, once reaped; `None` before that or when a signal ended it.
+    exit_code: Mutex<Option<i32>>,
     changed: Condvar,
 }
 
 impl Completion {
     pub(super) fn is_closed(&self) -> bool {
         *self.closed.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn exit_code(&self) -> Option<i32> {
+        *self.exit_code.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(super) fn wait_until(&self, deadline: Instant) -> bool {
@@ -46,7 +52,8 @@ impl Completion {
         *closed
     }
 
-    fn finish(&self) {
+    fn finish(&self, exit_code: Option<i32>) {
+        *self.exit_code.lock().unwrap_or_else(|e| e.into_inner()) = exit_code;
         *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.changed.notify_all();
     }
@@ -258,11 +265,14 @@ impl Drop for ManagedPty {
             tracing::warn!(%error, "failed to flush closing PTY");
         }
         // Keep the PID owned until every session signal has been sent.
-        if let Err(error) = self.child.wait() {
-            tracing::error!(%error, "failed to reap PTY child");
-        }
+        let exit_code = self
+            .child
+            .wait()
+            .inspect_err(|error| tracing::error!(%error, "failed to reap PTY child"))
+            .ok()
+            .and_then(|status| status.code());
         self.events.close();
-        self.completion.finish();
+        self.completion.finish(exit_code);
     }
 }
 

@@ -181,7 +181,7 @@ impl Agents {
             caller: start.parent,
             host,
             worktree,
-            kind: start.kind,
+            program: Program::Agent(start.kind),
             name: name.to_owned(),
             tab: true,
         }));

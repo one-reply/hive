@@ -60,6 +60,9 @@ pub(crate) struct TerminalSession {
     /// The terminal whose agent opened this pane with `hive agent start`; only it may close the
     /// pane. Kept for this run only: a saved layout is no proof of who opened a pane.
     pub(crate) opener: Option<EntityId>,
+    /// The line `hive agent run` started this pane with; kept for this run only, so a restored
+    /// layout reopens the pane as a plain shell and never reruns the command.
+    pub(crate) command: Option<String>,
     /// Messages from other agents, delivered one at a time.
     inbox: VecDeque<Message>,
     inbox_task: Option<Task<()>>,
@@ -72,6 +75,15 @@ pub(crate) struct TerminalSession {
     /// Every byte written to the terminal, for tests of what a key or the input method sent.
     #[cfg(test)]
     pub(crate) written: Vec<u8>,
+}
+
+/// What a new terminal runs.
+enum Start {
+    /// The user's login shell.
+    Shell,
+    Agent(Launch),
+    /// A `hive agent run` line for `/bin/sh -c`.
+    Command(String),
 }
 
 #[derive(Default)]
@@ -127,6 +139,7 @@ impl TerminalSession {
             draft_task: None,
             name: None,
             opener: None,
+            command: None,
             inbox: VecDeque::new(),
             inbox_task: None,
             _start: Task::ready(()),
@@ -148,7 +161,21 @@ impl TerminalSession {
         connect: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::open(host, cwd, worktree, launch, connect, None, cx)
+        let start = launch.map_or(Start::Shell, Start::Agent);
+        Self::open(host, cwd, worktree, start, connect, None, cx)
+    }
+
+    /// A local pane that runs `line` with `/bin/sh -c` in the user's login environment.
+    pub(crate) fn run(
+        cwd: PathBuf,
+        worktree: Option<PathBuf>,
+        line: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let start = Start::Command(line.clone());
+        let mut session = Self::open(Host::Local, Some(cwd), worktree, start, true, None, cx);
+        session.command = Some(line);
+        session
     }
 
     /// Restore a known PTY by identity. A failed attach must never replay a command.
@@ -159,14 +186,14 @@ impl TerminalSession {
         id: hive_core::remote::pty::Id,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::open(host, cwd, worktree, None, true, Some(id), cx)
+        Self::open(host, cwd, worktree, Start::Shell, true, Some(id), cx)
     }
 
     fn open(
         host: Host,
         cwd: Option<PathBuf>,
         worktree: Option<PathBuf>,
-        launch: Option<Launch>,
+        start: Start,
         connect: bool,
         existing: Option<hive_core::remote::pty::Id>,
         cx: &mut Context<Self>,
@@ -197,7 +224,11 @@ impl TerminalSession {
         let directory = cwd.clone();
         let endpoint = AppState::get(cx).agents.read(cx).endpoint();
         let terminal_id = cx.entity_id().as_u64();
-        let launch = launch.map(Launch::with_known_session);
+        let (launch, command_line) = match start {
+            Start::Shell => (None, None),
+            Start::Agent(launch) => (Some(launch.with_known_session()), None),
+            Start::Command(line) => (None, Some(line)),
+        };
         let pipeline = matches!(launch, Some(Launch::Pipeline(_)));
         let launched_agent = launch.as_ref().map(Launch::agent);
         let resume = launch.as_ref().and_then(Launch::session).cloned();
@@ -230,6 +261,9 @@ impl TerminalSession {
             } else {
                 None
             };
+            if command_line.is_some() && remote_identity.is_some() {
+                return Err("Command panes run on this Mac only".to_owned());
+            }
             let result = if let Some(id) = remote_identity {
                 use hive_core::remote::pty;
                 let cancel = hive_core::command::Cancellation::default();
@@ -274,8 +308,11 @@ impl TerminalSession {
                         |error| tracing::warn!(%error, "hooks and hive agent need the app path"),
                     )
                     .ok();
-                let mut command = match launch {
-                    Some(launch) => {
+                let mut command = match (launch, &command_line) {
+                    (None, Some(line)) => {
+                        Host::Local.command("/bin/sh", &["-c", line], cwd.as_deref())
+                    }
+                    (Some(launch), _) => {
                         let settings = endpoint.as_ref().zip(executable.as_ref()).map(
                             |(endpoint, executable)| {
                                 hooks::settings(executable, &endpoint.hooks, terminal_id)
@@ -289,7 +326,7 @@ impl TerminalSession {
                             )
                             .map_err(|error| error.to_string())?
                     }
-                    None => Terminal::shell_command(cwd.as_deref())
+                    (None, None) => Terminal::shell_command(cwd.as_deref())
                         .map_err(|error| error.to_string())?,
                 };
                 api::clear_environment(&mut command);
@@ -420,6 +457,7 @@ impl TerminalSession {
             draft_task: None,
             name: None,
             opener: None,
+            command: None,
             inbox: VecDeque::new(),
             inbox_task: None,
             _start: start,
@@ -441,10 +479,20 @@ impl TerminalSession {
         }
     }
 
-    /// A named pane launched for an agent has only that agent's scrollback. A restored
-    /// named shell may contain the user's own output.
-    pub(crate) fn is_named_helper(&self) -> bool {
-        self.name.is_some() && self.launched_agent.is_some()
+    /// A named pane opened for an agent or a `hive agent run` command has only that program's
+    /// scrollback. A restored named shell may contain the user's own output.
+    pub(crate) fn opened_for_agents(&self) -> bool {
+        self.name.is_some() && (self.launched_agent.is_some() || self.command.is_some())
+    }
+
+    /// The exit code of a finished `hive agent run` command: `Some(None)` when a signal ended
+    /// it, `None` while it runs or until its process is reaped.
+    pub(crate) fn command_exit(&self) -> Option<Option<i32>> {
+        let SessionStatus::Ready(terminal) = &self.status else {
+            return None;
+        };
+        let control = terminal.control();
+        (self.exited && control.is_closed()).then(|| control.exit_code())
     }
 
     /// Names the pane for `hive agent`; persisted with the tile like its conversation.
