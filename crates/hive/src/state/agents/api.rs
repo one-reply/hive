@@ -15,6 +15,7 @@ use placement::{Placement, Stage, placement};
 
 mod close;
 mod placement;
+mod transcript;
 
 /// What the workspace needs to open a named agent beside its caller.
 pub(crate) struct SpawnRequest {
@@ -127,6 +128,10 @@ impl Agents {
                 }
             }
             Request::Read { target, lines } => self.read_terminal(&target, lines, cx),
+            Request::Transcript { target, last } => {
+                self.transcript(&target, last, incoming, cx);
+                return;
+            }
             Request::Interrupt { target } => self.interrupt(&target, cx),
             Request::Wait { target, timeout_ms } => match self.working_agent(&target, cx) {
                 Ok(Some(session)) => {
@@ -509,11 +514,8 @@ impl Agents {
         lines: Option<usize>,
         cx: &App,
     ) -> Result<Response, ApiError> {
-        let found = self.find_pane(target, cx)?;
-        let session = found.session.read(cx);
-        if !session.is_named_helper() && (session.exited || self.agent(found.id).is_none()) {
-            return Err(no_agent(target));
-        }
+        let session = self.readable(target, cx)?;
+        let session = session.read(cx);
         let lines = lines
             .unwrap_or(protocol::READ_LINES)
             .min(protocol::MAX_READ_LINES);
@@ -524,6 +526,17 @@ impl Agents {
                 ApiError::new(ErrorCode::NotReady, format!("{target} has not started yet"))
             })?;
         Ok(Response::Text { text })
+    }
+
+    /// A pane whose output belongs to an agent conversation: one that runs an agent now, or
+    /// the pane of a helper after it exited. The user's own shell may show secrets.
+    fn readable(&self, target: &Address, cx: &App) -> Result<Entity<TerminalSession>, ApiError> {
+        let found = self.find_pane(target, cx)?;
+        let session = found.session.read(cx);
+        if !session.is_named_helper() && (session.exited || self.agent(found.id).is_none()) {
+            return Err(no_agent(target));
+        }
+        Ok(found.session)
     }
 
     fn agent_response(&self, target: &Address, cx: &App) -> Result<Response, ApiError> {
@@ -872,6 +885,11 @@ mod tests {
                 agents.read_terminal(&target(&agent), Some(5), cx),
                 Ok(Response::Text { .. })
             ));
+            // Its transcript follows the same rule, and needs the conversation Hive found.
+            let shell = agents.conversation(&target(&shell), cx).unwrap_err();
+            assert_eq!(shell.code, ErrorCode::NoAgent);
+            let unknown = agents.conversation(&target(&agent), cx).unwrap_err();
+            assert_eq!(unknown.code, ErrorCode::NotReady);
         });
 
         // A pane `hive agent start` opened keeps its name when its agent exits, and what the

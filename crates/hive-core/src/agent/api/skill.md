@@ -51,6 +51,12 @@ and exit with status 1; usage mistakes exit with status 2.
   80 by default. Full-screen agents show only their current screen, so prefer asking the agent
   to answer with `hive agent send`. Only a pane that runs an agent can be read, or the pane of
   a helper you started after it exited; any other pane answers `no_agent`.
+- `hive agent read <target> --transcript [--last <n>]` prints `{"kind":"messages","messages":[…]}`:
+  the agent's last final answers (1 by default, at most 20, oldest first), read from its
+  Claude Code or Codex conversation instead of the screen, without tool calls or progress
+  notes. Use it after `send --wait` or `wait` to get a full answer a full-screen agent no longer
+  shows. `not_ready` means no turn has finished or Hive does not know the conversation yet;
+  `unsupported` means the CLI keeps no transcript Hive reads. Fall back to `read` then.
 - `hive agent interrupt <target>` presses Esc in the agent's pane to stop its current turn. It
   is refused with `agent_blocked` while the agent shows a dialog, and it never closes the pane.
 
