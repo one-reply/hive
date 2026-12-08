@@ -251,6 +251,34 @@ fn a_named_helpers_pane_stays_open_after_exit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_command_pane_stays_open_after_exit_and_is_saved_as_a_plain_shell(cx: &mut TestAppContext) {
+    let (stage, cx) = stage(cx);
+    let (tab, panes) = open_tab(&stage, 2, Reveal::Requested, cx);
+    let command = cx.read(|cx| panes[0].read(cx).session().clone());
+    command.update(cx, |session, _| {
+        session.name = Some("dev".into());
+        session.command = Some("npm run dev".into());
+        session.exited = true;
+    });
+
+    exit(&panes[0], cx);
+    cx.read(|cx| {
+        use hive_core::state::workspace::{Layout, Tab};
+        let tab = tab.read(cx);
+        assert!(tab.pane_of(command.entity_id(), cx).is_some());
+        let Tab::Terminal {
+            panes: Layout::Split { children, .. },
+            ..
+        } = tab.snapshot(cx)
+        else {
+            panic!("the command pane and its neighbor should be saved");
+        };
+        // A restart must not rerun it, nor let its name address the shell that replaces it.
+        assert!(matches!(&children[0], Layout::Leaf { value } if value.name.is_none()));
+    });
+}
+
+#[gpui::test]
 fn a_pane_that_exits_on_its_own_leaves_the_keyboard_in_the_field_being_typed_in(
     cx: &mut TestAppContext,
 ) {

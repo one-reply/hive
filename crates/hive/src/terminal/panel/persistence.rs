@@ -37,7 +37,8 @@ impl TerminalPanel {
                             .resume
                             .clone()
                             .filter(|_| !self.host.is_local() || !session.exited),
-                        name: session.name.clone(),
+                        // A command pane comes back as a plain shell, so without its name.
+                        name: session.name.clone().filter(|_| session.command.is_none()),
                     },
                 }
             }

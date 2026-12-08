@@ -76,6 +76,34 @@ struct Start {
 
 #[derive(Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct Run {
+    /// Unique pane name: lowercase letter followed by lowercase letters, digits, - or _, at most 32 characters.
+    #[schemars(regex(pattern = "^[a-z][a-z0-9_-]{0,31}$"))]
+    name: String,
+    /// One shell line, run by /bin/sh -c in your worktree with the user's login environment.
+    command: String,
+    /// Open a new tab instead of a neighbouring pane. Default false.
+    #[serde(default)]
+    tab: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct Wait {
+    /// Agent or command pane name, or decimal terminal ID from list.
+    target: String,
+    /// Command panes only: answer once the pane's output shows this one line of text, which
+    /// may have been printed before the call. Without it a command pane is waited on until it exits.
+    text: Option<String>,
+    /// Seconds to wait, between 0.001 and 86400. Default 600.
+    #[schemars(range(min = 0.001, max = 86400))]
+    timeout: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Claude,
@@ -118,10 +146,11 @@ enum Input {
     Report(PipelineReport),
     List(Empty),
     Start(Start),
+    Run(Run),
     Close(Target),
     Send(Send),
     Read(Read),
-    Wait(Target),
+    Wait(Wait),
     Interrupt(Target),
 }
 
@@ -159,9 +188,14 @@ pub(super) fn list(pipeline: bool) -> Vec<Tool> {
             "Launch a named helper, optionally with a task: by default next to your pane in the SAME worktree (coordinate file ownership first), or in a tab of another worktree of your project (worktree), or in a new worktree named after it (new_worktree). Set at most one of tab, worktree and new_worktree. Login, trust and approval prompts remain under user control.",
             false,
         ),
+        tool::<Run>(
+            "run",
+            "Run a shell command (dev server, watcher, build) in a named pane next to yours, in your worktree; it keeps its output after it exits and never becomes a shell. Read it with read, wait for a line or its exit with wait, stop it with close. Runs with your user's permissions: use only for work you are authorized to run.",
+            false,
+        ),
         tool::<Target>(
             "close",
-            "Close the pane of a helper you started, after it stopped working or exited. Its worktree and branch stay. Panes you did not start belong to the user and answer not_owner.",
+            "Close the pane of a helper or command you started, after it stopped working or exited (a running command is stopped). Its worktree and branch stay. Panes you did not start belong to the user and answer not_owner.",
             false,
         ),
         tool::<Send>(
@@ -176,7 +210,7 @@ pub(super) fn list(pipeline: bool) -> Vec<Tool> {
         ),
         tool::<Target>(
             "wait",
-            "Wait until the target stops working, then return its status. A blocked/idle status does not prove success. Read its output or ask for a report; avoid mutual waits.",
+            "Wait until the target agent stops working, then return its status; for a command pane, wait until it exits or, with text, until its output shows that text. A blocked/idle status does not prove success. Read its output or ask for a report; avoid mutual waits.",
             true,
         ),
         tool::<Target>(
@@ -322,12 +356,34 @@ pub(super) fn invocation(name: &str, arguments: Value) -> Result<(Request, Durat
         }
         Input::Wait(input) => {
             let timeout = duration(input.timeout, api::WAIT_TIMEOUT)?;
-            (
-                Request::Wait {
-                    target: address(&input.target)?,
-                    timeout_ms: Some(timeout.as_millis() as u64),
+            let target = address(&input.target)?;
+            let timeout_ms = Some(timeout.as_millis() as u64);
+            let request = match input.text {
+                Some(text) => Request::WaitFor {
+                    target,
+                    text,
+                    timeout_ms,
                 },
-                timeout,
+                None => Request::Wait { target, timeout_ms },
+            };
+            (request, timeout)
+        }
+        Input::Run(input) => {
+            if !api::valid_name(&input.name) {
+                return Err(invalid(
+                    "Invalid pane name; use [a-z][a-z0-9_-]{0,31}".into(),
+                ));
+            }
+            if input.command.trim().is_empty() {
+                return Err(invalid("command is empty".into()));
+            }
+            (
+                Request::Run {
+                    name: input.name,
+                    command: input.command,
+                    tab: input.tab,
+                },
+                api::START_TIMEOUT,
             )
         }
         Input::Interrupt(input) => (
@@ -361,6 +417,11 @@ mod tests {
             ("read", json!({"target":"42"})),
             ("read", json!({"target":"42","transcript":true,"last":3})),
             ("wait", json!({"target":"helper"})),
+            ("wait", json!({"target":"dev","text":"ready"})),
+            (
+                "run",
+                json!({"name":"dev","command":"npm run dev","tab":true}),
+            ),
             ("interrupt", json!({"target":"42"})),
         ] {
             assert!(invocation(name, input).is_ok(), "{name}");
@@ -385,7 +446,7 @@ mod tests {
         assert_eq!(to, Address::Terminal(42));
         assert_eq!(timeout, api::WAIT_TIMEOUT);
         assert_eq!(timeout_ms, Some(600000));
-        assert_eq!(list(false).len(), 7);
+        assert_eq!(list(false).len(), 8);
         assert_eq!(list(true).len(), 1);
     }
     #[test]
@@ -417,6 +478,9 @@ mod tests {
             ("read", json!({"target":"42","transcript":true,"last":0})),
             ("read", json!({"target":"42","transcript":true,"last":21})),
             ("wait", json!({"target":"42","timeout":0})),
+            ("run", json!({"name":"Dev","command":"npm run dev"})),
+            ("run", json!({"name":"dev","command":"  "})),
+            ("run", json!({"name":"dev"})),
             ("wait", json!({"target":"42","timeout":86401})),
             ("send", json!({"target":"42","text":"secret","wait":"true"})),
         ] {

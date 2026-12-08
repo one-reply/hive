@@ -35,9 +35,10 @@ Usage:
   hive agent report <ticket-json> <result-json>
   hive agent start <name> --kind <claude|codex|opencode|agy> [--prompt <task>]
                    [--tab | --worktree <worktree> | --new-worktree [--base <ref>]]
+  hive agent run <name> [--tab] -- <command…>
   hive agent close <target>
   hive agent send <target> <text> [--wait]
-  hive agent wait <target>
+  hive agent wait <target> [--for <text>]
   hive agent read <target> [--lines <n> | --transcript [--last <n>]]
   hive agent interrupt <target>
 Every command accepts --timeout <seconds>. `hive --skill` explains how agents use them.";
@@ -250,6 +251,7 @@ struct Words {
     prompt: Option<String>,
     lines: Option<String>,
     last: Option<String>,
+    until: Option<String>,
     timeout: Option<String>,
     worktree: Option<String>,
     base: Option<String>,
@@ -356,11 +358,31 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
         "wait" => {
             let [target] = positional(&words)?;
             let timeout = timeout(api::WAIT_TIMEOUT)?;
-            let request = Request::Wait {
-                target: address(&target)?,
-                timeout_ms: millis(timeout),
+            let target = address(&target)?;
+            let timeout_ms = millis(timeout);
+            let request = match words.until.clone() {
+                Some(text) => Request::WaitFor {
+                    target,
+                    text,
+                    timeout_ms,
+                },
+                None => Request::Wait { target, timeout_ms },
             };
-            (request, timeout, &[])
+            (request, timeout, &["--for"])
+        }
+        "run" => {
+            let Some((name, command)) = words.positional.split_first() else {
+                return Err("run needs a name and a command after --".to_owned());
+            };
+            if command.is_empty() {
+                return Err("run needs a command after --".to_owned());
+            }
+            let request = Request::Run {
+                name: name.clone(),
+                command: command.join(" "),
+                tab: words.tab,
+            };
+            (request, timeout(api::START_TIMEOUT)?, &["--tab"])
         }
         "read" if words.transcript => {
             let [target] = positional(&words)?;
@@ -416,6 +438,7 @@ fn words(args: &[String]) -> Result<Words, String> {
             "--prompt" => words.prompt = Some(value("--prompt")?),
             "--lines" => words.lines = Some(value("--lines")?),
             "--last" => words.last = Some(value("--last")?),
+            "--for" => words.until = Some(value("--for")?),
             "--transcript" => words.transcript = true,
             "--timeout" => words.timeout = Some(value("--timeout")?),
             "--worktree" => words.worktree = Some(value("--worktree")?),
@@ -458,6 +481,7 @@ fn reject_unused(words: &Words, allowed: &[&str]) -> Result<(), String> {
         ("--prompt", words.prompt.is_some()),
         ("--lines", words.lines.is_some()),
         ("--last", words.last.is_some()),
+        ("--for", words.until.is_some()),
         ("--transcript", words.transcript),
         ("--tab", words.tab),
         ("--wait", words.wait),
@@ -668,6 +692,10 @@ mod tests {
             &["list", "--bogus"],
             &["read"],
             &["read", "lead", "--last", "2"],
+            &["run", "dev"],
+            &["run", "dev", "--"],
+            &["run", "dev", "--for", "x", "--", "npm"],
+            &["send", "lead", "hi", "--for", "x"],
             &["read", "lead", "--transcript", "--lines", "5"],
             &["read", "lead", "--transcript", "--last", "0"],
             &["read", "lead", "--transcript", "--last", "21"],
@@ -677,6 +705,34 @@ mod tests {
         }
         assert_eq!(parse_words(&[]), Ok(Parsed::Help));
         assert_eq!(parse_words(&["--help"]), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn run_joins_the_words_after_the_separator_and_wait_for_watches_output() {
+        assert_eq!(
+            request(&["run", "dev", "--tab", "--", "npm", "run", "dev"]).request,
+            Request::Run {
+                name: "dev".into(),
+                command: "npm run dev".into(),
+                tab: true
+            }
+        );
+        assert_eq!(
+            request(&["run", "tests", "--", "cargo test --workspace"]).request,
+            Request::Run {
+                name: "tests".into(),
+                command: "cargo test --workspace".into(),
+                tab: false
+            }
+        );
+        assert_eq!(
+            request(&["wait", "dev", "--for", "ready on"]).request,
+            Request::WaitFor {
+                target: Address::Name("dev".into()),
+                text: "ready on".into(),
+                timeout_ms: Some(600_000)
+            }
+        );
     }
 
     #[test]

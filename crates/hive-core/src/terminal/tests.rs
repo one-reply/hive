@@ -415,3 +415,25 @@ fn the_exit_note_counts_while_darwin_still_holds_the_exiting_shell() {
     let mut output = [0; 64];
     assert!(pty.reader().read(&mut output).unwrap() > 0);
 }
+
+#[test]
+fn a_finished_command_reports_its_exit_code_once_its_pty_is_reaped() {
+    let run = |script: &str| {
+        let command = crate::host::Host::Local.command("/bin/sh", &["-c", script], None);
+        let terminal = Terminal::spawn_command(command, None, TerminalSize::new(80, 24)).unwrap();
+        let control = terminal.control();
+        assert!(control.wait_until(Instant::now() + Duration::from_secs(5)));
+        control.exit_code()
+    };
+    let running = Terminal::spawn_command(
+        crate::host::Host::Local.command("/bin/sh", &["-c", "sleep 5"], None),
+        None,
+        TerminalSize::new(80, 24),
+    )
+    .unwrap();
+    assert_eq!(running.control().exit_code(), None);
+    assert_eq!(run("printf done; exit 3"), Some(3));
+    assert_eq!(run("true"), Some(0));
+    // A signal is not an exit code.
+    assert_eq!(run("kill -TERM $$"), None);
+}

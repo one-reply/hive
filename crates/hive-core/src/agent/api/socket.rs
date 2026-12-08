@@ -356,7 +356,10 @@ mod tests {
             let incoming = calls.recv_blocking().unwrap();
             assert_eq!(incoming.call().from, Some(9));
             assert_eq!(incoming.call().request, Request::List);
-            incoming.reply(Outcome::Result(Response::Agents { agents: Vec::new() }));
+            incoming.reply(Outcome::Result(Response::Agents {
+                agents: Vec::new(),
+                commands: Vec::new(),
+            }));
         });
         let outcome = call(
             &path,
@@ -369,7 +372,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             outcome,
-            Outcome::Result(Response::Agents { agents: Vec::new() })
+            Outcome::Result(Response::Agents {
+                agents: Vec::new(),
+                commands: Vec::new()
+            })
         );
         app.join().unwrap();
     }

@@ -25,7 +25,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TerminalSession> {
-        self.active = pane;
+        self.active = pane.clone();
         let view = cx.new(|cx| {
             TerminalView::on_host(
                 &self.host,
@@ -37,7 +37,20 @@ impl TerminalPanel {
             )
         });
         let session = view.read(cx).session().clone();
-        self.insert_pane(view, axis, window, cx);
+        self.split_with(pane, view, axis, window, cx);
         session
+    }
+
+    /// Splits `pane` with `view`, which becomes the active pane.
+    pub(crate) fn split_with(
+        &mut self,
+        pane: Entity<TerminalView>,
+        view: Entity<TerminalView>,
+        axis: Axis,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active = pane;
+        self.insert_pane(view, axis, window, cx);
     }
 }

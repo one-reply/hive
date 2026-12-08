@@ -81,6 +81,28 @@ pub enum Request {
         #[serde(default)]
         checkout: Checkout,
     },
+    /// Run a shell command in a named pane beside the caller (or in a new tab), in the caller's
+    /// worktree. The pane keeps its output after the command exits and never becomes a shell.
+    Run {
+        /// Unique among open panes; see [`valid_name`].
+        name: String,
+        /// One line for `/bin/sh -c` in the user's login environment.
+        command: String,
+        /// Open a new tab instead of splitting the caller's pane.
+        #[serde(default)]
+        tab: bool,
+    },
+    /// Answer once a command pane's output shows `text`, or its command has exited.
+    WaitFor {
+        /// The command pane to watch.
+        target: Address,
+        /// Plain text to look for in the pane's last lines; output printed before the call
+        /// counts.
+        text: String,
+        /// How long the caller waits; the app forgets the request after it.
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
     /// Close a pane the caller opened with `start`. Its worktree and branch stay.
     Close {
         /// The pane to close.
@@ -195,6 +217,34 @@ pub struct AgentInfo {
     pub me: bool,
 }
 
+/// A command pane opened with `run`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    /// The pane's `HIVE_TERMINAL`.
+    pub id: u64,
+    /// The name it was run under.
+    pub name: String,
+    /// The command line.
+    pub command: String,
+    /// Where it runs.
+    pub worktree: PathBuf,
+    /// Whether it still runs.
+    pub state: CommandState,
+}
+
+/// Whether a command still runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommandState {
+    /// Still running, or ending right now.
+    Running,
+    /// Finished; its output stays readable until the pane is closed.
+    Exited {
+        /// Its exit code; `None` when a signal ended it.
+        code: Option<i32>,
+    },
+}
+
 /// A successful answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -205,6 +255,14 @@ pub enum Response {
     Agents {
         /// Agents in terminal order.
         agents: Vec<AgentInfo>,
+        /// Command panes opened with `run`, in terminal order.
+        #[serde(default)]
+        commands: Vec<CommandInfo>,
+    },
+    /// Answer to `run`, to `wait` on a command pane and to `wait --for`.
+    Command {
+        /// The command as it is now.
+        command: CommandInfo,
     },
     /// Answer to `start`, `send` and `wait`: the agent as it is now.
     Agent {
@@ -687,6 +745,54 @@ mod tests {
     }
 
     #[test]
+    fn run_and_wait_for_are_methods_of_their_own_and_list_reads_without_commands() {
+        let run: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"run","params":{"name":"dev","command":"npm run dev"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run.request,
+            Request::Run {
+                name: "dev".into(),
+                command: "npm run dev".into(),
+                tab: false
+            }
+        );
+        let wait: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"wait_for","params":{"target":"dev","text":"ready"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            wait.request,
+            Request::WaitFor {
+                timeout_ms: None,
+                ..
+            }
+        ));
+        let older: Response = serde_json::from_str(r#"{"kind":"agents","agents":[]}"#).unwrap();
+        assert_eq!(
+            older,
+            Response::Agents {
+                agents: Vec::new(),
+                commands: Vec::new()
+            }
+        );
+        let exited = Response::Command {
+            command: CommandInfo {
+                id: 9,
+                name: "dev".into(),
+                command: "false".into(),
+                worktree: "/repo".into(),
+                state: CommandState::Exited { code: Some(1) },
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&exited).unwrap(),
+            r#"{"kind":"command","command":{"id":9,"name":"dev","command":"false","worktree":"/repo","state":{"kind":"exited","code":1}}}"#
+        );
+    }
+
+    #[test]
     fn old_read_calls_still_parse_and_transcript_is_its_own_method() {
         let read: Call = serde_json::from_str(
             r#"{"from":3,"request":{"method":"read","params":{"target":"reviewer","lines":5}}}"#,
@@ -734,6 +840,8 @@ mod tests {
             "agent list",
             "agent start",
             "agent close",
+            "agent run",
+            "--for",
             "agent send",
             "agent wait",
             "agent read",

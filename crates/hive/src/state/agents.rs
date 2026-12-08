@@ -28,7 +28,7 @@ mod history;
 mod installed;
 mod startup;
 
-pub(crate) use api::SpawnRequest;
+pub(crate) use api::{Program, SpawnRequest};
 pub(crate) use endpoint::{Endpoint, PaneEndpoint};
 
 /// Short enough that a spinner starts soon after the agent does, long enough that one process
@@ -79,6 +79,10 @@ pub(crate) struct Agents {
     waits: Vec<api::Waiting>,
     /// `hive agent start` calls, answered once the new agent runs.
     starts: Vec<api::Starting>,
+    /// `hive agent run` calls whose pane is opening.
+    runs: Vec<api::Running>,
+    /// `wait` calls on command panes.
+    watches: Vec<api::Watching>,
     /// Launchable agent CLIs found on this Mac at the last scan.
     installed: Vec<AgentKind>,
     _installed_scan: Task<()>,
@@ -256,6 +260,8 @@ impl Agents {
             hooks,
             waits: Vec::new(),
             starts: Vec::new(),
+            runs: Vec::new(),
+            watches: Vec::new(),
             installed: Vec::new(),
             _installed_scan: Task::ready(()),
             _poll: poll,
@@ -586,7 +592,10 @@ impl Agents {
             if let Some(session) = &session {
                 let session = session.read(cx);
                 if !session.exited || session.remote_pty.is_some() {
-                    probes.push((watched.id, watched.probe.clone()));
+                    // A command pane is never an agent's, even when its command starts one.
+                    if session.command.is_none() {
+                        probes.push((watched.id, watched.probe.clone()));
+                    }
                     return true;
                 }
             }
@@ -594,7 +603,7 @@ impl Agents {
                 gone.push(helper);
             }
             // Keep the address of the helper's scrollback until its pane is closed.
-            session.is_some_and(|session| session.read(cx).is_named_helper())
+            session.is_some_and(|session| session.read(cx).opened_for_agents())
         });
         for helper in gone {
             self.tell_parent(&helper, HelperEvent::Exited, cx);

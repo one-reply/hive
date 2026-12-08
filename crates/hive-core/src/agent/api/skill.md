@@ -39,14 +39,25 @@ and exit with status 1; usage mistakes exit with status 2.
   answer. Give the first task with `--prompt`, not with a later `send`. A name has lowercase
   letters, digits, `-` or `_`, starts with a letter, has at most 32 characters and is unique
   among running agents.
-- `hive agent close <target>` closes a pane you opened with `start`, after its agent stopped
-  working or exited. Its worktree and branch stay. Any other pane answers `not_owner`: it is
-  the user's.
+- `hive agent run <name> [--tab] -- <command…>` runs a shell command (a dev server, a test
+  watcher, a build) in a named pane next to yours, in your worktree, with `/bin/sh -c` and the
+  user's login environment; the words after `--` are joined with spaces, so quote them as for
+  a shell. It prints `{"kind":"command","command":{…}}` once the pane opened. The pane keeps its
+  output after the command exits and never becomes a shell. Read it with `hive agent read`,
+  wait with `hive agent wait`, stop it with `hive agent close`. It runs with the user's
+  permissions: run only what your task needs. `list` reports these panes under `commands`, with
+  `state` `running` or `exited` and its exit `code`.
+- `hive agent close <target>` closes a pane you opened with `start` or `run`, after its agent
+  stopped working or exited; a running command is stopped. Its worktree and branch stay. Any
+  other pane answers `not_owner`: it is the user's.
 - `hive agent send <target> <text> [--wait]` types the text into the agent's prompt and submits
   it. The recipient sees it inside `<hive-message from="…">` with your name or pane id, so it
   can answer with `hive agent send`. With `--wait` the command returns when the turn your
   message started has finished.
-- `hive agent wait <target>` returns when the agent is no longer working.
+- `hive agent wait <target> [--for <text>]` returns when the agent is no longer working. On a
+  command pane it returns when the command exits or, with `--for`, as soon as its recent output
+  shows that one line of text (output printed before the call counts); a command that exits
+  without printing it answers `agent_gone`.
 - `hive agent read <target> [--lines <n>]` prints the last lines of its terminal as plain text,
   80 by default. Full-screen agents show only their current screen, so prefer asking the agent
   to answer with `hive agent send`. Only a pane that runs an agent can be read, or the pane of
