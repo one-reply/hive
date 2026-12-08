@@ -8,6 +8,7 @@
 //! nothing once their output pauses. Either way the message is submitted only if the paste
 //! visibly changed the screen.
 use super::*;
+use crate::state::agents::Agents;
 use hive_core::agent::api::{ApiError, ErrorCode};
 use hive_core::agent::{AgentKind, AgentStatus, ProcessTable};
 use hive_core::terminal::TermMode;
@@ -246,26 +247,14 @@ async fn deliver(
             Step::Refuse(code, reason) => return Err(ApiError::new(code, reason)),
             Step::Retry(reason) => reason,
             Step::Paste { .. } => {
-                let foreground = cx
-                    .background_executor()
-                    .spawn(async move {
-                        ProcessTable::snapshot().map(|table| table.foreground_agent(pid))
-                    })
-                    .await;
-                match foreground {
-                    Ok(Some(kind)) if kind == agent => {}
-                    Ok(_) => {
-                        return Err(ApiError::new(
-                            ErrorCode::NoAgent,
-                            format!(
-                                "{} is no longer in the foreground of its pane",
-                                agent.name()
-                            ),
-                        ));
-                    }
-                    Err(error) => {
-                        return Err(ApiError::new(ErrorCode::NotReady, error.to_string()));
-                    }
+                if foreground_agent(this, &agents, pid, cx).await? != Some(agent) {
+                    return Err(ApiError::new(
+                        ErrorCode::NoAgent,
+                        format!(
+                            "{} is no longer in the foreground of its pane",
+                            agent.name()
+                        ),
+                    ));
                 }
                 refresh(cx);
                 let pasted = this
@@ -274,6 +263,14 @@ async fn deliver(
                 if let Some(before) = pasted {
                     cx.background_executor().timer(ECHO_DELAY).await;
                     refresh(cx);
+                    // An SSH pane's status comes from its host: a permission prompt that
+                    // appeared after the paste must be seen before Enter answers it.
+                    if this
+                        .read_with(cx, |this, _| this.remote_pty.is_some())
+                        .unwrap_or(false)
+                    {
+                        foreground_agent(this, &agents, pid, cx).await?;
+                    }
                     return this
                         .update(cx, |this, cx| this.submit_message(before, cx))
                         .map_err(|_| gone())?;
@@ -286,6 +283,30 @@ async fn deliver(
         }
         cx.background_executor().timer(RETRY).await;
     }
+}
+
+/// The agent in the pane's foreground now: from this Mac's process table, or from the host of
+/// an SSH pane, whose fresh signals also update the agent's status.
+async fn foreground_agent(
+    this: &WeakEntity<TerminalSession>,
+    agents: &Entity<Agents>,
+    pid: u32,
+    cx: &mut AsyncApp,
+) -> Result<Option<AgentKind>, ApiError> {
+    let remote = this
+        .read_with(cx, |this, _| {
+            this.remote_pty.clone().map(|pty| (this.host.clone(), pty))
+        })
+        .map_err(|_| gone())?;
+    if let Some((host, pty)) = remote {
+        let session = this.entity_id();
+        let observed = Agents::look_now(&agents.downgrade(), session, host, pty, cx).await?;
+        return Ok(observed.agent);
+    }
+    cx.background_executor()
+        .spawn(async move { ProcessTable::snapshot().map(|table| table.foreground_agent(pid)) })
+        .await
+        .map_err(|error| ApiError::new(ErrorCode::NotReady, error.to_string()))
 }
 
 /// Exact status lets a busy Claude Code queue the message; anything else waits until the agent

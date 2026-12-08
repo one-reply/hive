@@ -28,7 +28,7 @@ and exit with status 1; usage mistakes exit with status 2.
 
 - `hive agent list` lists the agents in every Hive pane with `id`, `name`, `kind`, `state`,
   `worktree`, `title`, `project` (the project folder), `parent` (the pane whose agent started
-  it in this run of Hive) and `me` (your own pane).
+  it in this run of Hive), `me` (your own pane) and, for a pane on an SSH host, `host`.
 - `hive agent start <name> --kind <claude|codex|opencode|agy> [--prompt <task>]
   [--tab | --worktree <worktree> | --new-worktree [--base <ref>]]` opens the agent and returns
   once it runs. By default it opens in a new pane beside yours, in your worktree; `--tab` opens
@@ -67,7 +67,7 @@ and exit with status 1; usage mistakes exit with status 2.
   Claude Code or Codex conversation instead of the screen, without tool calls or progress
   notes. Use it after `send --wait` or `wait` to get a full answer a full-screen agent no longer
   shows. `not_ready` means no turn has finished or Hive does not know the conversation yet;
-  `unsupported` means the CLI keeps no transcript Hive reads. Fall back to `read` then.
+  `unsupported` means the CLI keeps no transcript Hive reads, or it runs on an SSH host. Fall back to `read` then.
 - `hive agent interrupt <target>` presses Esc in the agent's pane to stop its current turn. It
   is refused with `agent_blocked` while the agent shows a dialog, and it never closes the pane.
 

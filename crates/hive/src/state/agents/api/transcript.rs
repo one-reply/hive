@@ -33,7 +33,18 @@ impl Agents {
         cx: &App,
     ) -> Result<ResumeSession, ApiError> {
         let session = self.readable(target, cx)?;
-        session.read(cx).resume.clone().ok_or_else(|| {
+        let session = session.read(cx);
+        // The transcript is a file on the SSH host, which this reader cannot open.
+        if session.remote_pty.is_some() {
+            return Err(ApiError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "{target} runs on {}; its transcript stays there. Use hive agent read {target} for its screen",
+                    session.host
+                ),
+            ));
+        }
+        session.resume.clone().ok_or_else(|| {
             ApiError::new(
                 ErrorCode::NotReady,
                 format!(
