@@ -99,9 +99,20 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
+        let view = cx.new(|cx| TerminalView::on_host(host, (cwd, cwd), launch, true, window, cx));
+        Self::open_with_view(host, view, reveal, area, window, cx)
+    }
+
+    /// A panel whose only pane is `view`.
+    pub(crate) fn open_with_view(
+        host: &Host,
+        view: Entity<TerminalView>,
+        reveal: Reveal,
+        area: WeakEntity<DockArea>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         cx.new(|cx| {
-            let view =
-                cx.new(|cx| TerminalView::on_host(host, (cwd, cwd), launch, true, window, cx));
             let mut this = Self {
                 host: host.clone(),
                 panes: PaneTree::Leaf(view.clone()),
@@ -134,7 +145,8 @@ impl TerminalPanel {
                 TerminalViewEvent::TitleChanged => this.notify_group(cx),
                 TerminalViewEvent::DirectoryChanged => this.layout_changed(cx),
                 TerminalViewEvent::Exited => {
-                    if view.read(cx).session().read(cx).is_named_helper() && this.host.is_local() {
+                    if view.read(cx).session().read(cx).opened_for_agents() && this.host.is_local()
+                    {
                         // Keep its final screen addressable and drop its saved resume.
                         this.layout_changed(cx);
                     } else if this.host.is_local() {
@@ -284,7 +296,7 @@ impl TerminalPanel {
     /// Close one pane; closing the last one closes the tab. `reveal` says whether the user
     /// closed it: the pane that takes its place gets the keyboard then, or when the keyboard
     /// was in the closed pane, and never from a field the user is typing in elsewhere.
-    fn close_pane(
+    pub(crate) fn close_pane(
         &mut self,
         view: &Entity<TerminalView>,
         reveal: Reveal,

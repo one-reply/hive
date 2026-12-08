@@ -20,6 +20,8 @@ mod service;
 pub use client::definition;
 pub(crate) use client::tree;
 pub(crate) use client::{image, list_directory, list_files, mutate, read, save, search_index};
+#[cfg(feature = "desktop")]
+pub(crate) use install::ensure as ensure_helper;
 pub use install::prepare;
 pub(crate) use protocol::Mutation;
 use protocol::{Request, Response};

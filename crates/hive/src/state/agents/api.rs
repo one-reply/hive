@@ -1,4 +1,4 @@
-//! Answers `hive agent …` calls from the terminals: list, start, send, read, wait and
+//! Answers `hive agent …` calls from the terminals: list, start, close, send, read, wait and
 //! interrupt.
 //!
 //! Quick calls are answered at once. `wait` and `start` are kept until the poll sees the
@@ -6,10 +6,28 @@
 //! is submitted. A pipeline report waits for its durable checkpoint.
 use super::*;
 use crate::state::terminal_session::{Message, Recipient, SessionStatus};
+use hive_core::agent::api::Checkout;
 use hive_core::agent::api::{
     self as protocol, Address, AgentInfo, ApiError, ErrorCode, Incoming, Outcome, Request, Response,
 };
 use hive_core::agent::launch::AGENTS;
+use placement::{Placement, Stage, placement};
+
+mod close;
+mod commands;
+mod placement;
+mod remote_calls;
+mod transcript;
+
+pub(super) use commands::{Running, Watching};
+pub(super) use remote_calls::Relays;
+
+/// What a pane opened for `hive agent` runs.
+pub(crate) enum Program {
+    Agent(AgentKind),
+    /// A `hive agent run` command line.
+    Command(String),
+}
 
 /// What the workspace needs to open a named agent beside its caller.
 pub(crate) struct SpawnRequest {
@@ -17,7 +35,7 @@ pub(crate) struct SpawnRequest {
     pub(crate) caller: EntityId,
     pub(crate) host: Host,
     pub(crate) worktree: PathBuf,
-    pub(crate) kind: AgentKind,
+    pub(crate) program: Program,
     pub(crate) name: String,
     /// Open a new tab instead of splitting the caller's pane.
     pub(crate) tab: bool,
@@ -39,8 +57,7 @@ pub(super) struct Starting {
     kind: AgentKind,
     /// The caller, told later when its helper is blocked, fails or exits.
     parent: EntityId,
-    /// Set by the workspace once the pane exists.
-    session: Option<WeakEntity<TerminalSession>>,
+    stage: Stage,
     /// The first task, already wrapped for the recipient.
     prompt: Option<String>,
     deadline: Instant,
@@ -85,8 +102,26 @@ impl Agents {
         }
         let answer = match incoming.call().request.clone() {
             Request::List => Ok(Response::Agents {
-                agents: self.infos(cx),
+                agents: self.infos(from, cx),
+                commands: self.commands(cx),
             }),
+            Request::Run { name, command, tab } => {
+                self.run(from, name, command, tab, incoming, cx);
+                return;
+            }
+            Request::WaitFor {
+                target,
+                text,
+                timeout_ms,
+            } => {
+                self.watch_command(&target, Some(text), timeout_ms, incoming, cx);
+                return;
+            }
+            Request::Wait { target, timeout_ms } if self.command_pane(&target, cx).is_some() => {
+                self.watch_command(&target, None, timeout_ms, incoming, cx);
+                return;
+            }
+            Request::Close { target } => self.close(from, &target, cx),
             Request::Report {
                 ticket,
                 result,
@@ -122,7 +157,14 @@ impl Agents {
                 }
             }
             Request::Read { target, lines } => self.read_terminal(&target, lines, cx),
-            Request::Interrupt { target } => self.interrupt(&target, cx),
+            Request::Transcript { target, last } => {
+                self.transcript(&target, last, incoming, cx);
+                return;
+            }
+            Request::Interrupt { target } => {
+                self.interrupt(target, incoming, cx);
+                return;
+            }
             Request::Wait { target, timeout_ms } => match self.working_agent(&target, cx) {
                 Ok(Some(session)) => {
                     self.waits.push(Waiting {
@@ -155,9 +197,15 @@ impl Agents {
                     Ok((found, info, envelope)) => {
                         let message =
                             self.message(found.id, info, envelope, wait, deadline, incoming, cx);
-                        found
-                            .session
-                            .update(cx, |session, cx| session.queue_message(message, cx));
+                        let sender = caller.as_ref().map(|caller| caller.entity_id());
+                        found.session.update(cx, |session, cx| {
+                            if let Some(sender) = sender
+                                && !session.heard_from.contains(&sender)
+                            {
+                                session.heard_from.push(sender);
+                            }
+                            session.queue_message(message, cx);
+                        });
                         return;
                     }
                     Err(error) => Err(error),
@@ -169,13 +217,14 @@ impl Agents {
                 tab,
                 prompt,
                 timeout_ms,
-            } => match self.start_named(from, &name, kind, tab, cx) {
-                Ok((parent, sender)) => {
+                checkout,
+            } => match self.start_named(from, &name, kind, tab, &checkout, cx) {
+                Ok((parent, sender, stage)) => {
                     self.starts.push(Starting {
                         name,
                         kind,
                         parent,
-                        session: None,
+                        stage,
                         prompt: prompt.map(|prompt| protocol::envelope(&sender, &prompt)),
                         deadline: deadline(timeout_ms, protocol::START_TIMEOUT),
                         reply: incoming,
@@ -189,16 +238,28 @@ impl Agents {
     }
 
     /// The workspace opened (or could not open) the pane of `hive agent start <name>`.
-    pub(crate) fn started(&mut self, name: &str, session: Result<Entity<TerminalSession>, String>) {
+    pub(crate) fn started(
+        &mut self,
+        name: &str,
+        session: Result<Entity<TerminalSession>, String>,
+        cx: &mut App,
+    ) {
+        if self.command_started(name, &session, cx) {
+            return;
+        }
         let Some(index) = self
             .starts
             .iter()
-            .position(|start| start.name == name && start.session.is_none())
+            .position(|start| start.name == name && matches!(start.stage, Stage::Opening))
         else {
             return;
         };
         match session {
-            Ok(session) => self.starts[index].session = Some(session.downgrade()),
+            Ok(session) => {
+                let opener = self.starts[index].parent;
+                session.update(cx, |session, _| session.opener = Some(opener));
+                self.starts[index].stage = Stage::Opened(session.downgrade());
+            }
             Err(error) => self
                 .starts
                 .remove(index)
@@ -272,16 +333,21 @@ impl Agents {
         for start in std::mem::take(&mut self.starts) {
             self.settle_start(start, now, cx);
         }
+        self.settle_commands(now, cx);
     }
 
     fn settle_start(&mut self, start: Starting, now: Instant, cx: &mut Context<Self>) {
-        let session = start.session.as_ref().map(WeakEntity::upgrade);
+        let session = match &start.stage {
+            Stage::Opened(session) => Some(session.upgrade()),
+            Stage::Creating { .. } | Stage::Opening => None,
+        };
         let info = session
             .clone()
             .flatten()
             .and_then(|session| self.info(session.entity_id()).ok())
             .filter(|info| info.kind == start.kind);
         let pane = match &session {
+            None if matches!(start.stage, Stage::Creating { .. }) => Pane::Creating,
             None => Pane::Opening,
             Some(None) => Pane::Closed,
             Some(Some(session)) => match &session.read(cx).status {
@@ -298,8 +364,10 @@ impl Agents {
                 self.starts.push(start);
                 return;
             }
-            StartVerdict::TimedOut => {
-                start.reply.reply(timed_out(&start.name));
+            StartVerdict::TimedOut(message) => {
+                start
+                    .reply
+                    .reply(Outcome::Error(ApiError::new(ErrorCode::Timeout, message)));
                 return;
             }
             StartVerdict::Gone(message) => {
@@ -421,16 +489,17 @@ impl Agents {
         Ok((found, info, envelope))
     }
 
-    /// Checks a `start` and asks the workspace to open the pane; returns the caller's terminal
-    /// and label.
+    /// Checks a `start`, then asks the workspace to open the pane or creates its worktree
+    /// first; returns the caller's terminal and label, and how far the start has come.
     fn start_named(
         &self,
         from: Option<u64>,
         name: &str,
         kind: AgentKind,
         tab: bool,
+        checkout: &Checkout,
         cx: &mut Context<Self>,
-    ) -> Result<(EntityId, Address), ApiError> {
+    ) -> Result<(EntityId, Address, Stage), ApiError> {
         let sender = self.sender(from, cx)?;
         check_start(name, kind, self.name_taken(name, cx))?;
         let caller = self
@@ -438,20 +507,66 @@ impl Agents {
             .iter()
             .find(|watched| Some(watched.id.as_u64()) == from)
             .ok_or_else(caller_unknown)?;
-        cx.emit(AgentsEvent::Spawn(SpawnRequest {
-            caller: caller.id,
-            host: caller.probe.host.clone(),
-            worktree: caller.probe.worktree.clone(),
-            kind,
-            name: name.to_owned(),
-            tab,
-        }));
-        Ok((caller.id, sender))
+        let (id, host) = (caller.id, caller.probe.host.clone());
+        let project = self.caller_project(&host, &caller.probe.worktree, cx);
+        match placement(project, &caller.probe.worktree, name, tab, checkout)? {
+            Placement::Open { worktree, tab } => {
+                cx.emit(AgentsEvent::Spawn(SpawnRequest {
+                    caller: id,
+                    host,
+                    worktree,
+                    program: Program::Agent(kind),
+                    name: name.to_owned(),
+                    tab,
+                }));
+                Ok((id, sender, Stage::Opening))
+            }
+            Placement::Create { project, base } => {
+                self.create_worktree(host.clone(), &project, name, kind, base, cx)?;
+                Ok((id, sender, Stage::Creating { host }))
+            }
+        }
     }
 
-    /// `hive agent interrupt`: Esc, the key Claude Code and Codex stop a turn with.
-    fn interrupt(&self, target: &Address, cx: &mut Context<Self>) -> Result<Response, ApiError> {
+    /// `hive agent interrupt`. An SSH pane is looked at on its host first: the poll's status
+    /// may be seconds old, and Esc in a dialog would answer it for the user.
+    fn interrupt(&self, target: Address, incoming: Incoming, cx: &mut Context<Self>) {
+        let remote = self.resolve(&target, cx).ok().and_then(|found| {
+            let session = found.session.read(cx);
+            let pty = session.remote_pty.clone()?;
+            Some((found.id, session.host.clone(), pty))
+        });
+        let Some((session, host, pty)) = remote else {
+            incoming.reply(outcome(self.interrupt_now(&target, None, cx)));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let looked = Self::look_now(&this, session, host, pty, cx).await;
+            let answer = looked.and_then(|_| {
+                this.update(cx, |this, cx| {
+                    this.interrupt_now(&target, Some(session), cx)
+                })
+                .unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Unavailable, "Hive is quitting")))
+            });
+            incoming.reply(outcome(answer));
+        })
+        .detach();
+    }
+
+    /// Esc, the key Claude Code and Codex stop a turn with.
+    fn interrupt_now(
+        &self,
+        target: &Address,
+        observed_session: Option<EntityId>,
+        cx: &mut Context<Self>,
+    ) -> Result<Response, ApiError> {
         let found = self.resolve(target, cx)?;
+        if observed_session.is_some_and(|session| session != found.id) {
+            return Err(ApiError::new(
+                ErrorCode::AgentGone,
+                format!("{target} changed while Hive checked its status"),
+            ));
+        }
         self.agent(found.id).ok_or_else(|| no_agent(target))?;
         check_interrupt(target, self.recipient(found.id).status)?;
         found
@@ -477,11 +592,8 @@ impl Agents {
         lines: Option<usize>,
         cx: &App,
     ) -> Result<Response, ApiError> {
-        let found = self.find_pane(target, cx)?;
-        let session = found.session.read(cx);
-        if !session.is_named_helper() && (session.exited || self.agent(found.id).is_none()) {
-            return Err(no_agent(target));
-        }
+        let session = self.readable(target, cx)?;
+        let session = session.read(cx);
         let lines = lines
             .unwrap_or(protocol::READ_LINES)
             .min(protocol::MAX_READ_LINES);
@@ -492,6 +604,17 @@ impl Agents {
                 ApiError::new(ErrorCode::NotReady, format!("{target} has not started yet"))
             })?;
         Ok(Response::Text { text })
+    }
+
+    /// A pane whose output belongs to an agent conversation: one that runs an agent now, or
+    /// the pane of a helper after it exited. The user's own shell may show secrets.
+    fn readable(&self, target: &Address, cx: &App) -> Result<Entity<TerminalSession>, ApiError> {
+        let found = self.find_pane(target, cx)?;
+        let session = found.session.read(cx);
+        if !session.opened_for_agents() && (session.exited || self.agent(found.id).is_none()) {
+            return Err(no_agent(target));
+        }
+        Ok(found.session)
     }
 
     fn agent_response(&self, target: &Address, cx: &App) -> Result<Response, ApiError> {
@@ -525,12 +648,6 @@ impl Agents {
                 format!("No open Hive pane is called {address}; run hive agent list"),
             )
         })?;
-        if !watched.probe.host.is_local() {
-            return Err(ApiError::new(
-                ErrorCode::Unsupported,
-                "Agents in SSH terminals cannot be reached yet",
-            ));
-        }
         let session = watched
             .session
             .upgrade()
@@ -570,6 +687,7 @@ impl Agents {
 
     fn name_taken(&self, name: &str, cx: &App) -> bool {
         self.starts.iter().any(|start| start.name == name)
+            || self.runs.iter().any(|run| run.is_named(name))
             || self.watched.iter().any(|watched| {
                 watched
                     .session
@@ -588,22 +706,30 @@ impl Agents {
     fn info(&self, session: EntityId) -> Result<AgentInfo, ApiError> {
         self.all()
             .find(|(_, agent)| agent.session == session)
-            .map(|((_, worktree), agent)| agent_info(worktree, agent))
+            .map(|((host, worktree), agent)| agent_info(host, worktree, agent))
             .ok_or_else(|| ApiError::new(ErrorCode::NoAgent, "The pane runs no agent now"))
     }
 
-    fn infos(&self, cx: &App) -> Vec<AgentInfo> {
+    /// `list`: every agent with its project, the pane that opened it and which is the caller.
+    fn infos(&self, from: Option<u64>, cx: &App) -> Vec<AgentInfo> {
         // Terminal order, which is the order agents were opened in, stays stable across calls.
         self.watched
             .iter()
-            .filter(|watched| watched.probe.host.is_local())
-            .filter(|watched| self.live_session(watched.id, cx).is_some())
-            .filter_map(|watched| self.info(watched.id).ok())
+            .filter_map(|watched| {
+                let session = self.live_session(watched.id, cx)?;
+                let mut info = self.info(watched.id).ok()?;
+                info.parent = session.read(cx).opener.map(EntityId::as_u64);
+                info.project = self
+                    .caller_project(&watched.probe.host, &info.worktree, cx)
+                    .map(|project| project.path.clone());
+                info.me = from == Some(info.id);
+                Some(info)
+            })
             .collect()
     }
 }
 
-fn agent_info(worktree: &Path, agent: &AgentSession) -> AgentInfo {
+fn agent_info(host: &Host, worktree: &Path, agent: &AgentSession) -> AgentInfo {
     AgentInfo {
         id: agent.session.as_u64(),
         name: agent.name.as_ref().map(ToString::to_string),
@@ -611,6 +737,13 @@ fn agent_info(worktree: &Path, agent: &AgentSession) -> AgentInfo {
         state: agent.status,
         worktree: worktree.to_owned(),
         title: agent.title.as_ref().map(ToString::to_string),
+        project: None,
+        parent: None,
+        me: false,
+        host: match host {
+            Host::Local => None,
+            Host::Ssh { target } => Some(target.clone()),
+        },
     }
 }
 
@@ -640,6 +773,8 @@ fn settle(
 /// The pane of a kept `start`, as this tick finds it.
 #[derive(Debug, PartialEq)]
 enum Pane {
+    /// Its worktree is still being created.
+    Creating,
     /// The workspace has not opened it yet.
     Opening,
     Closed,
@@ -656,7 +791,7 @@ enum Pane {
 enum StartVerdict {
     Keep,
     Ready,
-    TimedOut,
+    TimedOut(String),
     Gone(String),
 }
 
@@ -666,8 +801,14 @@ fn start_verdict(name: &str, pane: Pane, expired: bool) -> StartVerdict {
         Pane::Failed(error) => StartVerdict::Gone(format!("{name} could not start: {error}")),
         Pane::Exited => StartVerdict::Gone(format!("{name} exited")),
         Pane::Open { runs_agent: true } => StartVerdict::Ready,
-        Pane::Opening | Pane::Open { runs_agent: false } if expired => StartVerdict::TimedOut,
-        Pane::Opening | Pane::Open { runs_agent: false } => StartVerdict::Keep,
+        // Git goes on; the caller can start the agent there once the worktree exists.
+        Pane::Creating if expired => StartVerdict::TimedOut(format!(
+            "The worktree of {name} is still being created; once hive agent list or the sidebar shows it, start the agent there with --worktree {name}"
+        )),
+        Pane::Opening | Pane::Open { runs_agent: false } if expired => {
+            StartVerdict::TimedOut(format!("{name} has not started in time; check its pane"))
+        }
+        Pane::Creating | Pane::Opening | Pane::Open { runs_agent: false } => StartVerdict::Keep,
     }
 }
 
@@ -729,13 +870,6 @@ fn outcome(answer: Result<Response, ApiError>) -> Outcome {
     }
 }
 
-fn timed_out(name: &str) -> Outcome {
-    Outcome::Error(ApiError::new(
-        ErrorCode::Timeout,
-        format!("{name} has not started in time; check its pane"),
-    ))
-}
-
 fn caller_unknown() -> ApiError {
     ApiError::new(
         ErrorCode::InvalidRequest,
@@ -761,6 +895,55 @@ mod tests {
         check_start, settle, start_verdict,
     };
     use gpui_kit as gpui;
+
+    #[gpui::test]
+    fn interrupt_refuses_a_name_that_now_points_to_a_different_pane(cx: &mut gpui::TestAppContext) {
+        use super::{AgentSession, Agents, Host, Path, TerminalSession};
+        use gpui_kit::AppContext as _;
+        use hive_core::terminal::{Terminal, TerminalSize};
+
+        let agents = cx.new(|cx| Agents::new(None, cx));
+        let mut pane = || {
+            let terminal =
+                Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+            let session = cx.new(|_| TerminalSession::for_test(terminal));
+            agents.update(cx, |agents, cx| {
+                let terminal = session.read(cx).terminal().unwrap();
+                agents.watch(&session, &Host::Local, None, Path::new("/repo"), terminal);
+            });
+            session
+        };
+        let observed = pane();
+        let replacement = pane();
+        observed.update(cx, |session, _| session.name = Some("worker".into()));
+        let address = Address::Name("worker".into());
+        let checked = agents.update(cx, |agents, cx| agents.resolve(&address, cx).unwrap().id);
+
+        observed.update(cx, |session, _| session.name = None);
+        replacement.update(cx, |session, _| session.name = Some("worker".into()));
+        agents.update(cx, |agents, cx| {
+            agents.by_worktree.insert(
+                (Host::Local, "/repo".into()),
+                vec![AgentSession {
+                    session: replacement.entity_id(),
+                    kind: AgentKind::Codex,
+                    status: AgentStatus::Working,
+                    reported: true,
+                    unread: false,
+                    title: None,
+                    name: Some("worker".into()),
+                }],
+            );
+            assert_eq!(
+                agents.resolve(&address, cx).unwrap().id,
+                replacement.entity_id()
+            );
+            let error = agents
+                .interrupt_now(&address, Some(checked), cx)
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::AgentGone);
+        });
+    }
 
     #[gpui::test]
     fn only_a_pane_that_runs_an_agent_can_be_read(cx: &mut gpui::TestAppContext) {
@@ -827,6 +1010,11 @@ mod tests {
                 agents.read_terminal(&target(&agent), Some(5), cx),
                 Ok(Response::Text { .. })
             ));
+            // Its transcript follows the same rule, and needs the conversation Hive found.
+            let shell = agents.conversation(&target(&shell), cx).unwrap_err();
+            assert_eq!(shell.code, ErrorCode::NoAgent);
+            let unknown = agents.conversation(&target(&agent), cx).unwrap_err();
+            assert_eq!(unknown.code, ErrorCode::NotReady);
         });
 
         // A pane `hive agent start` opened keeps its name when its agent exits, and what the
@@ -896,6 +1084,66 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn an_ssh_pane_is_listed_reachable_and_takes_its_hosts_fresh_report(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{Agents, look};
+        use super::{Host, Path, TerminalSession};
+        use AgentStatus::{Idle, WaitingApproval};
+        use gpui_kit::AppContext as _;
+        use hive_core::remote::pty::{Foreground, Id, Signals};
+        use hive_core::terminal::{Terminal, TerminalSize};
+        use std::time::Instant;
+
+        let host = Host::Ssh {
+            target: "box".into(),
+        };
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let session = cx.new(|_| {
+            let mut session = TerminalSession::for_test(terminal);
+            session.remote_pty = Some(Id::fresh());
+            session.host = host.clone();
+            session
+        });
+        let id = session.entity_id();
+        let agents = cx.new(|cx| Agents::new(None, cx));
+        let observation = |reported| Foreground {
+            agent: Some(AgentKind::Codex),
+            conversation: None,
+            signals: Some(Signals {
+                reported: Some(reported),
+                streaming: false,
+                turns: 1,
+            }),
+        };
+        agents.update(cx, |agents, cx| {
+            let terminal = session.read(cx).terminal().unwrap();
+            agents.watch(
+                &session,
+                &host,
+                Some(AgentKind::Codex),
+                Path::new("/srv"),
+                terminal,
+            );
+            agents.watched[0].probe.remote = Some(observation(Idle));
+            let probes = agents.probes(cx);
+            agents.apply(look(&probes), Instant::now(), cx);
+            let listed = agents.infos(None, cx);
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].host.as_deref(), Some("box"));
+
+            // Right before Enter, Hive looks again: a prompt shown since the poll counts.
+            agents.observed(id, observation(WaitingApproval), cx);
+            assert_eq!(agents.recipient(id).status, Some(WaitingApproval));
+
+            let target = Address::Terminal(id.as_u64());
+            assert!(agents.find_pane(&target, cx).is_ok());
+            let refused = agents.conversation(&target, cx).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Unsupported);
+        });
+    }
+
     #[test]
     fn a_caller_cannot_ask_to_wait_past_the_protocol_ceiling() {
         use super::{protocol, wait_for};
@@ -937,11 +1185,19 @@ mod tests {
             verdict(Pane::Open { runs_agent: true }, true),
             StartVerdict::Ready
         );
-        assert_eq!(verdict(Pane::Opening, true), StartVerdict::TimedOut);
+        assert_eq!(
+            verdict(Pane::Opening, true),
+            StartVerdict::TimedOut("helper has not started in time; check its pane".into())
+        );
         assert_eq!(
             verdict(Pane::Open { runs_agent: false }, true),
-            StartVerdict::TimedOut
+            verdict(Pane::Opening, true)
         );
+        assert_eq!(verdict(Pane::Creating, false), StartVerdict::Keep);
+        let StartVerdict::TimedOut(creating) = verdict(Pane::Creating, true) else {
+            panic!("a start still creating its worktree times out");
+        };
+        assert!(creating.contains("--worktree helper"), "{creating}");
         assert_eq!(
             verdict(Pane::Closed, false),
             StartVerdict::Gone("The pane of helper closed".into())

@@ -19,6 +19,9 @@ pub(super) struct Screen {
     foreground: Option<rustix::process::Pid>,
     activity: Activity,
     reported: Option<AgentStatus>,
+    /// Reported turns since the PTY opened; never reset, so the Mac sees a turn that started
+    /// and ended between two of its polls.
+    turns: u32,
     conversation: Option<ResumeSession>,
     generation: u64,
     client: Option<Client>,
@@ -41,6 +44,7 @@ impl Screen {
             foreground: None,
             activity: Activity::default(),
             reported: None,
+            turns: 0,
             conversation: None,
             generation: 0,
             client: None,
@@ -67,7 +71,11 @@ impl Screen {
         self.scanner.feed(bytes, |signal| match signal {
             Signal::Report(state) => {
                 self.status = Some(state);
-                self.reported = AgentStatus::from_report(state);
+                record(
+                    &mut self.reported,
+                    &mut self.turns,
+                    AgentStatus::from_report(state),
+                );
             }
             Signal::Query => query = true,
         });
@@ -102,7 +110,7 @@ impl Screen {
             self.conversation = Some(session);
         }
         if let Some(status) = report.status {
-            self.reported = Some(status);
+            record(&mut self.reported, &mut self.turns, Some(status));
         }
     }
 
@@ -111,6 +119,7 @@ impl Screen {
             Signals {
                 reported: self.reported,
                 streaming: self.activity.is_streaming(std::time::Instant::now()),
+                turns: self.turns,
             },
             self.conversation.clone(),
         )
@@ -204,6 +213,14 @@ impl Screen {
     }
 }
 
+/// Records `status`; a change to `working` starts a turn.
+fn record(reported: &mut Option<AgentStatus>, turns: &mut u32, status: Option<AgentStatus>) {
+    if status == Some(AgentStatus::Working) && *reported != status {
+        *turns = turns.wrapping_add(1);
+    }
+    *reported = status;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +243,24 @@ mod tests {
         assert!(!signals.streaming);
         assert_eq!(signals.reported, None);
         assert_eq!(conversation, None);
+    }
+
+    #[test]
+    fn every_reported_start_of_work_counts_a_turn_across_foreground_jobs() {
+        let mut screen = Screen::new();
+        screen.output(b"\x1b]7501;state=working\x07");
+        screen.output(b"\x1b]7501;state=working\x07");
+        screen.output(b"\x1b]7501;state=idle\x07");
+        assert_eq!(
+            screen.observation().0.turns,
+            1,
+            "a repeated report is one turn"
+        );
+        screen.foreground(Some(rustix::process::getpid()));
+        let working = br#"{"session_id":"c0de-1234","hook_event_name":"UserPromptSubmit"}"#;
+        screen.hook(hooks::read_event(working.as_slice()).unwrap());
+        assert_eq!(screen.observation().0.reported, Some(AgentStatus::Working));
+        assert_eq!(screen.observation().0.turns, 2);
     }
 
     #[test]

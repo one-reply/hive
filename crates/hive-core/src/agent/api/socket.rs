@@ -54,6 +54,18 @@ impl Incoming {
         &self.call
     }
 
+    /// A call from somewhere other than this socket, such as a relay from an SSH host; the
+    /// receiver gets its answer.
+    pub fn new(call: Call) -> (Self, async_channel::Receiver<Outcome>) {
+        let (reply, answer) = async_channel::bounded(1);
+        (Self { call, reply }, answer)
+    }
+
+    /// The caller hung up; an answer would reach nobody.
+    pub fn is_abandoned(&self) -> bool {
+        self.reply.is_closed()
+    }
+
     /// Answers the caller; one that already hung up is ignored.
     pub fn reply(self, outcome: Outcome) {
         let _ = self.reply.try_send(outcome);
@@ -356,12 +368,16 @@ mod tests {
             let incoming = calls.recv_blocking().unwrap();
             assert_eq!(incoming.call().from, Some(9));
             assert_eq!(incoming.call().request, Request::List);
-            incoming.reply(Outcome::Result(Response::Agents { agents: Vec::new() }));
+            incoming.reply(Outcome::Result(Response::Agents {
+                agents: Vec::new(),
+                commands: Vec::new(),
+            }));
         });
         let outcome = call(
             &path,
             &Call {
                 from: Some(9),
+                pane: None,
                 request: Request::List,
             },
             Duration::from_secs(5),
@@ -369,7 +385,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             outcome,
-            Outcome::Result(Response::Agents { agents: Vec::new() })
+            Outcome::Result(Response::Agents {
+                agents: Vec::new(),
+                commands: Vec::new()
+            })
         );
         app.join().unwrap();
     }
@@ -380,6 +399,7 @@ mod tests {
         let calls = listen(&path).unwrap();
         let wait = Call {
             from: None,
+            pane: None,
             request: Request::List,
         };
         let mut line = serde_json::to_vec(&wait).unwrap();
@@ -408,6 +428,7 @@ mod tests {
             &path,
             &Call {
                 from: None,
+                pane: None,
                 request: Request::List,
             },
             Duration::from_secs(5),
@@ -452,6 +473,7 @@ mod tests {
         let calls = listen(&path).unwrap();
         let list = Call {
             from: None,
+            pane: None,
             request: Request::List,
         };
         let mut line = serde_json::to_vec(&list).unwrap();
@@ -496,6 +518,7 @@ mod tests {
             &path,
             &Call {
                 from: None,
+                pane: None,
                 request: Request::List,
             },
             Duration::from_millis(100),
@@ -515,6 +538,7 @@ mod tests {
                 &path,
                 &Call {
                     from: None,
+                    pane: None,
                     request: Request::List
                 },
                 Duration::from_secs(1)
@@ -530,6 +554,7 @@ mod tests {
             &client,
             &Call {
                 from: Some(1),
+                pane: None,
                 request: Request::Send {
                     to: super::super::Address::Terminal(2),
                     text: "x".repeat(MAX_REQUEST),
@@ -558,6 +583,7 @@ mod tests {
                 &client,
                 &Call {
                     from: None,
+                    pane: None,
                     request: Request::List
                 },
                 Duration::from_secs(1)

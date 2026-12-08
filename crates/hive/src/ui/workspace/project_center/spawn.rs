@@ -1,8 +1,9 @@
-//! `hive agent start`: a named agent opens beside the pane that asked for it, without taking
-//! the user's keyboard focus or switching what the user is looking at.
+//! `hive agent start` and `run`: a named agent or command opens beside the pane that asked for
+//! it, without taking the user's keyboard focus or switching what the user is looking at.
 use super::*;
-use crate::state::agents::SpawnRequest;
+use crate::state::agents::{Program, SpawnRequest};
 use crate::state::terminal_session::TerminalSession;
+use crate::terminal::view::TerminalView;
 use hive_core::agent::launch::Launch;
 
 impl ProjectCenter {
@@ -13,7 +14,8 @@ impl ProjectCenter {
         cx: &mut App,
     ) -> Entity<TerminalSession> {
         self.prune(cx);
-        let launch = Launch::New(request.kind);
+        let view = pane_view(&self.host, request, window, cx);
+        let session = view.read(cx).session().clone();
         let focused = window.focused(cx);
         let caller = (!request.tab)
             .then(|| {
@@ -23,29 +25,19 @@ impl ProjectCenter {
                 })
             })
             .flatten();
-        let session = match caller {
+        match caller {
             Some((panel, pane)) => {
-                let session = panel.update(cx, |panel, cx| {
-                    let session = panel.split_agent(
-                        pane.clone(),
-                        &request.worktree,
-                        launch,
-                        Axis::Horizontal,
-                        window,
-                        cx,
-                    );
+                panel.update(cx, |panel, cx| {
+                    panel.split_with(pane.clone(), view, Axis::Horizontal, window, cx);
                     // The caller stays the tab's active pane, as if nothing moved under it.
                     panel.focus_pane(pane, window, cx);
-                    session
                 });
                 restore_focus(focused, window, cx);
-                session
             }
             None => {
-                let panel = TerminalPanel::open_with_launch(
+                let panel = TerminalPanel::open_with_view(
                     &self.host,
-                    Some(&request.worktree),
-                    Some(launch),
+                    view,
                     // Nobody at the keyboard asked for this tab. It takes the keyboard only
                     // from the tab it covers, and never from a hidden project or from a field
                     // the user is typing in elsewhere.
@@ -54,17 +46,41 @@ impl ProjectCenter {
                     window,
                     cx,
                 );
-                let session = panel.read(cx).active_session(cx);
                 self.add(panel_handle(panel.clone()), window, cx);
                 self.terminals.push(panel);
                 self.sync_alone(cx);
-                session
             }
-        };
+        }
         session.update(cx, |session, cx| {
             session.set_name(Some(request.name.clone()), cx)
         });
         session
+    }
+}
+
+fn pane_view(
+    host: &Host,
+    request: &SpawnRequest,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<TerminalView> {
+    let worktree = request.worktree.as_path();
+    match &request.program {
+        Program::Agent(kind) => cx.new(|cx| {
+            let paths = (Some(worktree), Some(worktree));
+            TerminalView::on_host(host, paths, Some(Launch::New(*kind)), true, window, cx)
+        }),
+        Program::Command(line) => {
+            let session = cx.new(|cx| {
+                TerminalSession::run(
+                    worktree.to_owned(),
+                    Some(worktree.to_owned()),
+                    line.clone(),
+                    cx,
+                )
+            });
+            cx.new(|cx| TerminalView::with_session(session, Some(worktree), window, cx))
+        }
     }
 }
 

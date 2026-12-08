@@ -135,7 +135,11 @@ impl Socket {
         writeln!(
             stream,
             "{}",
-            serde_json::to_string(&Outcome::Result(Response::Agents { agents: vec![] })).unwrap()
+            serde_json::to_string(&Outcome::Result(Response::Agents {
+                agents: vec![],
+                commands: vec![]
+            }))
+            .unwrap()
         )
         .unwrap();
     }
@@ -165,7 +169,7 @@ fn handshake_discovery_and_calls_keep_two_instances_and_two_panes_separate() {
         client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
         let list = client.receive();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
         for tool in tools {
             assert!(tool["description"].as_str().unwrap().len() > 40);
             assert_eq!(tool["inputSchema"]["type"], "object");
@@ -285,9 +289,22 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
             json!({"target":"7","text":"Hello\n世界","wait":true,"timeout":2.5}),
         ),
         ("read", json!({"target":"helper","lines":20})),
+        (
+            "read",
+            json!({"target":"helper","transcript":true,"last":2}),
+        ),
         ("wait", json!({"target":"7","timeout":2.5})),
         ("interrupt", json!({"target":"7"})),
+        ("close", json!({"target":"helper"})),
+        ("run", json!({"name":"dev","command":"npm run dev"})),
+        ("wait", json!({"target":"dev","text":"ready","timeout":2.5})),
     ] {
+        // Some tool options are wire methods of their own.
+        let wire = match method {
+            "read" if args["transcript"] == true => "transcript",
+            "wait" if args.get("text").is_some() => "wait_for",
+            _ => method,
+        };
         client.call(2, method, args);
         let (mut stream, _) = socket.listener.accept().unwrap();
         stream
@@ -297,10 +314,7 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
         BufReader::new(&stream).read_line(&mut line).unwrap();
         let call: Call = serde_json::from_str(&line).unwrap();
         assert_eq!(call.from, Some(42));
-        assert_eq!(
-            serde_json::to_value(&call.request).unwrap()["method"],
-            method
-        );
+        assert_eq!(serde_json::to_value(&call.request).unwrap()["method"], wire);
         match call.request {
             Request::Start {
                 name,
@@ -308,13 +322,25 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
                 prompt,
                 tab,
                 timeout_ms,
+                checkout,
             } => {
                 assert_eq!(name, "helper");
                 assert_eq!(kind, hive_core::agent::AgentKind::ClaudeCode);
                 assert_eq!(prompt.as_deref(), Some("Review"));
                 assert!(tab);
                 assert_eq!(timeout_ms, Some(2500));
+                assert_eq!(checkout, hive_core::agent::api::Checkout::Current);
             }
+            Request::Close { target } => assert_eq!(target.to_string(), "helper"),
+            Request::Run { name, command, tab } => {
+                assert_eq!(
+                    (name.as_str(), command.as_str(), tab),
+                    ("dev", "npm run dev", false)
+                );
+            }
+            Request::WaitFor {
+                text, timeout_ms, ..
+            } => assert_eq!((text.as_str(), timeout_ms), ("ready", Some(2500))),
             Request::Send {
                 text,
                 wait,
@@ -326,6 +352,7 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
                 assert_eq!(timeout_ms, Some(2500));
             }
             Request::Read { lines, .. } => assert_eq!(lines, Some(20)),
+            Request::Transcript { last, .. } => assert_eq!(last, Some(2)),
             Request::Wait { timeout_ms, .. } => assert_eq!(timeout_ms, Some(2500)),
             Request::Interrupt { .. } => {}
             Request::List | Request::Report { .. } => panic!("unexpected request"),

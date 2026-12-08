@@ -5,13 +5,16 @@
 //! These types are the wire format; both ends are the same binary, but unknown fields and
 //! error codes are tolerated so an app and a CLI from adjacent versions still talk.
 
+pub mod cli;
 pub mod mcp_config;
 mod pane;
+pub mod relay;
 mod report;
 mod socket;
+pub mod stub;
 pub use report::{REPORT_GRANT_ENV, ReportGrant};
 
-pub use pane::{clear_environment, environment, link_launcher};
+pub use pane::{clear_environment, environment, link_launcher, remote_environment};
 pub use socket::{Incoming, call, call_on, listen};
 
 use super::{AgentKind, AgentStatus};
@@ -50,6 +53,10 @@ pub struct Call {
     /// agent opens beside.
     #[serde(default)]
     pub from: Option<u64>,
+    /// The calling pane on an SSH host (`HIVE_PANE`, its PTY id): Hive's own terminal ids do
+    /// not outlive a restart there. The Mac turns it into `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
     /// What the caller asks for.
     pub request: Request,
 }
@@ -60,7 +67,8 @@ pub struct Call {
 pub enum Request {
     /// Every agent running in a local Hive terminal.
     List,
-    /// Start an agent beside the caller's pane (or in a new tab) under a unique name.
+    /// Start an agent under a unique name: beside the caller's pane, in a new tab, or in a tab
+    /// of another worktree of the caller's project.
     Start {
         /// Unique among running agents; see [`valid_name`].
         name: String,
@@ -72,9 +80,40 @@ pub enum Request {
         /// The first task, sent as a message once the agent is ready for it.
         #[serde(default)]
         prompt: Option<String>,
-        /// How long the caller waits for the agent to run and take its first task.
+        /// How long the caller waits for the agent to run and take its first task; a new
+        /// worktree is created within it.
         #[serde(default)]
         timeout_ms: Option<u64>,
+        /// Where the agent works; the caller's worktree when absent.
+        #[serde(default)]
+        checkout: Checkout,
+    },
+    /// Run a shell command in a named pane beside the caller (or in a new tab), in the caller's
+    /// worktree. The pane keeps its output after the command exits and never becomes a shell.
+    Run {
+        /// Unique among open panes; see [`valid_name`].
+        name: String,
+        /// One line for `/bin/sh -c` in the user's login environment.
+        command: String,
+        /// Open a new tab instead of splitting the caller's pane.
+        #[serde(default)]
+        tab: bool,
+    },
+    /// Answer once a command pane's output shows `text`, or its command has exited.
+    WaitFor {
+        /// The command pane to watch.
+        target: Address,
+        /// Plain text to look for in the pane's last lines; output printed before the call
+        /// counts.
+        text: String,
+        /// How long the caller waits; the app forgets the request after it.
+        #[serde(default)]
+        timeout_ms: Option<u64>,
+    },
+    /// Close a pane the caller opened with `start`. Its worktree and branch stay.
+    Close {
+        /// The pane to close.
+        target: Address,
     },
     /// Submit the typed handoff for this pane's active pipeline attempt.
     Report {
@@ -107,6 +146,17 @@ pub enum Request {
         #[serde(default)]
         lines: Option<usize>,
     },
+    /// The last final answers of an agent's conversation, read from its CLI's transcript.
+    /// A method of its own, not a `Read` option: an older app refuses it instead of silently
+    /// answering with the screen.
+    Transcript {
+        /// The agent to read.
+        target: Address,
+        /// How many answers, newest last; one when absent, at most
+        /// [`crate::agent::conversation::transcript::MAX_ANSWERS`].
+        #[serde(default)]
+        last: Option<usize>,
+    },
     /// Answer once the agent is no longer working.
     Wait {
         /// The agent to wait for.
@@ -120,6 +170,27 @@ pub enum Request {
     Interrupt {
         /// The agent to stop.
         target: Address,
+    },
+}
+
+/// The checkout a started agent works in. An unknown variant from a newer CLI fails to parse,
+/// so it is refused instead of starting the agent in the caller's worktree.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Checkout {
+    /// The caller's worktree.
+    #[default]
+    Current,
+    /// A worktree of the caller's project, named by path, folder name or branch.
+    Existing {
+        /// Path, folder name or branch of the worktree.
+        worktree: String,
+    },
+    /// A new worktree of the caller's project; its folder and branch take the agent's name.
+    New {
+        /// The commit or ref the branch starts at; the project's default base when absent.
+        #[serde(default)]
+        base: Option<String>,
     },
 }
 
@@ -141,6 +212,47 @@ pub struct AgentInfo {
     /// The title the agent gave its terminal, usually its current task.
     #[serde(default)]
     pub title: Option<String>,
+    /// The project folder the worktree belongs to; filled by `list`.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    /// The terminal whose agent opened this pane with `start` in this run of Hive; filled by
+    /// `list`.
+    #[serde(default)]
+    pub parent: Option<u64>,
+    /// This is the caller's own pane; filled by `list`.
+    #[serde(default)]
+    pub me: bool,
+    /// The SSH target the pane runs on; `None` on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+/// A command pane opened with `run`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandInfo {
+    /// The pane's `HIVE_TERMINAL`.
+    pub id: u64,
+    /// The name it was run under.
+    pub name: String,
+    /// The command line.
+    pub command: String,
+    /// Where it runs.
+    pub worktree: PathBuf,
+    /// Whether it still runs.
+    pub state: CommandState,
+}
+
+/// Whether a command still runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CommandState {
+    /// Still running, or ending right now.
+    Running,
+    /// Finished; its output stays readable until the pane is closed.
+    Exited {
+        /// Its exit code; `None` when a signal ended it.
+        code: Option<i32>,
+    },
 }
 
 /// A successful answer.
@@ -153,11 +265,26 @@ pub enum Response {
     Agents {
         /// Agents in terminal order.
         agents: Vec<AgentInfo>,
+        /// Command panes opened with `run`, in terminal order.
+        #[serde(default)]
+        commands: Vec<CommandInfo>,
+    },
+    /// Answer to `run`, to `wait` on a command pane and to `wait --for`.
+    Command {
+        /// The command as it is now.
+        command: CommandInfo,
     },
     /// Answer to `start`, `send` and `wait`: the agent as it is now.
     Agent {
         /// The started, messaged or awaited agent.
         agent: AgentInfo,
+    },
+    /// Answer to `close`.
+    Closed,
+    /// Answer to `read --transcript`: final answers, oldest first.
+    Messages {
+        /// Each answer as the agent wrote it, usually Markdown.
+        messages: Vec<String>,
     },
     /// Answer to `read`.
     Text {
@@ -222,6 +349,13 @@ pub enum ErrorCode {
     Unsupported,
     /// The app is quitting or its endpoint is gone.
     Unavailable,
+    /// The caller's project lists no such worktree.
+    UnknownWorktree,
+    /// Git could not create the worktree, or its `.worktreeinclude` files could not be copied;
+    /// the worktree may be partly there.
+    WorktreeFailed,
+    /// The caller did not open this pane, so it is the user's to close.
+    NotOwner,
     /// A code from a newer Hive.
     #[serde(other)]
     Other,
@@ -399,6 +533,7 @@ mod tests {
     fn calls_round_trip_as_one_json_object() {
         let call = Call {
             from: Some(7),
+            pane: None,
             request: Request::Send {
                 to: Address::Name("reviewer".into()),
                 text: "check the diff".into(),
@@ -413,6 +548,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Call>(&line).unwrap(), call);
         let list = serde_json::to_string(&Call {
             from: None,
+            pane: None,
             request: Request::List,
         })
         .unwrap();
@@ -568,13 +704,160 @@ mod tests {
     }
 
     #[test]
+    fn a_start_without_a_checkout_runs_in_the_callers_worktree() {
+        let call: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"start","params":{"name":"helper","kind":"Codex"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            call.request,
+            Request::Start {
+                checkout: Checkout::Current,
+                ..
+            }
+        ));
+        let start = Request::Start {
+            name: "helper".into(),
+            kind: AgentKind::Codex,
+            tab: false,
+            prompt: None,
+            timeout_ms: None,
+            checkout: Checkout::New {
+                base: Some("origin/main".into()),
+            },
+        };
+        let line = serde_json::to_string(&start).unwrap();
+        assert!(
+            line.contains(r#""checkout":{"kind":"new","base":"origin/main"}"#),
+            "{line}"
+        );
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), start);
+    }
+
+    #[test]
+    fn an_unknown_checkout_is_refused_not_run_in_the_callers_worktree() {
+        let future = r#"{"request":{"method":"start","params":{"name":"helper","kind":"Codex","checkout":{"kind":"remote_vm"}}}}"#;
+        assert!(serde_json::from_str::<Call>(future).is_err());
+    }
+
+    #[test]
+    fn close_calls_name_their_target() {
+        let call: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"close","params":{"target":"reviewer"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            call.request,
+            Request::Close {
+                target: Address::Name("reviewer".into())
+            }
+        );
+        let closed = serde_json::to_string(&Outcome::Result(Response::Closed)).unwrap();
+        assert_eq!(closed, r#"{"result":{"kind":"closed"}}"#);
+    }
+
+    #[test]
+    fn run_and_wait_for_are_methods_of_their_own_and_list_reads_without_commands() {
+        let run: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"run","params":{"name":"dev","command":"npm run dev"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            run.request,
+            Request::Run {
+                name: "dev".into(),
+                command: "npm run dev".into(),
+                tab: false
+            }
+        );
+        let wait: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"wait_for","params":{"target":"dev","text":"ready"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            wait.request,
+            Request::WaitFor {
+                timeout_ms: None,
+                ..
+            }
+        ));
+        let older: Response = serde_json::from_str(r#"{"kind":"agents","agents":[]}"#).unwrap();
+        assert_eq!(
+            older,
+            Response::Agents {
+                agents: Vec::new(),
+                commands: Vec::new()
+            }
+        );
+        let exited = Response::Command {
+            command: CommandInfo {
+                id: 9,
+                name: "dev".into(),
+                command: "false".into(),
+                worktree: "/repo".into(),
+                state: CommandState::Exited { code: Some(1) },
+            },
+        };
+        assert_eq!(
+            serde_json::to_string(&exited).unwrap(),
+            r#"{"kind":"command","command":{"id":9,"name":"dev","command":"false","worktree":"/repo","state":{"kind":"exited","code":1}}}"#
+        );
+    }
+
+    #[test]
+    fn old_read_calls_still_parse_and_transcript_is_its_own_method() {
+        let read: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"read","params":{"target":"reviewer","lines":5}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read.request,
+            Request::Read {
+                target: Address::Name("reviewer".into()),
+                lines: Some(5)
+            }
+        );
+        let transcript: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"transcript","params":{"target":"7"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            transcript.request,
+            Request::Transcript {
+                target: Address::Terminal(7),
+                last: None
+            }
+        );
+        let answer = Outcome::Result(Response::Messages {
+            messages: vec!["done".into()],
+        });
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"result":{"kind":"messages","messages":["done"]}}"#
+        );
+    }
+
+    #[test]
+    fn agent_info_from_an_older_app_reads_without_project_parent_or_me() {
+        let agent: AgentInfo = serde_json::from_str(
+            r#"{"id":4,"name":"reviewer","kind":"Codex","state":"Idle","worktree":"/repo","title":null}"#,
+        )
+        .unwrap();
+        assert_eq!((agent.project, agent.parent, agent.me), (None, None, false));
+    }
+
+    #[test]
     fn skill_documents_every_command() {
         for command in [
             "agent list",
             "agent start",
+            "agent close",
+            "agent run",
+            "--for",
             "agent send",
             "agent wait",
             "agent read",
+            "--transcript",
             "agent interrupt",
             "agent report",
         ] {

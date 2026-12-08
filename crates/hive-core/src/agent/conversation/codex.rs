@@ -82,7 +82,7 @@ fn latest_rollout(sessions: &Path, directory: &Path, started: SystemTime) -> Opt
     })
 }
 
-fn rollout_files(sessions: &Path) -> Vec<PathBuf> {
+pub(super) fn rollout_files(sessions: &Path) -> Vec<PathBuf> {
     let mut directories = vec![sessions.to_path_buf()];
     for _ in 0..DATE_LEVELS {
         directories = directories

@@ -386,6 +386,11 @@ impl TerminalControl {
     pub fn is_closed(&self) -> bool {
         self.completion.is_closed()
     }
+    /// The child's exit code once [`TerminalControl::is_closed`]; `None` before that, when a
+    /// signal ended it, or when Hive closed the pane while it ran.
+    pub fn exit_code(&self) -> Option<i32> {
+        self.completion.exit_code()
+    }
     /// Blocking wait with an absolute deadline, used only during application shutdown or tests.
     pub fn wait_until(&self, deadline: Instant) -> bool {
         self.completion.wait_until(deadline)

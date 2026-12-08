@@ -14,7 +14,7 @@ use std::{
 #[cfg(feature = "remote-helper")]
 mod service;
 #[cfg(feature = "remote-helper")]
-pub use service::dispatch;
+pub use service::{dispatch, relay_socket};
 
 #[cfg(feature = "remote-helper")]
 pub(crate) fn claude_settings(id: &Id) -> io::Result<String> {
@@ -196,6 +196,9 @@ pub struct Signals {
     pub reported: Option<crate::agent::AgentStatus>,
     /// Recent output independent of input, echo or resize.
     pub streaming: bool,
+    /// Turns the agent reported starting since the PTY opened, so a turn shorter than the
+    /// Mac's poll still counts; zero from an older helper.
+    pub turns: u32,
 }
 
 /// Observe the requested terminals in one SSH call and one remote process-table pass.
@@ -256,7 +259,19 @@ pub fn start(
     use base64::Engine as _;
     use std::os::unix::ffi::OsStrExt as _;
     let encoded = base64::engine::general_purpose::STANDARD.encode(worktree.as_os_str().as_bytes());
-    let mut args = vec!["--worktree64", &encoded];
+    // The pane's `hive agent` reaches this Hive through the relay of this name.
+    let api = match host {
+        Host::Ssh { target } => Some(crate::agent::api::relay::endpoint_name(
+            &crate::state::hive_dir(),
+            target,
+        )),
+        Host::Local => None,
+    };
+    let mut args: Vec<&str> = api
+        .iter()
+        .flat_map(|name| ["--api", name.as_str()])
+        .collect();
+    args.extend(["--worktree64", &encoded]);
     if let Some((program, arguments)) = program {
         args.push(program);
         args.extend_from_slice(arguments);
@@ -286,6 +301,17 @@ pub fn stop(host: &Host, id: &Id, cancel: &command::Cancellation) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn signals_from_an_older_helper_read_without_turns() {
+        let row: Foreground = serde_json::from_str(
+            r#"{"agent":"Codex","conversation":null,"signals":{"reported":"Idle","streaming":true}}"#,
+        )
+        .unwrap();
+        let signals = row.signals.unwrap();
+        assert_eq!((signals.turns, signals.streaming), (0, true));
+    }
+
     #[test]
     fn only_a_fixed_hex_identity_can_name_a_remote_socket() {
         let id = Id::fresh();
