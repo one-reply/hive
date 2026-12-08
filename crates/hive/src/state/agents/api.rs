@@ -159,7 +159,10 @@ impl Agents {
                 self.transcript(&target, last, incoming, cx);
                 return;
             }
-            Request::Interrupt { target } => self.interrupt(&target, cx),
+            Request::Interrupt { target } => {
+                self.interrupt(target, incoming, cx);
+                return;
+            }
             Request::Wait { target, timeout_ms } => match self.working_agent(&target, cx) {
                 Ok(Some(session)) => {
                     self.waits.push(Waiting {
@@ -517,8 +520,37 @@ impl Agents {
         }
     }
 
-    /// `hive agent interrupt`: Esc, the key Claude Code and Codex stop a turn with.
-    fn interrupt(&self, target: &Address, cx: &mut Context<Self>) -> Result<Response, ApiError> {
+    /// `hive agent interrupt`. An SSH pane is looked at on its host first: the poll's status
+    /// may be seconds old, and Esc in a dialog would answer it for the user.
+    fn interrupt(&self, target: Address, incoming: Incoming, cx: &mut Context<Self>) {
+        let remote = self.resolve(&target, cx).ok().and_then(|found| {
+            let session = found.session.read(cx);
+            let pty = session.remote_pty.clone()?;
+            Some((found.id, session.host.clone(), pty))
+        });
+        let Some((session, host, pty)) = remote else {
+            incoming.reply(outcome(self.interrupt_now(&target, cx)));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let looked = Self::look_now(&this, session, host, pty, cx).await;
+            let answer = looked.and_then(|_| {
+                this.update(cx, |this, cx| this.interrupt_now(&target, cx))
+                    .unwrap_or_else(|_| {
+                        Err(ApiError::new(ErrorCode::Unavailable, "Hive is quitting"))
+                    })
+            });
+            incoming.reply(outcome(answer));
+        })
+        .detach();
+    }
+
+    /// Esc, the key Claude Code and Codex stop a turn with.
+    fn interrupt_now(
+        &self,
+        target: &Address,
+        cx: &mut Context<Self>,
+    ) -> Result<Response, ApiError> {
         let found = self.resolve(target, cx)?;
         self.agent(found.id).ok_or_else(|| no_agent(target))?;
         check_interrupt(target, self.recipient(found.id).status)?;
@@ -601,12 +633,6 @@ impl Agents {
                 format!("No open Hive pane is called {address}; run hive agent list"),
             )
         })?;
-        if !watched.probe.host.is_local() {
-            return Err(ApiError::new(
-                ErrorCode::Unsupported,
-                "Agents in SSH terminals cannot be reached yet",
-            ));
-        }
         let session = watched
             .session
             .upgrade()
@@ -665,7 +691,7 @@ impl Agents {
     fn info(&self, session: EntityId) -> Result<AgentInfo, ApiError> {
         self.all()
             .find(|(_, agent)| agent.session == session)
-            .map(|((_, worktree), agent)| agent_info(worktree, agent))
+            .map(|((host, worktree), agent)| agent_info(host, worktree, agent))
             .ok_or_else(|| ApiError::new(ErrorCode::NoAgent, "The pane runs no agent now"))
     }
 
@@ -674,7 +700,6 @@ impl Agents {
         // Terminal order, which is the order agents were opened in, stays stable across calls.
         self.watched
             .iter()
-            .filter(|watched| watched.probe.host.is_local())
             .filter_map(|watched| {
                 let session = self.live_session(watched.id, cx)?;
                 let mut info = self.info(watched.id).ok()?;
@@ -689,7 +714,7 @@ impl Agents {
     }
 }
 
-fn agent_info(worktree: &Path, agent: &AgentSession) -> AgentInfo {
+fn agent_info(host: &Host, worktree: &Path, agent: &AgentSession) -> AgentInfo {
     AgentInfo {
         id: agent.session.as_u64(),
         name: agent.name.as_ref().map(ToString::to_string),
@@ -700,6 +725,10 @@ fn agent_info(worktree: &Path, agent: &AgentSession) -> AgentInfo {
         project: None,
         parent: None,
         me: false,
+        host: match host {
+            Host::Local => None,
+            Host::Ssh { target } => Some(target.clone()),
+        },
     }
 }
 
@@ -988,6 +1017,66 @@ mod tests {
         agents.update(cx, |agents, cx| {
             agents.probes(cx);
             assert!(!agents.name_taken("reviewer", cx));
+        });
+    }
+
+    #[gpui::test]
+    fn an_ssh_pane_is_listed_reachable_and_takes_its_hosts_fresh_report(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{Agents, look};
+        use super::{Host, Path, TerminalSession};
+        use AgentStatus::{Idle, WaitingApproval};
+        use gpui_kit::AppContext as _;
+        use hive_core::remote::pty::{Foreground, Id, Signals};
+        use hive_core::terminal::{Terminal, TerminalSize};
+        use std::time::Instant;
+
+        let host = Host::Ssh {
+            target: "box".into(),
+        };
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let session = cx.new(|_| {
+            let mut session = TerminalSession::for_test(terminal);
+            session.remote_pty = Some(Id::fresh());
+            session.host = host.clone();
+            session
+        });
+        let id = session.entity_id();
+        let agents = cx.new(|cx| Agents::new(None, cx));
+        let observation = |reported| Foreground {
+            agent: Some(AgentKind::Codex),
+            conversation: None,
+            signals: Some(Signals {
+                reported: Some(reported),
+                streaming: false,
+                turns: 1,
+            }),
+        };
+        agents.update(cx, |agents, cx| {
+            let terminal = session.read(cx).terminal().unwrap();
+            agents.watch(
+                &session,
+                &host,
+                Some(AgentKind::Codex),
+                Path::new("/srv"),
+                terminal,
+            );
+            agents.watched[0].probe.remote = Some(observation(Idle));
+            let probes = agents.probes(cx);
+            agents.apply(look(&probes), Instant::now(), cx);
+            let listed = agents.infos(None, cx);
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].host.as_deref(), Some("box"));
+
+            // Right before Enter, Hive looks again: a prompt shown since the poll counts.
+            agents.observed(id, observation(WaitingApproval), cx);
+            assert_eq!(agents.recipient(id).status, Some(WaitingApproval));
+
+            let target = Address::Terminal(id.as_u64());
+            assert!(agents.find_pane(&target, cx).is_ok());
+            let refused = agents.conversation(&target, cx).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Unsupported);
         });
     }
 

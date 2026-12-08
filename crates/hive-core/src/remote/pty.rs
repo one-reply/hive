@@ -196,6 +196,9 @@ pub struct Signals {
     pub reported: Option<crate::agent::AgentStatus>,
     /// Recent output independent of input, echo or resize.
     pub streaming: bool,
+    /// Turns the agent reported starting since the PTY opened, so a turn shorter than the
+    /// Mac's poll still counts; zero from an older helper.
+    pub turns: u32,
 }
 
 /// Observe the requested terminals in one SSH call and one remote process-table pass.
@@ -286,6 +289,17 @@ pub fn stop(host: &Host, id: &Id, cancel: &command::Cancellation) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn signals_from_an_older_helper_read_without_turns() {
+        let row: Foreground = serde_json::from_str(
+            r#"{"agent":"Codex","conversation":null,"signals":{"reported":"Idle","streaming":true}}"#,
+        )
+        .unwrap();
+        let signals = row.signals.unwrap();
+        assert_eq!((signals.turns, signals.streaming), (0, true));
+    }
+
     #[test]
     fn only_a_fixed_hex_identity_can_name_a_remote_socket() {
         let id = Id::fresh();

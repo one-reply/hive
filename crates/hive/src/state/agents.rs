@@ -4,6 +4,7 @@
 //! table snapshot (in the background) tells which terminals run an agent in the foreground.
 //! What the agent is doing comes from its own reports when it sends them (Claude Code hooks,
 //! OSC 7501), otherwise from its output timing. The sidebar observes this entity.
+use hive_core::agent::api::{ApiError, ErrorCode};
 use hive_core::host::Host;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -208,24 +209,16 @@ impl Agents {
                     if this
                         .update(cx, |this, cx| {
                             for (entity, id) in sessions {
-                                if let Some(watched) =
-                                    this.watched.iter_mut().find(|watched| watched.id == entity)
-                                {
-                                    match &result {
-                                        Ok(observed) => {
-                                            watched.probe.remote =
-                                                Some(observed.get(&id).cloned().unwrap_or_default())
-                                        }
-                                        Err(_)
-                                            if watched
-                                                .session
-                                                .upgrade()
-                                                .is_some_and(|s| s.read(cx).exited) =>
-                                        {
-                                            watched.probe.remote = Some(Default::default());
-                                        }
-                                        Err(_) => {}
+                                match &result {
+                                    Ok(observed) => this.observed(
+                                        entity,
+                                        observed.get(&id).cloned().unwrap_or_default(),
+                                        cx,
+                                    ),
+                                    Err(_) if this.live_session(entity, cx).is_none() => {
+                                        this.observed(entity, Default::default(), cx)
                                     }
+                                    Err(_) => {}
                                 }
                             }
                         })
@@ -565,6 +558,54 @@ impl Agents {
         session.update(cx, |session, cx| session.queue_message(message, cx));
     }
 
+    /// A fresh look at an SSH pane, from the poll or right before a message or Esc reaches it.
+    /// The host counts turns, so one that started and ended since the last look still ends a
+    /// `send --wait`; its agent's own report is applied at once.
+    pub(crate) fn observed(
+        &mut self,
+        id: EntityId,
+        foreground: hive_core::remote::pty::Foreground,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(watched) = self.watched.iter_mut().find(|watched| watched.id == id) else {
+            return;
+        };
+        let started = started_turn(watched.probe.remote.as_ref(), &foreground);
+        let report = foreground
+            .signals
+            .filter(|_| foreground.agent.is_some() && foreground.agent == watched.sighted)
+            .map(|signals| signals.reported)
+            .filter(|reported| *reported != watched.reported);
+        watched.probe.remote = Some(foreground);
+        if started {
+            self.note_status(id, AgentStatus::Working);
+        }
+        if let Some(reported) = report {
+            self.report_status(id, reported, cx);
+        }
+    }
+
+    /// Looks at the SSH pane `id` on `host` now and applies what it shows; the answer says
+    /// what the pane runs.
+    pub(crate) async fn look_now(
+        this: &WeakEntity<Self>,
+        session: EntityId,
+        host: Host,
+        id: hive_core::remote::pty::Id,
+        cx: &mut AsyncApp,
+    ) -> Result<hive_core::remote::pty::Foreground, ApiError> {
+        let executor = cx.background_executor().clone();
+        let observed = crate::state::file_io::run(executor, move |cancel| {
+            hive_core::remote::pty::observe(&host, std::slice::from_ref(&id), cancel)
+                .map(|mut observed| observed.remove(&id).unwrap_or_default())
+        })
+        .await
+        .map_err(|error| ApiError::new(ErrorCode::Unavailable, error))?;
+        this.update(cx, |this, cx| this.observed(session, observed.clone(), cx))
+            .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Hive is quitting"))?;
+        Ok(observed)
+    }
+
     /// Forgets closed terminals and returns what the poll needs for the rest.
     fn remote_terminals(
         &self,
@@ -722,6 +763,18 @@ impl Agents {
             cx.notify();
         }
     }
+}
+
+/// Whether the host counted a turn since the `before` look; the first look counts none, and
+/// an older helper always reports zero.
+fn started_turn(
+    before: Option<&hive_core::remote::pty::Foreground>,
+    now: &hive_core::remote::pty::Foreground,
+) -> bool {
+    let turns = |foreground: &hive_core::remote::pty::Foreground| {
+        foreground.signals.map(|signals| signals.turns)
+    };
+    matches!((before.and_then(turns), turns(now)), (Some(before), Some(now)) if now != before)
 }
 
 /// Blocking: one process table snapshot resolves every terminal.
@@ -1090,6 +1143,7 @@ mod tests {
                     signals: Some(Signals {
                         streaming,
                         reported,
+                        turns: 0,
                     }),
                 });
                 let probes = agents.probes(cx);
@@ -1100,6 +1154,26 @@ mod tests {
             });
         }
         assert_eq!(*pane.attention.borrow(), [WaitingInput]);
+    }
+
+    #[test]
+    fn a_turn_counts_once_the_host_has_counted_another_since_the_last_look() {
+        use hive_core::remote::pty::{Foreground, Signals};
+        let look = |turns| Foreground {
+            signals: Some(Signals {
+                turns,
+                ..Signals::default()
+            }),
+            ..Foreground::default()
+        };
+        assert!(!super::started_turn(None, &look(3)), "the first look");
+        assert!(!super::started_turn(Some(&look(3)), &look(3)));
+        assert!(super::started_turn(Some(&look(3)), &look(4)));
+        assert!(
+            super::started_turn(Some(&look(u32::MAX)), &look(0)),
+            "wrapped"
+        );
+        assert!(!super::started_turn(Some(&Foreground::default()), &look(1)));
     }
 
     #[gpui::test]

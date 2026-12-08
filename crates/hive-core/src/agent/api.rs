@@ -216,6 +216,9 @@ pub struct AgentInfo {
     /// This is the caller's own pane; filled by `list`.
     #[serde(default)]
     pub me: bool,
+    /// The SSH target the pane runs on; `None` on this Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// A command pane opened with `run`.
