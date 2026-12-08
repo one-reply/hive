@@ -66,7 +66,25 @@ pub(super) struct Row {
     search: String,
 }
 
+pub(super) fn attention_section(mut rows: Vec<Row>) -> Section {
+    rows.sort_by_key(|row| !row.requires_action());
+    Section { header: None, rows }
+}
+
 impl Row {
+    fn requires_action(&self) -> bool {
+        let status = match &self.look {
+            Look::PipelineGate { .. } => return true,
+            Look::PipelineAgent { status, .. } => *status,
+            Look::Attention(attention) => attention.status,
+            _ => return false,
+        };
+        matches!(
+            status,
+            AgentStatus::WaitingInput | AgentStatus::WaitingApproval | AgentStatus::Failed
+        )
+    }
+
     fn new(look: Look, target: Target, label: String, words: &[&str]) -> Self {
         Self {
             look,
@@ -517,6 +535,53 @@ mod tests {
             let found = filter(sample(), query);
             assert_eq!(found.iter().map(|s| s.rows.len()).sum::<usize>(), 4);
         }
+    }
+
+    #[test]
+    fn actionable_reports_precede_finishes_and_selection_follows_the_target() {
+        use super::super::attention_selection;
+        let project = project(checkouts());
+        let ordinary = |id, status| {
+            let mut agent = session(id, Some("Task"));
+            agent.status = status;
+            attention_row(Attention::new(&project, None, &agent), agent.session)
+        };
+        let mut failed = session(4, None);
+        failed.status = AgentStatus::Failed;
+        let rows = vec![
+            ordinary(1, AgentStatus::Done),
+            ordinary(2, AgentStatus::WaitingApproval),
+            pipeline_row("omna-app", "task", &failed),
+            gate_row(3, "omna-app", "Approve plan"),
+            ordinary(5, AgentStatus::WaitingInput),
+        ];
+        let section = attention_section(rows);
+        let targets: Vec<_> = section.rows.iter().map(|row| row.target.clone()).collect();
+        let session = |id: u64| Target::Session(EntityId::from(id));
+        assert_eq!(
+            targets,
+            [
+                session(2),
+                session(4),
+                Target::Pipeline(3),
+                session(5),
+                session(1)
+            ]
+        );
+        let sections = filter(vec![section], "omna");
+        assert_eq!(
+            attention_selection(&sections, Some(&session(1)))
+                .unwrap()
+                .row,
+            4
+        );
+        assert_eq!(
+            attention_selection(&sections, Some(&session(9)))
+                .unwrap()
+                .row,
+            0
+        );
+        assert_eq!(attention_selection(&[], Some(&session(1))), None);
     }
 
     #[test]

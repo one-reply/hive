@@ -16,7 +16,7 @@ const TITLE_LINE_HEIGHT: f32 = 1.25;
 
 pub(in crate::ui::workspace) struct Attention {
     kind: AgentKind,
-    status: AgentStatus,
+    pub(super) status: AgentStatus,
     title: SharedString,
     agent: SharedString,
     location: SharedString,
