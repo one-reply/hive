@@ -27,6 +27,7 @@ use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, 
 use gpui_kit::*;
 
 use crate::app::AppState;
+use crate::state::skill_stub::SkillStub;
 use crate::ui::entrance::entering;
 use ai::AiPage;
 use appearance::AppearancePage;
@@ -173,6 +174,7 @@ pub struct SettingsWindow {
     search_exclusions: Entity<files::ExclusionsField>,
     pipelines: Entity<pipelines::PipelinesPage>,
     updates: Entity<updates::UpdatesPage>,
+    skill_stub: Entity<SkillStub>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -182,6 +184,7 @@ impl SettingsWindow {
         let (store, projects) = (state.store.clone(), state.projects.clone());
         let notifications = state.notifications.clone();
         notifications.update(cx, |notifications, cx| notifications.refresh(cx));
+        let skill_stub = cx.new(SkillStub::new);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Search settings")
@@ -212,6 +215,7 @@ impl SettingsWindow {
             search_exclusions: cx.new(|cx| files::ExclusionsField::new(window, cx)),
             pipelines: cx.new(|cx| pipelines::PipelinesPage::new(window, cx)),
             updates: cx.new(updates::UpdatesPage::new),
+            skill_stub: skill_stub.clone(),
             _subscriptions: vec![
                 search_events,
                 cx.observe(&store, |this, _, cx| {
@@ -220,10 +224,12 @@ impl SettingsWindow {
                 }),
                 cx.observe(&projects, |_, _, cx| cx.notify()),
                 cx.observe(&notifications, |_, _, cx| cx.notify()),
+                cx.observe(&skill_stub, |_, _, cx| cx.notify()),
                 // The user allows notifications in System Settings and comes back here.
                 cx.observe_window_activation(window, move |_, window, cx| {
                     if window.is_window_active() {
                         notifications.update(cx, |notifications, cx| notifications.refresh(cx));
+                        skill_stub.update(cx, |skill_stub, cx| skill_stub.refresh(cx));
                     }
                 }),
             ],
@@ -347,7 +353,7 @@ impl SettingsWindow {
                 Page::Appearance => self.appearance.clone().into_any_element(),
                 Page::Shortcuts => self.shortcuts.clone().into_any_element(),
                 Page::Updates => self.updates.clone().into_any_element(),
-                Page::Agents => agents::render(window, cx).into_any_element(),
+                Page::Agents => agents::render(&self.skill_stub, window, cx).into_any_element(),
                 Page::Terminal => terminal::render(window, cx).into_any_element(),
                 Page::Editor => editor::render(cx).into_any_element(),
                 Page::Files => {

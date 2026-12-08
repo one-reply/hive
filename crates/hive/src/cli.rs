@@ -24,6 +24,8 @@ Usage:
   hive --version        Print the version
   hive --skill          Explain how agents use `hive agent`
   hive agent <command>  Reach the agents in Hive's terminals; `hive agent --help` lists the commands
+  hive skill install|uninstall|status
+                        Teach agents you start yourself in a Hive pane to use `hive agent`
   hive mcp --socket <absolute-path> --terminal <id>";
 
 /// What a bare `hive` says instead of opening a second window on the same data folder.
@@ -79,6 +81,7 @@ enum Mode<'a> {
     Hook(&'a [OsString]),
     Mcp(&'a [OsString]),
     Agent(&'a [OsString]),
+    SkillStub(&'a [OsString]),
     /// A word no mode answers to.
     Unknown(&'a OsStr),
 }
@@ -107,6 +110,7 @@ fn mode(args: &[OsString], origin: Origin) -> Mode<'_> {
         Some("--agent-hook") => Mode::Hook(rest),
         Some("mcp") => Mode::Mcp(rest),
         Some("agent") => Mode::Agent(rest),
+        Some("skill") => Mode::SkillStub(rest),
         _ if origin.launch_services => Mode::App,
         _ => Mode::Unknown(first),
     }
@@ -123,11 +127,49 @@ pub(crate) fn run(args: &[OsString], origin: Origin) -> Option<ExitCode> {
         Mode::Hook(args) => forward_hook(args),
         Mode::Mcp(args) => crate::mcp::run(args),
         Mode::Agent(args) => agent(args),
+        Mode::SkillStub(args) => skill_stub(args),
         Mode::Unknown(word) => {
             eprintln!("hive: unknown argument {word:?}\n\n{USAGE}");
             ExitCode::from(2)
         }
     })
+}
+
+/// `hive skill …`: one line per skills folder, `<state> <folder>`; failures go to stderr.
+fn skill_stub(args: &[OsString]) -> ExitCode {
+    use hive_core::agent::api::stub::{self, StubState};
+    let action = match args {
+        [action] => action.to_str(),
+        _ => None,
+    };
+    let change: fn(&Path) -> Result<(), stub::StubError> = match action {
+        Some("status") => |_| Ok(()),
+        Some("install") => stub::install,
+        Some("uninstall") => stub::uninstall,
+        _ => {
+            eprintln!("hive: usage: hive skill install|uninstall|status");
+            return ExitCode::from(2);
+        }
+    };
+    let mut failed = false;
+    let mut lines = Vec::new();
+    for root in stub::roots() {
+        if let Err(error) = change(&root) {
+            eprintln!("hive: {error}");
+            failed = true;
+        }
+        let state = match stub::status(&root) {
+            StubState::Absent => "absent",
+            StubState::Installed => "installed",
+            StubState::Outdated => "outdated",
+            StubState::Foreign => "foreign",
+        };
+        lines.push(format!("{state} {}", root.join(stub::STUB_NAME).display()));
+    }
+    match (print(&lines.join("\n")), failed) {
+        (_, true) => ExitCode::from(1),
+        (code, false) => code,
+    }
 }
 
 fn forward_hook(args: &[OsString]) -> ExitCode {
@@ -869,6 +911,8 @@ mod tests {
         let hook = line(&["hive", "--agent-hook", "/tmp/hh/e", "7"]);
         assert_eq!(from_shell(&hook), Mode::Hook(&hook[2..]));
         assert_eq!(from_shell(&line(&["hive", "--skill"])), Mode::Skill);
+        let stub = line(&["hive", "skill", "install"]);
+        assert_eq!(from_shell(&stub), Mode::SkillStub(&stub[2..]));
     }
 
     #[test]

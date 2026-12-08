@@ -15,6 +15,7 @@ pub(crate) mod keep_awake;
 pub(crate) mod notifications;
 pub(crate) mod pipelines;
 pub mod projects;
+pub(crate) mod skill_stub;
 pub mod store;
 pub(crate) mod terminal_session;
 pub(crate) mod terminals;

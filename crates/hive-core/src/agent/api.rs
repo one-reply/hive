@@ -9,6 +9,7 @@ pub mod mcp_config;
 mod pane;
 mod report;
 mod socket;
+pub mod stub;
 pub use report::{REPORT_GRANT_ENV, ReportGrant};
 
 pub use pane::{clear_environment, environment, link_launcher};
