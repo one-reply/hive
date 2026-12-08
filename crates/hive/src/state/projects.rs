@@ -185,7 +185,8 @@ impl Projects {
         })
     }
 
-    /// Creates a worktree (generated name when `name` is blank), rescans and returns its path.
+    /// Creates a worktree (generated name when `name` is blank), copies the ignored files the
+    /// project's `.worktreeinclude` names into a local one, rescans and returns its path.
     pub fn create_worktree(
         &mut self,
         host: &Host,
@@ -212,8 +213,15 @@ impl Projects {
                                 .check_executable(&project.host)
                                 .map_err(|error| error.to_string())?;
                         }
-                        worktree::create(&project, Some(&name), Some(&base), &stop)
-                            .map_err(creating::failure)
+                        let created = worktree::create(&project, Some(&name), Some(&base), &stop)
+                            .map_err(creating::failure)?;
+                        // shortcut: `.worktreeinclude` is copied with local file I/O; copy over
+                        // the host when SSH projects ask for it.
+                        if project.host.is_local() {
+                            worktree::copy_included(&project.path, &created.path, &stop)
+                                .map_err(|error| creating::copy_failure(&created.path, &error))?;
+                        }
+                        Ok(created)
                     }
                 })
                 .await;
@@ -265,6 +273,18 @@ impl Projects {
         self.items
             .iter()
             .find(|p| p.host == *host && p.path == path)
+    }
+
+    /// The open project that is, or holds the worktree, `path` on `host`.
+    pub(crate) fn owner(&self, host: &Host, path: &Path) -> Option<&Project> {
+        self.items.iter().find(|project| {
+            project.host == *host
+                && (project.path == path
+                    || project
+                        .worktrees
+                        .iter()
+                        .any(|worktree| worktree.path == path))
+        })
     }
 
     pub(crate) fn rescan(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -473,6 +493,69 @@ mod tests {
             assert!(projects.items[0].identity.is_default());
         });
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_created_worktree_gets_the_ignored_files_worktreeinclude_names(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::state::store::Store;
+        use gpui_kit::AppContext as _;
+        use hive_core::git::testing;
+        use hive_core::state::ProjectRef;
+
+        let scratch = std::env::temp_dir().join(format!(
+            "hive-create-worktree-include-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        // Git reports resolved paths: /var is /private/var on macOS.
+        let scratch = scratch.canonicalize().unwrap();
+        let repo = scratch.join("app");
+        testing::init(&repo);
+        std::fs::write(repo.join(".gitignore"), ".env\nbuild/\n").unwrap();
+        std::fs::write(repo.join(".worktreeinclude"), ".env\n").unwrap();
+        std::fs::write(repo.join(".env"), "TOKEN=local\n").unwrap();
+        std::fs::create_dir(repo.join("build")).unwrap();
+        std::fs::write(repo.join("build/cache"), "large").unwrap();
+        testing::run(&repo, &["add", ".gitignore", ".worktreeinclude"]);
+        testing::run(&repo, &["commit", "-q", "-m", "init"]);
+        let store = cx.new(Store::with_held_recovery);
+        store.update(cx, |store, _| {
+            store
+                .state
+                .projects
+                .push(ProjectRef::new(repo.clone(), Host::Local));
+        });
+        let projects = cx.new(|cx| super::Projects::new(&store, cx));
+        cx.run_until_parked();
+
+        let created = projects.update(cx, |projects, cx| {
+            projects.create_worktree(
+                &Host::Local,
+                &repo,
+                "helper".into(),
+                String::new(),
+                None,
+                cx,
+            )
+        });
+        let path = cx.foreground_executor().block_test(created).unwrap();
+        assert_eq!(path, scratch.join("app-worktrees/helper"));
+        assert_eq!(
+            std::fs::read_to_string(path.join(".env")).unwrap(),
+            "TOKEN=local\n"
+        );
+        assert!(
+            !path.join("build").exists(),
+            "only what .worktreeinclude names"
+        );
+        projects.read_with(cx, |projects, _| {
+            let owner = projects.owner(&Host::Local, &path).unwrap();
+            assert_eq!(owner.path, repo);
+            assert!(projects.owner(&Host::Local, &scratch).is_none());
+        });
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 
     #[gpui::test]

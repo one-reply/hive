@@ -1,7 +1,9 @@
 //! Command-line modes of the Hive binary that run without a window: Claude hook forwarding,
 //! `hive --skill` and `hive agent …`, which agents in Hive's terminals use to reach the app.
 use hive_core::agent::AgentKind;
-use hive_core::agent::api::{self, Address, ApiError, Call, ErrorCode, Outcome, Request, Response};
+use hive_core::agent::api::{
+    self, Address, ApiError, Call, Checkout, ErrorCode, Outcome, Request, Response,
+};
 use hive_core::agent::launch::AGENTS;
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -30,7 +32,9 @@ const AGENT_USAGE: &str = "\
 Usage:
   hive agent list
   hive agent report <ticket-json> <result-json>
-  hive agent start <name> --kind <claude|codex|opencode|agy> [--prompt <task>] [--tab]
+  hive agent start <name> --kind <claude|codex|opencode|agy> [--prompt <task>]
+                   [--tab | --worktree <worktree> | --new-worktree [--base <ref>]]
+  hive agent close <target>
   hive agent send <target> <text> [--wait]
   hive agent wait <target>
   hive agent read <target> [--lines <n>]
@@ -245,8 +249,11 @@ struct Words {
     prompt: Option<String>,
     lines: Option<String>,
     timeout: Option<String>,
+    worktree: Option<String>,
+    base: Option<String>,
     tab: bool,
     wait: bool,
+    new_worktree: bool,
 }
 
 fn parse(args: &[String]) -> Result<Parsed, String> {
@@ -309,8 +316,24 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
                 tab: words.tab,
                 prompt: words.prompt.clone(),
                 timeout_ms: millis(timeout),
+                checkout: checkout(&words)?,
             };
-            (request, timeout, &["--kind", "--prompt", "--tab"])
+            let allowed = &[
+                "--kind",
+                "--prompt",
+                "--tab",
+                "--worktree",
+                "--new-worktree",
+                "--base",
+            ];
+            (request, timeout, allowed)
+        }
+        "close" => {
+            let [target] = positional(&words)?;
+            let request = Request::Close {
+                target: address(&target)?,
+            };
+            (request, timeout(QUICK_TIMEOUT)?, &[])
         }
         "send" => {
             let [to, text] = positional(&words)?;
@@ -382,6 +405,9 @@ fn words(args: &[String]) -> Result<Words, String> {
             "--prompt" => words.prompt = Some(value("--prompt")?),
             "--lines" => words.lines = Some(value("--lines")?),
             "--timeout" => words.timeout = Some(value("--timeout")?),
+            "--worktree" => words.worktree = Some(value("--worktree")?),
+            "--base" => words.base = Some(value("--base")?),
+            "--new-worktree" => words.new_worktree = true,
             "--tab" => words.tab = true,
             "--wait" => words.wait = true,
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
@@ -409,6 +435,9 @@ fn reject_unused(words: &Words, allowed: &[&str]) -> Result<(), String> {
         ("--lines", words.lines.is_some()),
         ("--tab", words.tab),
         ("--wait", words.wait),
+        ("--worktree", words.worktree.is_some()),
+        ("--new-worktree", words.new_worktree),
+        ("--base", words.base.is_some()),
     ];
     match given
         .into_iter()
@@ -417,6 +446,27 @@ fn reject_unused(words: &Words, allowed: &[&str]) -> Result<(), String> {
         Some((flag, _)) => Err(format!("{flag} does not apply to this command")),
         None => Ok(()),
     }
+}
+
+/// Where `start` opens its agent: `--tab`, `--worktree` and `--new-worktree` each pick a place,
+/// so only one may be given.
+fn checkout(words: &Words) -> Result<Checkout, String> {
+    let places = [words.tab, words.worktree.is_some(), words.new_worktree];
+    if places.into_iter().filter(|given| *given).count() > 1 {
+        return Err("choose one of --tab, --worktree and --new-worktree".into());
+    }
+    if words.base.is_some() && !words.new_worktree {
+        return Err("--base applies only with --new-worktree".into());
+    }
+    Ok(match (&words.worktree, words.new_worktree) {
+        (Some(worktree), _) => Checkout::Existing {
+            worktree: worktree.clone(),
+        },
+        (None, true) => Checkout::New {
+            base: words.base.clone(),
+        },
+        (None, false) => Checkout::Current,
+    })
 }
 
 fn kind(kind: Option<&str>) -> Result<AgentKind, String> {
@@ -485,12 +535,68 @@ mod tests {
                 tab: true,
                 prompt: Some("Review".into()),
                 timeout_ms: Some(90_000),
+                checkout: Checkout::Current,
             }
         );
         assert!(parse_words(&["start", "Reviewer", "--kind", "codex"]).is_err());
         assert!(parse_words(&["start", "reviewer"]).is_err());
         assert!(parse_words(&["start", "reviewer", "--kind", "aider"]).is_err());
         assert!(parse_words(&["start", "reviewer", "--kind", "claude", "--wait"]).is_err());
+    }
+
+    #[test]
+    fn start_places_the_helper_in_the_callers_an_existing_or_a_new_worktree() {
+        let checkout = |line: &[&str]| match request(line).request {
+            Request::Start { checkout, .. } => checkout,
+            other => panic!("{other:?}"),
+        };
+        let start = ["start", "fixer", "--kind", "codex"];
+        assert_eq!(checkout(&start), Checkout::Current);
+        assert_eq!(
+            checkout(&[&start[..], &["--worktree", "lavender"]].concat()),
+            Checkout::Existing {
+                worktree: "lavender".into()
+            }
+        );
+        assert_eq!(
+            checkout(&[&start[..], &["--new-worktree"]].concat()),
+            Checkout::New { base: None }
+        );
+        assert_eq!(
+            checkout(&[&start[..], &["--new-worktree", "--base", "origin/main"]].concat()),
+            Checkout::New {
+                base: Some("origin/main".into())
+            }
+        );
+    }
+
+    #[test]
+    fn worktree_flags_exclude_each_other_and_a_base_needs_a_new_worktree() {
+        let start = ["start", "fixer", "--kind", "codex"];
+        for extra in [
+            &["--tab", "--new-worktree"][..],
+            &["--tab", "--worktree", "lavender"],
+            &["--worktree", "lavender", "--new-worktree"],
+            &["--base", "main"],
+            &["--worktree", "lavender", "--base", "main"],
+            &["--worktree"],
+        ] {
+            let line = [&start[..], extra].concat();
+            assert!(parse_words(&line).is_err(), "{line:?}");
+        }
+        assert!(parse_words(&["send", "lead", "hi", "--new-worktree"]).is_err());
+    }
+
+    #[test]
+    fn close_names_its_target() {
+        assert_eq!(
+            request(&["close", "reviewer"]).request,
+            Request::Close {
+                target: Address::Name("reviewer".into())
+            }
+        );
+        assert!(parse_words(&["close"]).is_err());
+        assert!(parse_words(&["close", "reviewer", "--tab"]).is_err());
     }
 
     #[test]

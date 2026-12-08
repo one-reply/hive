@@ -63,6 +63,15 @@ pub(super) fn failure(error: WorktreeError) -> String {
     }
 }
 
+/// What the user is told when the worktree exists but the files its `.worktreeinclude` names
+/// did not all arrive; the copy never overwrites, so creating the files by hand is safe.
+pub(super) fn copy_failure(worktree: &Path, error: &hive_core::worktree::ProvisionError) -> String {
+    format!(
+        "Created {}, but could not copy the files .worktreeinclude names: {error}",
+        worktree.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

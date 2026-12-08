@@ -27,12 +27,21 @@ Each command prints one JSON line. Errors print `{"error":{"code":…,"message":
 and exit with status 1; usage mistakes exit with status 2.
 
 - `hive agent list` lists the agents in every Hive pane with `id`, `name`, `kind`, `state`,
-  `worktree` and `title`.
-- `hive agent start <name> --kind <claude|codex|opencode|agy> [--prompt <task>] [--tab]` opens
-  the agent in a new pane beside yours, in your worktree, and returns once it runs. `--tab`
-  opens a new tab instead. Give the first task with `--prompt`, not with a later `send`.
-  A name has lowercase letters, digits, `-` or `_`, starts with a letter, has at most 32
-  characters and is unique among running agents.
+  `worktree`, `title`, `project` (the project folder), `parent` (the pane whose agent started
+  it in this run of Hive) and `me` (your own pane).
+- `hive agent start <name> --kind <claude|codex|opencode|agy> [--prompt <task>]
+  [--tab | --worktree <worktree> | --new-worktree [--base <ref>]]` opens the agent and returns
+  once it runs. By default it opens in a new pane beside yours, in your worktree; `--tab` opens
+  a new tab instead. `--worktree` opens a tab in another worktree of your project, named by
+  path, folder name or branch. `--new-worktree` first creates a worktree whose folder and
+  branch take the agent's name, starting at `--base` or the project's default base, and copies
+  the ignored files the project's `.worktreeinclude` names into it. Check `worktree` in the
+  answer. Give the first task with `--prompt`, not with a later `send`. A name has lowercase
+  letters, digits, `-` or `_`, starts with a letter, has at most 32 characters and is unique
+  among running agents.
+- `hive agent close <target>` closes a pane you opened with `start`, after its agent stopped
+  working or exited. Its worktree and branch stay. Any other pane answers `not_owner`: it is
+  the user's.
 - `hive agent send <target> <text> [--wait]` types the text into the agent's prompt and submits
   it. The recipient sees it inside `<hive-message from="…">` with your name or pane id, so it
   can answer with `hive agent send`. With `--wait` the command returns when the turn your
@@ -70,7 +79,7 @@ finished turn; ask it to answer with `hive agent send`, or use `hive agent wait`
   dialog. `not_ready` and `timeout` do not prove the message was lost or delivered: check with
   `hive agent read` before sending it again.
 - Agents in one worktree share its files. Agree on who edits what; let one agent edit a file
-  at a time.
+  at a time, or give a helper its own worktree with `--new-worktree`.
 - Send your final report without `--wait` to avoid mutual waits. Cancellation/timeouts stop
   waiting, not already submitted work; inspect the target before retrying a mutation.
 

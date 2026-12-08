@@ -60,7 +60,8 @@ pub struct Call {
 pub enum Request {
     /// Every agent running in a local Hive terminal.
     List,
-    /// Start an agent beside the caller's pane (or in a new tab) under a unique name.
+    /// Start an agent under a unique name: beside the caller's pane, in a new tab, or in a tab
+    /// of another worktree of the caller's project.
     Start {
         /// Unique among running agents; see [`valid_name`].
         name: String,
@@ -72,9 +73,18 @@ pub enum Request {
         /// The first task, sent as a message once the agent is ready for it.
         #[serde(default)]
         prompt: Option<String>,
-        /// How long the caller waits for the agent to run and take its first task.
+        /// How long the caller waits for the agent to run and take its first task; a new
+        /// worktree is created within it.
         #[serde(default)]
         timeout_ms: Option<u64>,
+        /// Where the agent works; the caller's worktree when absent.
+        #[serde(default)]
+        checkout: Checkout,
+    },
+    /// Close a pane the caller opened with `start`. Its worktree and branch stay.
+    Close {
+        /// The pane to close.
+        target: Address,
     },
     /// Submit the typed handoff for this pane's active pipeline attempt.
     Report {
@@ -123,6 +133,27 @@ pub enum Request {
     },
 }
 
+/// The checkout a started agent works in. An unknown variant from a newer CLI fails to parse,
+/// so it is refused instead of starting the agent in the caller's worktree.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Checkout {
+    /// The caller's worktree.
+    #[default]
+    Current,
+    /// A worktree of the caller's project, named by path, folder name or branch.
+    Existing {
+        /// Path, folder name or branch of the worktree.
+        worktree: String,
+    },
+    /// A new worktree of the caller's project; its folder and branch take the agent's name.
+    New {
+        /// The commit or ref the branch starts at; the project's default base when absent.
+        #[serde(default)]
+        base: Option<String>,
+    },
+}
+
 /// An agent as the CLI reports it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentInfo {
@@ -141,6 +172,16 @@ pub struct AgentInfo {
     /// The title the agent gave its terminal, usually its current task.
     #[serde(default)]
     pub title: Option<String>,
+    /// The project folder the worktree belongs to; filled by `list`.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
+    /// The terminal whose agent opened this pane with `start` in this run of Hive; filled by
+    /// `list`.
+    #[serde(default)]
+    pub parent: Option<u64>,
+    /// This is the caller's own pane; filled by `list`.
+    #[serde(default)]
+    pub me: bool,
 }
 
 /// A successful answer.
@@ -159,6 +200,8 @@ pub enum Response {
         /// The started, messaged or awaited agent.
         agent: AgentInfo,
     },
+    /// Answer to `close`.
+    Closed,
     /// Answer to `read`.
     Text {
         /// Plain text without colors, trailing blank lines removed.
@@ -222,6 +265,13 @@ pub enum ErrorCode {
     Unsupported,
     /// The app is quitting or its endpoint is gone.
     Unavailable,
+    /// The caller's project lists no such worktree.
+    UnknownWorktree,
+    /// Git could not create the worktree, or its `.worktreeinclude` files could not be copied;
+    /// the worktree may be partly there.
+    WorktreeFailed,
+    /// The caller did not open this pane, so it is the user's to close.
+    NotOwner,
     /// A code from a newer Hive.
     #[serde(other)]
     Other,
@@ -568,10 +618,73 @@ mod tests {
     }
 
     #[test]
+    fn a_start_without_a_checkout_runs_in_the_callers_worktree() {
+        let call: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"start","params":{"name":"helper","kind":"Codex"}}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            call.request,
+            Request::Start {
+                checkout: Checkout::Current,
+                ..
+            }
+        ));
+        let start = Request::Start {
+            name: "helper".into(),
+            kind: AgentKind::Codex,
+            tab: false,
+            prompt: None,
+            timeout_ms: None,
+            checkout: Checkout::New {
+                base: Some("origin/main".into()),
+            },
+        };
+        let line = serde_json::to_string(&start).unwrap();
+        assert!(
+            line.contains(r#""checkout":{"kind":"new","base":"origin/main"}"#),
+            "{line}"
+        );
+        assert_eq!(serde_json::from_str::<Request>(&line).unwrap(), start);
+    }
+
+    #[test]
+    fn an_unknown_checkout_is_refused_not_run_in_the_callers_worktree() {
+        let future = r#"{"request":{"method":"start","params":{"name":"helper","kind":"Codex","checkout":{"kind":"remote_vm"}}}}"#;
+        assert!(serde_json::from_str::<Call>(future).is_err());
+    }
+
+    #[test]
+    fn close_calls_name_their_target() {
+        let call: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"close","params":{"target":"reviewer"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            call.request,
+            Request::Close {
+                target: Address::Name("reviewer".into())
+            }
+        );
+        let closed = serde_json::to_string(&Outcome::Result(Response::Closed)).unwrap();
+        assert_eq!(closed, r#"{"result":{"kind":"closed"}}"#);
+    }
+
+    #[test]
+    fn agent_info_from_an_older_app_reads_without_project_parent_or_me() {
+        let agent: AgentInfo = serde_json::from_str(
+            r#"{"id":4,"name":"reviewer","kind":"Codex","state":"Idle","worktree":"/repo","title":null}"#,
+        )
+        .unwrap();
+        assert_eq!((agent.project, agent.parent, agent.me), (None, None, false));
+    }
+
+    #[test]
     fn skill_documents_every_command() {
         for command in [
             "agent list",
             "agent start",
+            "agent close",
             "agent send",
             "agent wait",
             "agent read",
