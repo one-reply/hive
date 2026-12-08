@@ -537,16 +537,16 @@ impl Agents {
             Some((found.id, session.host.clone(), pty))
         });
         let Some((session, host, pty)) = remote else {
-            incoming.reply(outcome(self.interrupt_now(&target, cx)));
+            incoming.reply(outcome(self.interrupt_now(&target, None, cx)));
             return;
         };
         cx.spawn(async move |this, cx| {
             let looked = Self::look_now(&this, session, host, pty, cx).await;
             let answer = looked.and_then(|_| {
-                this.update(cx, |this, cx| this.interrupt_now(&target, cx))
-                    .unwrap_or_else(|_| {
-                        Err(ApiError::new(ErrorCode::Unavailable, "Hive is quitting"))
-                    })
+                this.update(cx, |this, cx| {
+                    this.interrupt_now(&target, Some(session), cx)
+                })
+                .unwrap_or_else(|_| Err(ApiError::new(ErrorCode::Unavailable, "Hive is quitting")))
             });
             incoming.reply(outcome(answer));
         })
@@ -557,9 +557,16 @@ impl Agents {
     fn interrupt_now(
         &self,
         target: &Address,
+        observed_session: Option<EntityId>,
         cx: &mut Context<Self>,
     ) -> Result<Response, ApiError> {
         let found = self.resolve(target, cx)?;
+        if observed_session.is_some_and(|session| session != found.id) {
+            return Err(ApiError::new(
+                ErrorCode::AgentGone,
+                format!("{target} changed while Hive checked its status"),
+            ));
+        }
         self.agent(found.id).ok_or_else(|| no_agent(target))?;
         check_interrupt(target, self.recipient(found.id).status)?;
         found
@@ -888,6 +895,55 @@ mod tests {
         check_start, settle, start_verdict,
     };
     use gpui_kit as gpui;
+
+    #[gpui::test]
+    fn interrupt_refuses_a_name_that_now_points_to_a_different_pane(cx: &mut gpui::TestAppContext) {
+        use super::{AgentSession, Agents, Host, Path, TerminalSession};
+        use gpui_kit::AppContext as _;
+        use hive_core::terminal::{Terminal, TerminalSize};
+
+        let agents = cx.new(|cx| Agents::new(None, cx));
+        let mut pane = || {
+            let terminal =
+                Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+            let session = cx.new(|_| TerminalSession::for_test(terminal));
+            agents.update(cx, |agents, cx| {
+                let terminal = session.read(cx).terminal().unwrap();
+                agents.watch(&session, &Host::Local, None, Path::new("/repo"), terminal);
+            });
+            session
+        };
+        let observed = pane();
+        let replacement = pane();
+        observed.update(cx, |session, _| session.name = Some("worker".into()));
+        let address = Address::Name("worker".into());
+        let checked = agents.update(cx, |agents, cx| agents.resolve(&address, cx).unwrap().id);
+
+        observed.update(cx, |session, _| session.name = None);
+        replacement.update(cx, |session, _| session.name = Some("worker".into()));
+        agents.update(cx, |agents, cx| {
+            agents.by_worktree.insert(
+                (Host::Local, "/repo".into()),
+                vec![AgentSession {
+                    session: replacement.entity_id(),
+                    kind: AgentKind::Codex,
+                    status: AgentStatus::Working,
+                    reported: true,
+                    unread: false,
+                    title: None,
+                    name: Some("worker".into()),
+                }],
+            );
+            assert_eq!(
+                agents.resolve(&address, cx).unwrap().id,
+                replacement.entity_id()
+            );
+            let error = agents
+                .interrupt_now(&address, Some(checked), cx)
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::AgentGone);
+        });
+    }
 
     #[gpui::test]
     fn only_a_pane_that_runs_an_agent_can_be_read(cx: &mut gpui::TestAppContext) {
