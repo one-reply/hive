@@ -356,7 +356,7 @@ mod tests {
             let from = Some(caller.entity_id().as_u64());
             let sent = agents.send(from, &target, "hi", cx).err().unwrap().code;
             assert_eq!(sent, ErrorCode::AgentGone);
-            assert!(agents.interrupt_now(&target, cx).is_err());
+            assert!(agents.interrupt_now(&target, None, cx).is_err());
             assert_eq!(agents.command_pane(&target, cx), Some(dev.entity_id()));
             let listed = agents.commands(cx);
             assert_eq!(listed.len(), 1);
