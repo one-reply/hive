@@ -195,8 +195,12 @@ fn own(id: &Id, path: &Path, args: &[OsString]) -> io::Result<()> {
     let prepared = (|| {
         let listener = UnixListener::bind(path)?;
         let cleanup = SocketPath(path);
+        let (api, args) = match args {
+            [option, name, rest @ ..] if option == "--api" => (Some(api_socket(name)?), rest),
+            _ => (None, args),
+        };
         let (guard, command_args) = worktree::for_session(args)?;
-        let (child, master) = spawn(id, command_args)?;
+        let (child, master) = spawn(id, command_args, api.as_deref())?;
         Ok::<_, io::Error>((listener, cleanup, guard, child, master))
     })();
     let (listener, _cleanup, _worktree, mut child, master) = match prepared {
@@ -286,7 +290,22 @@ fn own(id: &Id, path: &Path, args: &[OsString]) -> io::Result<()> {
     Ok(())
 }
 
-fn spawn(id: &Id, args: &[OsString]) -> io::Result<(Child, File)> {
+/// The relay socket a pane's `hive agent` reaches the Mac through; see
+/// [`crate::agent::api::relay`]. Only names [`crate::agent::api::relay::endpoint_name`] makes.
+fn api_socket(name: &OsStr) -> io::Result<PathBuf> {
+    let name = name.to_str().filter(|name| {
+        name.strip_prefix("api-")
+            .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    });
+    Ok(private_directory()?.join(name.ok_or_else(usage)?))
+}
+
+/// The relay's socket for the `agent relay <name>` command.
+pub fn relay_socket(name: &OsStr) -> io::Result<PathBuf> {
+    api_socket(name)
+}
+
+fn spawn(id: &Id, args: &[OsString], api: Option<&Path>) -> io::Result<(Child, File)> {
     let size = Winsize {
         ws_col: 80,
         ws_row: 24,
@@ -316,6 +335,23 @@ fn spawn(id: &Id, args: &[OsString]) -> io::Result<(Child, File)> {
         .env("TERM", "xterm-256color")
         .env("COLORTERM", "truecolor")
         .env("TERM_PROGRAM", "hive");
+    crate::agent::api::clear_environment(&mut command);
+    if let Some(socket) = api {
+        let executable = std::env::current_exe()?;
+        // The launcher is a convenience: `HIVE_BIN` still works when linking it fails.
+        let launcher = private_directory()
+            .map(|dir| dir.join(concat!("bin-", env!("CARGO_PKG_VERSION"))))
+            .and_then(|dir| crate::agent::api::link_launcher(&dir, &executable))
+            .ok();
+        let pane = id.to_string();
+        crate::agent::api::remote_environment(
+            &mut command,
+            socket,
+            &pane,
+            launcher.as_deref(),
+            &executable,
+        );
+    }
     let mut slave = Some(pty.user);
     unsafe {
         command.pre_exec(move || {

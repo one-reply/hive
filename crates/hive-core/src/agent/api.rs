@@ -8,12 +8,13 @@
 pub mod cli;
 pub mod mcp_config;
 mod pane;
+pub mod relay;
 mod report;
 mod socket;
 pub mod stub;
 pub use report::{REPORT_GRANT_ENV, ReportGrant};
 
-pub use pane::{clear_environment, environment, link_launcher};
+pub use pane::{clear_environment, environment, link_launcher, remote_environment};
 pub use socket::{Incoming, call, call_on, listen};
 
 use super::{AgentKind, AgentStatus};
@@ -52,6 +53,10 @@ pub struct Call {
     /// agent opens beside.
     #[serde(default)]
     pub from: Option<u64>,
+    /// The calling pane on an SSH host (`HIVE_PANE`, its PTY id): Hive's own terminal ids do
+    /// not outlive a restart there. The Mac turns it into `from`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane: Option<String>,
     /// What the caller asks for.
     pub request: Request,
 }
@@ -528,6 +533,7 @@ mod tests {
     fn calls_round_trip_as_one_json_object() {
         let call = Call {
             from: Some(7),
+            pane: None,
             request: Request::Send {
                 to: Address::Name("reviewer".into()),
                 text: "check the diff".into(),
@@ -542,6 +548,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Call>(&line).unwrap(), call);
         let list = serde_json::to_string(&Call {
             from: None,
+            pane: None,
             request: Request::List,
         })
         .unwrap();

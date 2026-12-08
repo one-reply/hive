@@ -84,6 +84,8 @@ pub(crate) struct Agents {
     runs: Vec<api::Running>,
     /// `wait` calls on command panes.
     watches: Vec<api::Watching>,
+    /// The agent API relay of each SSH host with Hive panes.
+    relays: api::Relays,
     /// Launchable agent CLIs found on this Mac at the last scan.
     installed: Vec<AgentKind>,
     _installed_scan: Task<()>,
@@ -188,7 +190,11 @@ impl Agents {
         let remote_poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
-                let Ok(hosts) = this.update(cx, |this, cx| this.remote_terminals(cx)) else {
+                let Ok(hosts) = this.update(cx, |this, cx| {
+                    let hosts = this.remote_terminals(cx);
+                    this.keep_relays(hosts.keys(), cx);
+                    hosts
+                }) else {
                     return;
                 };
                 let mut tasks = Vec::new();
@@ -255,6 +261,7 @@ impl Agents {
             starts: Vec::new(),
             runs: Vec::new(),
             watches: Vec::new(),
+            relays: Default::default(),
             installed: Vec::new(),
             _installed_scan: Task::ready(()),
             _poll: poll,

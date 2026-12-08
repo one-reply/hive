@@ -38,7 +38,7 @@ pub fn prepare(host: &Host, cancellation: &command::Cancellation) -> Result<Dire
 /// Hosts this run of Hive has installed or found its helper on.
 static INSTALLED: Mutex<Option<HashSet<Host>>> = Mutex::new(None);
 
-pub(super) fn ensure(host: &Host, cancellation: &command::Cancellation) -> Result<(), Error> {
+pub(crate) fn ensure(host: &Host, cancellation: &command::Cancellation) -> Result<(), Error> {
     if INSTALLED
         .lock()
         .map_err(connection)?

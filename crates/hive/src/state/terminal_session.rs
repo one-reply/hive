@@ -60,6 +60,9 @@ pub(crate) struct TerminalSession {
     /// The terminal whose agent opened this pane with `hive agent start`; only it may close the
     /// pane. Kept for this run only: a saved layout is no proof of who opened a pane.
     pub(crate) opener: Option<EntityId>,
+    /// Panes whose agents sent this pane a message in this run: an agent on an SSH host may
+    /// answer them although they are not on its host.
+    pub(crate) heard_from: Vec<EntityId>,
     /// The line `hive agent run` started this pane with; kept for this run only, so a restored
     /// layout reopens the pane as a plain shell and never reruns the command.
     pub(crate) command: Option<String>,
@@ -139,6 +142,7 @@ impl TerminalSession {
             draft_task: None,
             name: None,
             opener: None,
+            heard_from: Vec::new(),
             command: None,
             inbox: VecDeque::new(),
             inbox_task: None,
@@ -457,6 +461,7 @@ impl TerminalSession {
             draft_task: None,
             name: None,
             opener: None,
+            heard_from: Vec::new(),
             command: None,
             inbox: VecDeque::new(),
             inbox_task: None,

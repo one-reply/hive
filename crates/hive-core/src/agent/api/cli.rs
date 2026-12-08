@@ -75,6 +75,9 @@ fn call(mut invocation: Invocation) -> Result<Response, ApiError> {
     }
     let call = Call {
         from,
+        pane: std::env::var("HIVE_PANE")
+            .ok()
+            .filter(|pane| !pane.is_empty()),
         request: invocation.request,
     };
     let outcome = super::call(Path::new(&socket), &call, invocation.timeout + ANSWER_GRACE)
