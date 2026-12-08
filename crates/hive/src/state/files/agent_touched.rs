@@ -8,10 +8,17 @@ use super::*;
 use crate::state::agents::{AgentSession, Agents, AgentsEvent};
 use hive_core::agent::{AgentKind, AgentStatus};
 use hive_core::files::decorations::Decoration;
+use std::collections::{HashMap, hash_map::Entry};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TouchSource {
+    AgentHook,
+    Git,
+}
 
 #[derive(Default)]
 pub(super) struct AgentActivity {
-    touched: HashSet<PathBuf>,
+    touched: HashMap<PathBuf, TouchSource>,
     follow: bool,
     working: bool,
     /// Git's badges when a turn of an agent that cannot name its files began.
@@ -60,7 +67,14 @@ impl AgentActivity {
         };
         let new: Vec<_> = changed_files(baseline, decorations)
             .into_iter()
-            .filter(|path| self.touched.insert(path.clone()))
+            .filter(|path| {
+                if let Entry::Vacant(entry) = self.touched.entry(path.clone()) {
+                    entry.insert(TouchSource::Git);
+                    true
+                } else {
+                    false
+                }
+            })
             .collect();
         if self.ending {
             self.baseline = None;
@@ -69,9 +83,9 @@ impl AgentActivity {
         new
     }
 
-    /// A hook named `path`; `true` when it was not marked yet.
-    fn reported(&mut self, path: PathBuf) -> bool {
-        self.touched.insert(path)
+    /// The previous source distinguishes a new file from a newly confirmed mark.
+    fn reported(&mut self, path: PathBuf) -> Option<TouchSource> {
+        self.touched.insert(path, TouchSource::AgentHook)
     }
 }
 
@@ -108,8 +122,8 @@ fn changed_files(
 }
 
 impl Files {
-    pub(crate) fn is_agent_touched(&self, path: &Path) -> bool {
-        self.agent.touched.contains(path)
+    pub(crate) fn touch_source(&self, path: &Path) -> Option<TouchSource> {
+        self.agent.touched.get(path).copied()
     }
 
     pub(crate) fn follows_agent(&self) -> bool {
@@ -134,8 +148,12 @@ impl Files {
             .target
             .as_ref()
             .is_some_and(|t| t.host == *host && t.path == *worktree);
-        if ours && self.destination_for.is_none() && self.agent.reported(path.clone()) {
-            self.touched(vec![path.clone()], cx);
+        if ours && self.destination_for.is_none() {
+            match self.agent.reported(path.clone()) {
+                None => self.touched(vec![path.clone()], cx),
+                Some(TouchSource::Git) => cx.notify(),
+                Some(TouchSource::AgentHook) => {}
+            }
         }
     }
 
