@@ -4,6 +4,7 @@ use hive_core::agent::AgentKind;
 use hive_core::agent::api::{
     self, Address, ApiError, Call, Checkout, ErrorCode, Outcome, Request, Response,
 };
+use hive_core::agent::conversation::transcript::MAX_ANSWERS;
 use hive_core::agent::launch::AGENTS;
 use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
@@ -37,7 +38,7 @@ Usage:
   hive agent close <target>
   hive agent send <target> <text> [--wait]
   hive agent wait <target>
-  hive agent read <target> [--lines <n>]
+  hive agent read <target> [--lines <n> | --transcript [--last <n>]]
   hive agent interrupt <target>
 Every command accepts --timeout <seconds>. `hive --skill` explains how agents use them.";
 
@@ -248,12 +249,14 @@ struct Words {
     kind: Option<String>,
     prompt: Option<String>,
     lines: Option<String>,
+    last: Option<String>,
     timeout: Option<String>,
     worktree: Option<String>,
     base: Option<String>,
     tab: bool,
     wait: bool,
     new_worktree: bool,
+    transcript: bool,
 }
 
 fn parse(args: &[String]) -> Result<Parsed, String> {
@@ -359,19 +362,27 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
             };
             (request, timeout, &[])
         }
+        "read" if words.transcript => {
+            let [target] = positional(&words)?;
+            let last = number(&words.last, "--last")?;
+            if last.is_some_and(|last| !(1..=MAX_ANSWERS).contains(&last)) {
+                return Err(format!("--last expects 1 to {MAX_ANSWERS}"));
+            }
+            let request = Request::Transcript {
+                target: address(&target)?,
+                last,
+            };
+            (
+                request,
+                timeout(QUICK_TIMEOUT)?,
+                &["--transcript", "--last"],
+            )
+        }
         "read" => {
             let [target] = positional(&words)?;
-            let lines = match &words.lines {
-                None => None,
-                Some(lines) => Some(
-                    lines
-                        .parse()
-                        .map_err(|_| format!("--lines expects a number, got {lines:?}"))?,
-                ),
-            };
             let request = Request::Read {
                 target: address(&target)?,
-                lines,
+                lines: number(&words.lines, "--lines")?,
             };
             (request, timeout(QUICK_TIMEOUT)?, &["--lines"])
         }
@@ -404,6 +415,8 @@ fn words(args: &[String]) -> Result<Words, String> {
             "--kind" => words.kind = Some(value("--kind")?),
             "--prompt" => words.prompt = Some(value("--prompt")?),
             "--lines" => words.lines = Some(value("--lines")?),
+            "--last" => words.last = Some(value("--last")?),
+            "--transcript" => words.transcript = true,
             "--timeout" => words.timeout = Some(value("--timeout")?),
             "--worktree" => words.worktree = Some(value("--worktree")?),
             "--base" => words.base = Some(value("--base")?),
@@ -415,6 +428,17 @@ fn words(args: &[String]) -> Result<Words, String> {
         }
     }
     Ok(words)
+}
+
+fn number(value: &Option<String>, flag: &str) -> Result<Option<usize>, String> {
+    value
+        .as_ref()
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| format!("{flag} expects a number, got {value:?}"))
+        })
+        .transpose()
 }
 
 fn positional<const N: usize>(words: &Words) -> Result<[String; N], String> {
@@ -433,6 +457,8 @@ fn reject_unused(words: &Words, allowed: &[&str]) -> Result<(), String> {
         ("--kind", words.kind.is_some()),
         ("--prompt", words.prompt.is_some()),
         ("--lines", words.lines.is_some()),
+        ("--last", words.last.is_some()),
+        ("--transcript", words.transcript),
         ("--tab", words.tab),
         ("--wait", words.wait),
         ("--worktree", words.worktree.is_some()),
@@ -641,12 +667,34 @@ mod tests {
             &["list", "extra"],
             &["list", "--bogus"],
             &["read"],
+            &["read", "lead", "--last", "2"],
+            &["read", "lead", "--transcript", "--lines", "5"],
+            &["read", "lead", "--transcript", "--last", "0"],
+            &["read", "lead", "--transcript", "--last", "21"],
             &["frobnicate"],
         ] {
             assert!(parse_words(line).is_err(), "{line:?}");
         }
         assert_eq!(parse_words(&[]), Ok(Parsed::Help));
         assert_eq!(parse_words(&["--help"]), Ok(Parsed::Help));
+    }
+
+    #[test]
+    fn read_from_the_transcript_asks_for_the_last_answers() {
+        assert_eq!(
+            request(&["read", "reviewer", "--transcript"]).request,
+            Request::Transcript {
+                target: Address::Name("reviewer".into()),
+                last: None
+            }
+        );
+        assert_eq!(
+            request(&["read", "7", "--transcript", "--last", "3"]).request,
+            Request::Transcript {
+                target: Address::Terminal(7),
+                last: Some(3)
+            }
+        );
     }
 
     #[test]

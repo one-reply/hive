@@ -117,6 +117,17 @@ pub enum Request {
         #[serde(default)]
         lines: Option<usize>,
     },
+    /// The last final answers of an agent's conversation, read from its CLI's transcript.
+    /// A method of its own, not a `Read` option: an older app refuses it instead of silently
+    /// answering with the screen.
+    Transcript {
+        /// The agent to read.
+        target: Address,
+        /// How many answers, newest last; one when absent, at most
+        /// [`crate::agent::conversation::transcript::MAX_ANSWERS`].
+        #[serde(default)]
+        last: Option<usize>,
+    },
     /// Answer once the agent is no longer working.
     Wait {
         /// The agent to wait for.
@@ -202,6 +213,11 @@ pub enum Response {
     },
     /// Answer to `close`.
     Closed,
+    /// Answer to `read --transcript`: final answers, oldest first.
+    Messages {
+        /// Each answer as the agent wrote it, usually Markdown.
+        messages: Vec<String>,
+    },
     /// Answer to `read`.
     Text {
         /// Plain text without colors, trailing blank lines removed.
@@ -671,6 +687,39 @@ mod tests {
     }
 
     #[test]
+    fn old_read_calls_still_parse_and_transcript_is_its_own_method() {
+        let read: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"read","params":{"target":"reviewer","lines":5}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read.request,
+            Request::Read {
+                target: Address::Name("reviewer".into()),
+                lines: Some(5)
+            }
+        );
+        let transcript: Call = serde_json::from_str(
+            r#"{"from":3,"request":{"method":"transcript","params":{"target":"7"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            transcript.request,
+            Request::Transcript {
+                target: Address::Terminal(7),
+                last: None
+            }
+        );
+        let answer = Outcome::Result(Response::Messages {
+            messages: vec!["done".into()],
+        });
+        assert_eq!(
+            serde_json::to_string(&answer).unwrap(),
+            r#"{"result":{"kind":"messages","messages":["done"]}}"#
+        );
+    }
+
+    #[test]
     fn agent_info_from_an_older_app_reads_without_project_parent_or_me() {
         let agent: AgentInfo = serde_json::from_str(
             r#"{"id":4,"name":"reviewer","kind":"Codex","state":"Idle","worktree":"/repo","title":null}"#,
@@ -688,6 +737,7 @@ mod tests {
             "agent send",
             "agent wait",
             "agent read",
+            "--transcript",
             "agent interrupt",
             "agent report",
         ] {

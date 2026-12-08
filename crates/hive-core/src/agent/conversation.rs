@@ -12,6 +12,7 @@ mod process;
 #[cfg(not(feature = "desktop"))]
 #[path = "conversation/process_linux.rs"]
 mod process;
+pub mod transcript;
 
 pub use discovery::Discovery;
 

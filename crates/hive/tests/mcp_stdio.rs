@@ -285,10 +285,20 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
             json!({"target":"7","text":"Hello\n世界","wait":true,"timeout":2.5}),
         ),
         ("read", json!({"target":"helper","lines":20})),
+        (
+            "read",
+            json!({"target":"helper","transcript":true,"last":2}),
+        ),
         ("wait", json!({"target":"7","timeout":2.5})),
         ("interrupt", json!({"target":"7"})),
         ("close", json!({"target":"helper"})),
     ] {
+        // `read` with `transcript` is the wire's own `transcript` method.
+        let wire = if args["transcript"] == true {
+            "transcript"
+        } else {
+            method
+        };
         client.call(2, method, args);
         let (mut stream, _) = socket.listener.accept().unwrap();
         stream
@@ -298,10 +308,7 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
         BufReader::new(&stream).read_line(&mut line).unwrap();
         let call: Call = serde_json::from_str(&line).unwrap();
         assert_eq!(call.from, Some(42));
-        assert_eq!(
-            serde_json::to_value(&call.request).unwrap()["method"],
-            method
-        );
+        assert_eq!(serde_json::to_value(&call.request).unwrap()["method"], wire);
         match call.request {
             Request::Start {
                 name,
@@ -330,6 +337,7 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
                 assert_eq!(timeout_ms, Some(2500));
             }
             Request::Read { lines, .. } => assert_eq!(lines, Some(20)),
+            Request::Transcript { last, .. } => assert_eq!(last, Some(2)),
             Request::Wait { timeout_ms, .. } => assert_eq!(timeout_ms, Some(2500)),
             Request::Interrupt { .. } => {}
             Request::List | Request::Report { .. } => panic!("unexpected request"),
