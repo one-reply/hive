@@ -165,7 +165,7 @@ fn handshake_discovery_and_calls_keep_two_instances_and_two_panes_separate() {
         client.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
         let list = client.receive();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 7);
         for tool in tools {
             assert!(tool["description"].as_str().unwrap().len() > 40);
             assert_eq!(tool["inputSchema"]["type"], "object");
@@ -287,6 +287,7 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
         ("read", json!({"target":"helper","lines":20})),
         ("wait", json!({"target":"7","timeout":2.5})),
         ("interrupt", json!({"target":"7"})),
+        ("close", json!({"target":"helper"})),
     ] {
         client.call(2, method, args);
         let (mut stream, _) = socket.listener.accept().unwrap();
@@ -308,13 +309,16 @@ fn all_mutating_tools_forward_typed_calls_and_preserve_api_errors() {
                 prompt,
                 tab,
                 timeout_ms,
+                checkout,
             } => {
                 assert_eq!(name, "helper");
                 assert_eq!(kind, hive_core::agent::AgentKind::ClaudeCode);
                 assert_eq!(prompt.as_deref(), Some("Review"));
                 assert!(tab);
                 assert_eq!(timeout_ms, Some(2500));
+                assert_eq!(checkout, hive_core::agent::api::Checkout::Current);
             }
+            Request::Close { target } => assert_eq!(target.to_string(), "helper"),
             Request::Send {
                 text,
                 wait,

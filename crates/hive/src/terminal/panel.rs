@@ -284,7 +284,7 @@ impl TerminalPanel {
     /// Close one pane; closing the last one closes the tab. `reveal` says whether the user
     /// closed it: the pane that takes its place gets the keyboard then, or when the keyboard
     /// was in the closed pane, and never from a field the user is typing in elsewhere.
-    fn close_pane(
+    pub(crate) fn close_pane(
         &mut self,
         view: &Entity<TerminalView>,
         reveal: Reveal,

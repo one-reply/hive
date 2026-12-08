@@ -58,6 +58,8 @@ pub(crate) enum AgentsEvent {
     /// `hive agent start`: open a named agent beside the caller's pane; the workspace answers
     /// with [`Agents::started`].
     Spawn(SpawnRequest),
+    /// `hive agent close`: close the pane of this session, which an agent opened.
+    Close(EntityId),
     /// The agent's hook says it changed `path`, relative to its worktree.
     Touched {
         host: Host,

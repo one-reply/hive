@@ -23,7 +23,7 @@ struct Empty {}
 struct Target {
     /// Agent name or decimal terminal ID from list. Use IDs when names are absent.
     target: String,
-    /// Seconds to wait, between 0.001 and 86400. Default: 600 for wait, 10 for interrupt.
+    /// Seconds to wait, between 0.001 and 86400. Default: 600 for wait, 10 for interrupt and close.
     #[schemars(range(min = 0.001, max = 86400))]
     timeout: Option<f64>,
 }
@@ -53,6 +53,14 @@ struct Start {
     /// Open a new tab instead of a neighbouring pane in the caller's worktree. Default false.
     #[serde(default)]
     tab: bool,
+    /// Open a tab in this other worktree of your project, named by path, folder or branch.
+    worktree: Option<String>,
+    /// Create a worktree named after the helper (folder and branch) and open it there, with
+    /// the ignored files `.worktreeinclude` names copied in. Default false.
+    #[serde(default)]
+    new_worktree: bool,
+    /// With new_worktree: the commit or ref the branch starts at. Default: the project's base.
+    base: Option<String>,
     /// Seconds to wait, between 0.001 and 86400. Default 90.
     #[schemars(range(min = 0.001, max = 86400))]
     timeout: Option<f64>,
@@ -102,6 +110,7 @@ enum Input {
     Report(PipelineReport),
     List(Empty),
     Start(Start),
+    Close(Target),
     Send(Send),
     Read(Read),
     Wait(Target),
@@ -139,7 +148,12 @@ pub(super) fn list(pipeline: bool) -> Vec<Tool> {
         ),
         tool::<Start>(
             "start",
-            "Launch a named helper next to your pane in the SAME worktree, optionally with a task. No separate checkout is created. Coordinate file ownership first. Login, trust and approval prompts remain under user control.",
+            "Launch a named helper, optionally with a task: by default next to your pane in the SAME worktree (coordinate file ownership first), or in a tab of another worktree of your project (worktree), or in a new worktree named after it (new_worktree). Set at most one of tab, worktree and new_worktree. Login, trust and approval prompts remain under user control.",
+            false,
+        ),
+        tool::<Target>(
+            "close",
+            "Close the pane of a helper you started, after it stopped working or exited. Its worktree and branch stay. Panes you did not start belong to the user and answer not_owner.",
             false,
         ),
         tool::<Send>(
@@ -212,6 +226,17 @@ pub(super) fn invocation(name: &str, arguments: Value) -> Result<(Request, Durat
                 Kind::Opencode => AgentKind::OpenCode,
                 Kind::Agy => AgentKind::Antigravity,
             };
+            let checkout = match (input.worktree, input.new_worktree, input.base) {
+                (None, false, None) => api::Checkout::Current,
+                (Some(worktree), false, None) if !input.tab => api::Checkout::Existing { worktree },
+                (None, true, base) if !input.tab => api::Checkout::New { base },
+                _ => {
+                    return Err(invalid(
+                        "Set at most one of tab, worktree and new_worktree; base needs new_worktree"
+                            .into(),
+                    ));
+                }
+            };
             (
                 Request::Start {
                     name: input.name,
@@ -219,10 +244,17 @@ pub(super) fn invocation(name: &str, arguments: Value) -> Result<(Request, Durat
                     tab: input.tab,
                     prompt: input.prompt,
                     timeout_ms: Some(timeout.as_millis() as u64),
+                    checkout,
                 },
                 timeout,
             )
         }
+        Input::Close(input) => (
+            Request::Close {
+                target: address(&input.target)?,
+            },
+            duration(input.timeout, quick)?,
+        ),
         Input::Send(input) => {
             let timeout = duration(
                 input.timeout,
@@ -289,6 +321,11 @@ mod tests {
             ),
             ("list", json!({})),
             ("start", json!({"name":"helper","kind":"codex"})),
+            (
+                "start",
+                json!({"name":"helper","kind":"codex","new_worktree":true,"base":"main"}),
+            ),
+            ("close", json!({"target":"helper"})),
             ("send", json!({"target":"42","text":"--hello\n世界"})),
             ("read", json!({"target":"42"})),
             ("wait", json!({"target":"helper"})),
@@ -316,7 +353,7 @@ mod tests {
         assert_eq!(to, Address::Terminal(42));
         assert_eq!(timeout, api::WAIT_TIMEOUT);
         assert_eq!(timeout_ms, Some(600000));
-        assert_eq!(list(false).len(), 6);
+        assert_eq!(list(false).len(), 7);
         assert_eq!(list(true).len(), 1);
     }
     #[test]
@@ -334,6 +371,14 @@ mod tests {
             ("list", json!({"from":42})),
             ("start", json!({"name":"BAD","kind":"codex"})),
             ("start", json!({"name":"helper","kind":"shell"})),
+            (
+                "start",
+                json!({"name":"helper","kind":"codex","tab":true,"worktree":"fix"}),
+            ),
+            (
+                "start",
+                json!({"name":"helper","kind":"codex","base":"main"}),
+            ),
             ("read", json!({"target":"42","lines":2001})),
             ("wait", json!({"target":"42","timeout":0})),
             ("wait", json!({"target":"42","timeout":86401})),

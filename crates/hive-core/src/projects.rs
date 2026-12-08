@@ -113,6 +113,25 @@ impl Project {
             })
     }
 
+    /// The worktree `key` names: its path, else its folder name, else its branch. Agents name
+    /// a worktree any of these ways; a path is exact, so it wins.
+    pub fn find_worktree(&self, key: &str) -> Option<&Worktree> {
+        let path = Path::new(key);
+        self.worktrees
+            .iter()
+            .find(|worktree| worktree.path == path)
+            .or_else(|| {
+                self.worktrees
+                    .iter()
+                    .find(|worktree| worktree.name() == key)
+            })
+            .or_else(|| {
+                self.worktrees
+                    .iter()
+                    .find(|worktree| worktree.branch() == Some(key))
+            })
+    }
+
     /// How many worktrees [`Project::visible_worktrees`] leaves out.
     pub fn hidden_worktree_count(&self) -> usize {
         self.worktrees.len() - self.visible_worktrees().count()
@@ -306,6 +325,34 @@ branch refs/heads/lavender
             .collect();
         assert_eq!(visible, [0, 2]);
         assert_eq!(project.hidden_worktree_count(), 1);
+    }
+
+    #[test]
+    fn a_worktree_is_found_by_path_folder_or_branch_and_a_path_wins() {
+        let mut project = project(WorktreeFilter::Hive);
+        let found = |project: &Project, key: &str| {
+            project
+                .find_worktree(key)
+                .map(|worktree| worktree.path.clone())
+        };
+        let lavender = PathBuf::from("/Users/me/projects/app-worktrees/lavender");
+        assert_eq!(
+            found(&project, "/Users/me/projects/app-worktrees/lavender"),
+            Some(lavender.clone())
+        );
+        assert_eq!(found(&project, "lavender"), Some(lavender));
+        assert_eq!(
+            found(&project, "develop"),
+            Some(PathBuf::from("/Users/me/projects/app"))
+        );
+        assert_eq!(found(&project, "missing"), None);
+        // A folder named like another worktree's branch is the folder.
+        let folder = PathBuf::from("/Users/me/projects/app-worktrees/develop");
+        project.worktrees.push(Worktree {
+            path: folder.clone(),
+            head: Head::Branch("feature".into()),
+        });
+        assert_eq!(found(&project, "develop"), Some(folder));
     }
 
     #[test]

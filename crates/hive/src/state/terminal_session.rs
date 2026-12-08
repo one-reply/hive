@@ -57,6 +57,9 @@ pub(crate) struct TerminalSession {
     draft_task: Option<Task<()>>,
     /// The name `hive agent start` gave this pane; persisted with it.
     pub(crate) name: Option<String>,
+    /// The terminal whose agent opened this pane with `hive agent start`; only it may close the
+    /// pane. Kept for this run only: a saved layout is no proof of who opened a pane.
+    pub(crate) opener: Option<EntityId>,
     /// Messages from other agents, delivered one at a time.
     inbox: VecDeque<Message>,
     inbox_task: Option<Task<()>>,
@@ -123,6 +126,7 @@ impl TerminalSession {
             agent_draft: None,
             draft_task: None,
             name: None,
+            opener: None,
             inbox: VecDeque::new(),
             inbox_task: None,
             _start: Task::ready(()),
@@ -415,6 +419,7 @@ impl TerminalSession {
             agent_draft: None,
             draft_task: None,
             name: None,
+            opener: None,
             inbox: VecDeque::new(),
             inbox_task: None,
             _start: start,

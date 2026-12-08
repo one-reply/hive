@@ -270,7 +270,19 @@ impl Workspace {
                     AppState::get(cx)
                         .agents
                         .clone()
-                        .update(cx, |agents, _| agents.started(&name, session));
+                        .update(cx, |agents, cx| agents.started(&name, session, cx));
+                }
+                AgentsEvent::Close(session) => {
+                    let project = this.centers.iter_mut().find_map(|(project, center)| {
+                        center
+                            .close_session(*session, window, cx)
+                            .then(|| project.clone())
+                    });
+                    if let Some(project) = project {
+                        this.sync_active_worktrees(cx);
+                        this.save_center(&project, window, cx);
+                        cx.notify();
+                    }
                 }
                 AgentsEvent::Attention(session, status) => {
                     let app = AppState::get(cx);
@@ -389,16 +401,7 @@ impl Workspace {
     fn project_of(&self, host: &Host, path: &std::path::Path, cx: &App) -> Option<(Host, PathBuf)> {
         self.projects
             .read(cx)
-            .items
-            .iter()
-            .find(|project| {
-                project.host == *host
-                    && (project.path == path
-                        || project
-                            .worktrees
-                            .iter()
-                            .any(|worktree| worktree.path == path))
-            })
+            .owner(host, path)
             .map(|project| (project.host.clone(), project.path.clone()))
     }
 
