@@ -345,6 +345,30 @@ impl Agents {
             .map_or(&[], Vec::as_slice)
     }
 
+    pub(crate) fn prepare_review_draft(
+        &self,
+        target: &hive_core::projects::Target,
+        id: EntityId,
+        kind: AgentKind,
+        prompt: String,
+        cx: &mut App,
+    ) -> bool {
+        if !self
+            .sessions(&target.host, &target.path)
+            .iter()
+            .any(|s| s.session == id && s.kind == kind)
+        {
+            return false;
+        }
+        let Some(session) = self.live_session(id, cx) else {
+            return false;
+        };
+        session.update(cx, |session, cx| {
+            session.prepare_agent_draft(kind, prompt, false, cx)
+        });
+        true
+    }
+
     pub(crate) fn preferred_session(
         &self,
         host: &Host,
@@ -1117,6 +1141,56 @@ mod tests {
                 agents.recipient(id).status
             })
         }
+    }
+
+    #[gpui::test]
+    fn review_uses_the_chosen_session_and_refuses_a_stale_choice(cx: &mut gpui::TestAppContext) {
+        use super::{AgentSession, Host, Terminal, TerminalSession};
+        use gpui_kit::AppContext as _;
+        use hive_core::{projects::Target, terminal::TerminalSize};
+
+        let kind = AgentKind::Codex;
+        let pane = Pane::new(kind, false, cx);
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let other = cx.new(|_| TerminalSession::for_test(terminal));
+        other.update(cx, |s, _| s.last_focused = Some(Instant::now()));
+        let target = Target {
+            project: "/".into(),
+            host: Host::Local,
+            path: "/".into(),
+        };
+        let chosen = pane.session.entity_id();
+        pane.agents.update(cx, |agents, cx| {
+            agents.watch(
+                &other,
+                &target.host,
+                Some(kind),
+                &target.path,
+                other.read(cx).terminal().unwrap(),
+            );
+            let sessions = [chosen, other.entity_id()].map(|session| AgentSession {
+                session,
+                kind,
+                status: AgentStatus::Idle,
+                reported: true,
+                unread: false,
+                title: None,
+                name: None,
+            });
+            agents.by_worktree.insert(
+                (target.host.clone(), target.path.clone()),
+                sessions.to_vec(),
+            );
+            assert!(agents.prepare_review_draft(&target, chosen, kind, "edited review".into(), cx));
+            assert_eq!(
+                pane.session.read(cx).agent_draft.as_ref().unwrap().text,
+                "edited review"
+            );
+            assert!(other.read(cx).agent_draft.is_none());
+            pane.session.update(cx, |s, _| s.exited = true);
+            assert!(!agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx));
+            assert!(other.read(cx).agent_draft.is_none());
+        });
     }
 
     #[gpui::test]
