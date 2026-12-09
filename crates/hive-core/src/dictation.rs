@@ -25,8 +25,9 @@ pub const DEFAULT_PROMPT: &str = "Transcribe the recording as lightly edited spe
 - Keep the speaker’s tone and level of formality. Preserve each language as spoken, including switches between languages. Do not translate.
 - Omit hesitation sounds such as “uh”, “um”, and drawn-out vowels used to fill a pause. Drop stutters and false starts. Remove words like “like” or “you know” only when they add no meaning.
 - If the speaker accidentally repeats a word or restates the same idea, write it once. Rephrase only enough to join the fragments naturally. Preserve distinct details, negation, uncertainty, and deliberate repetition for emphasis. When the speaker corrects themselves, keep the corrected version.
+- Follow the spelling and punctuation rules of each language spoken. Use commas where the sentence structure calls for them. A pause alone does not need a comma. In a long stretch of speech, start a new sentence when one thought ends and another begins.
 - Use conventional spelling for names, products, and technical terms. When you recognize a command, file path, or code identifier, write it as it would be typed, without Markdown backticks.
-- Use plain text with natural punctuation and paragraph breaks. Format a list only when the speaker clearly enumerates items.
+- Use plain text and group related sentences into paragraphs. Format a list only when the speaker clearly enumerates items.
 - Omit words you cannot make out. If nothing intelligible remains after cleanup, return an empty response.";
 
 // Earlier releases saved the full default even when the user had never edited it.
