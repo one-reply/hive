@@ -33,6 +33,7 @@ pub struct AppState {
     _quit: Subscription,
     _quit_requests: Task<()>,
     _frame_recovery: Task<()>,
+    _status_menu: Task<()>,
 }
 
 impl Global for AppState {}
@@ -104,6 +105,10 @@ impl AppState {
             tracing::error!(%error, "frame recovery after display changes unavailable");
             Task::ready(())
         });
+        let status_menu = crate::ui::status_menu::init(cx).unwrap_or_else(|error| {
+            tracing::error!(%error, "menu bar item unavailable");
+            Task::ready(())
+        });
         let ports = cx.new(|cx| crate::state::ports::Ports::new(store.clone(), cx));
         let remote_changes = cx.new(|_| Default::default());
         cx.set_global(AppState {
@@ -126,6 +131,7 @@ impl AppState {
             _quit: quit,
             _quit_requests: quit_requests,
             _frame_recovery: frame_recovery,
+            _status_menu: status_menu,
         });
     }
 

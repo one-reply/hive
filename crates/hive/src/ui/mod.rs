@@ -39,6 +39,7 @@ pub mod settings;
 pub mod sidebar;
 pub(crate) mod stage_role;
 pub mod status_bar;
+pub(crate) mod status_menu;
 pub(crate) mod stepped_spinner;
 pub(crate) mod syntax;
 mod tab_message;

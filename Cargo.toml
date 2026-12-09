@@ -87,7 +87,7 @@ lsp-types = "0.97"
 markdown = "1.0.0"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSValue"] }
 # Already built for GPUI's notifications; Hive only reads its own permission.
 block2 = { version = "0.6", default-features = false, features = ["std"] }
 # A GPUI window's AppKit view, which GPUI exposes only through this trait; already in the tree.
@@ -97,6 +97,8 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 # of the objc2 family already in the tree, without build scripts; cpal would bring bindgen.
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioRecorder", "AVAudioSettings"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
+# The menu bar item: GPUI has no status item API. Already built with these classes for GPUI.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView"] }
 
 # The executable ships without its symbol table (12 MB); `hive.dSYM`, kept beside each release
 # archive, symbolicates crash reports.
