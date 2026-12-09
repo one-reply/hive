@@ -98,7 +98,7 @@ Choose a transcription provider and model in **Settings → Dictation**, add its
 
 Enable Hive in **System Settings → Privacy & Security → Accessibility** so it can detect Fn held alone and insert text into other apps. With **Paste into the active app** on, the transcript goes at the cursor and your previous clipboard contents stay intact. If there’s no editable field, insertion is unavailable, or you turn pasting off, Hive copies the transcript so you can paste it yourself.
 
-If you’re using the packaged 1.0.76 or 1.0.77 release, hold **Control** by default. Those versions copy the transcript before pasting. The settings below show the Fn and clipboard behavior in the current source build. [1.0.76 release notes](docs/releases/v1.0.76.md)
+The settings below show the Fn and clipboard behavior available from 1.0.78. Releases 1.0.76 and 1.0.77 use **Control** by default and copy the transcript before pasting. [1.0.78 release notes](docs/releases/v1.0.78.md)
 
 <img src="docs/images/hive-dictation.png" width="632" alt="Dictate anywhere settings in Hive Dark, with Fn assigned to Hold to dictate and Paste into the active app enabled">
 
