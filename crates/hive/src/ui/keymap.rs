@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::*;
+use hive_core::dictation::{Global, GlobalKey};
 use hive_core::settings::Settings;
 
 use crate::app::AppState;
@@ -693,6 +694,10 @@ pub(crate) enum Rejection {
     NeedsModifier,
     /// Another Hive action already uses it.
     TakenBy(&'static str),
+    /// macOS refuses a shortcut for every app with only ⌥ or ⇧.
+    NeedsCommandOrControl,
+    /// The key has no place in the table of keys a shortcut for every app can use.
+    NotGlobal,
 }
 
 impl Rejection {
@@ -700,6 +705,8 @@ impl Rejection {
         match self {
             Rejection::NeedsModifier => "Use ⌘, ⌃ or ⌥, or a function key.".into(),
             Rejection::TakenBy(label) => format!("Already used by “{label}”.").into(),
+            Rejection::NeedsCommandOrControl => "Use ⌘ or ⌃, or a function key.".into(),
+            Rejection::NotGlobal => "This key cannot be used outside Hive.".into(),
         }
     }
 }
@@ -713,6 +720,79 @@ pub(crate) enum Assignment {
     Custom(String),
 }
 
+/// What Settings calls each shortcut of dictation anywhere.
+pub(crate) fn dictation_label(key: GlobalKey) -> &'static str {
+    match key {
+        GlobalKey::Hold => "Hold to dictate",
+        GlobalKey::Toggle => "Start or stop dictation",
+        GlobalKey::Cancel => "Cancel dictation",
+    }
+}
+
+/// The dictation shortcuts macOS takes from every app at any time, with their keys.
+pub(crate) fn always_global(global: &Global) -> Vec<(&'static str, &str)> {
+    [GlobalKey::Hold, GlobalKey::Toggle]
+        .into_iter()
+        .filter_map(|key| Some((dictation_label(key), global.keys(key)?)))
+        .collect()
+}
+
+fn is_function_key(keystroke: &Keystroke) -> bool {
+    keystroke
+        .key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+/// Checks `keystroke` as the keys of `key`, a shortcut of dictation anywhere. Hold and
+/// Toggle are taken from every app at all times, so they need ⌘ or ⌃ and no Hive shortcut may
+/// use them in any part of the window; Hold may also be a modifier alone (Control), which
+/// starts only when nothing else joins it. Cancel holds its keys only while a dictation is
+/// under way, so Esc alone will do. No two dictation shortcuts share keys.
+pub(crate) fn assign_global(
+    key: GlobalKey,
+    keystroke: &Keystroke,
+    global: &Global,
+    keybindings: &BTreeMap<String, String>,
+    os: OperatingSystem,
+) -> Result<String, Rejection> {
+    let keys = keystroke.unparse(os);
+    let lone = crate::state::global_dictation::lone_modifier(&keys).is_some();
+    if lone && key != GlobalKey::Hold {
+        return Err(Rejection::NotGlobal);
+    }
+    let modifiers = &keystroke.modifiers;
+    let always = key != GlobalKey::Cancel;
+    let strong = modifiers.platform || modifiers.control || is_function_key(keystroke);
+    if always && !lone && !strong {
+        return Err(Rejection::NeedsCommandOrControl);
+    }
+    if !lone && crate::hotkey::chord(keystroke).is_none() {
+        return Err(Rejection::NotGlobal);
+    }
+    let same = |other: &str| {
+        Keystroke::parse_with_os(other, os).is_ok_and(|other| other.unparse(os) == keys)
+    };
+    let dictation = GlobalKey::ALL
+        .into_iter()
+        .filter(|other| *other != key)
+        .find(|other| global.keys(*other).is_some_and(same));
+    if let Some(other) = dictation {
+        return Err(Rejection::TakenBy(dictation_label(other)));
+    }
+    let hive = SHORTCUTS.iter().filter(|_| always).find(|shortcut| {
+        same(
+            keybindings
+                .get(shortcut.name())
+                .map_or(shortcut.default, String::as_str),
+        )
+    });
+    match hive {
+        Some(shortcut) => Err(Rejection::TakenBy(shortcut.label)),
+        None => Ok(keys),
+    }
+}
+
 /// Checks `keystroke` as the new shortcut for `SHORTCUTS[ix]` against the shortcuts in effect.
 pub(crate) fn assign(
     ix: usize,
@@ -721,11 +801,7 @@ pub(crate) fn assign(
     os: OperatingSystem,
 ) -> Result<Assignment, Rejection> {
     let modifiers = &keystroke.modifiers;
-    let is_function_key = keystroke
-        .key
-        .strip_prefix('f')
-        .is_some_and(|n| n.parse::<u8>().is_ok());
-    if !(modifiers.platform || modifiers.control || modifiers.alt || is_function_key) {
+    if !(modifiers.platform || modifiers.control || modifiers.alt || is_function_key(keystroke)) {
         return Err(Rejection::NeedsModifier);
     }
     let keys = keystroke.unparse(os);
@@ -757,7 +833,10 @@ pub(crate) fn assign(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the `gpui_kit::*` glob brings in GPUI's own `test` macro.
-    use super::{Assignment, BTreeMap, Category, Rejection, SHORTCUTS, assign};
+    use super::{
+        Assignment, BTreeMap, Category, Global, GlobalKey, Rejection, SHORTCUTS, always_global,
+        assign, assign_global,
+    };
     use gpui_kit::{Keystroke, OperatingSystem};
 
     const MAC: OperatingSystem = OperatingSystem::Mac;
@@ -1252,6 +1331,114 @@ mod tests {
                 MAC
             ),
             Ok(Assignment::Default)
+        );
+    }
+
+    #[test]
+    fn a_global_shortcut_needs_command_or_control_and_a_key_macos_can_register() {
+        let (none, global) = (BTreeMap::new(), Global::default());
+        let assign = |key, keys| assign_global(key, &keystroke(keys), &global, &none, MAC);
+        assert_eq!(
+            assign(GlobalKey::Hold, "ctrl-alt-space"),
+            Ok("ctrl-alt-space".into())
+        );
+        assert_eq!(assign(GlobalKey::Toggle, "f5"), Ok("f5".into()));
+        for refused in ["alt-space", "shift-alt-d", "space"] {
+            assert_eq!(
+                assign(GlobalKey::Hold, refused),
+                Err(Rejection::NeedsCommandOrControl),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            assign(GlobalKey::Hold, "cmd-enter"),
+            Err(Rejection::NotGlobal)
+        );
+    }
+
+    #[test]
+    fn cancel_takes_plain_keys_because_it_holds_them_only_while_dictating() {
+        let (none, global) = (BTreeMap::new(), Global::default());
+        let assign = |keys| assign_global(GlobalKey::Cancel, &keystroke(keys), &global, &none, MAC);
+        assert_eq!(assign("escape"), Ok("escape".into()));
+        // Taken in the editor, which loses it only while a dictation is under way.
+        assert_eq!(assign("ctrl-space"), Ok("ctrl-space".into()));
+    }
+
+    #[test]
+    fn a_global_shortcut_never_takes_keys_hive_uses_anywhere_in_its_window() {
+        let (none, global) = (BTreeMap::new(), Global::default());
+        let assign = |keys, bindings: &BTreeMap<String, String>| {
+            assign_global(GlobalKey::Hold, &keystroke(keys), &global, bindings, MAC)
+        };
+        assert_eq!(
+            assign("cmd-shift-p", &none),
+            Err(Rejection::TakenBy("Command palette"))
+        );
+        // Taken in the editor only, which would still lose it to every other app.
+        assert_eq!(
+            assign("ctrl-space", &none),
+            Err(Rejection::TakenBy("Show suggestions"))
+        );
+        // Reassigned away, the default keys are free.
+        let palette = SHORTCUTS
+            .iter()
+            .find(|shortcut| shortcut.label == "Command palette")
+            .expect("the palette has a shortcut");
+        let moved = BTreeMap::from([(palette.name().to_owned(), "cmd-alt-p".to_owned())]);
+        assert_eq!(assign("cmd-shift-p", &moved), Ok("cmd-shift-p".into()));
+    }
+
+    #[test]
+    fn hold_alone_may_be_a_modifier_and_the_others_may_not() {
+        let (none, global) = (BTreeMap::new(), Global::default());
+        let control = Keystroke::parse("control").expect("a lone modifier parses");
+        assert_eq!(
+            assign_global(GlobalKey::Hold, &control, &global, &none, MAC),
+            Ok("control".into())
+        );
+        let toggle = assign_global(GlobalKey::Toggle, &control, &global, &none, MAC);
+        assert_eq!(toggle, Err(Rejection::NotGlobal));
+        let shift = Keystroke::parse("shift").expect("a lone modifier parses");
+        assert_eq!(
+            assign_global(GlobalKey::Hold, &shift, &global, &none, MAC),
+            Err(Rejection::NeedsCommandOrControl)
+        );
+    }
+
+    #[test]
+    fn two_dictation_shortcuts_never_share_keys() {
+        let none = BTreeMap::new();
+        let mut global = Global::default();
+        global.set_keys(GlobalKey::Hold, Some("ctrl-alt-d".into()));
+        assert_eq!(
+            assign_global(
+                GlobalKey::Toggle,
+                &keystroke("ctrl-alt-d"),
+                &global,
+                &none,
+                MAC
+            ),
+            Err(Rejection::TakenBy("Hold to dictate"))
+        );
+        assert_eq!(
+            assign_global(GlobalKey::Hold, &keystroke("escape"), &global, &none, MAC),
+            Err(Rejection::NeedsCommandOrControl)
+        );
+        // Recording the keys a shortcut already has is no conflict with itself.
+        assert_eq!(
+            assign_global(
+                GlobalKey::Hold,
+                &keystroke("ctrl-alt-d"),
+                &global,
+                &none,
+                MAC
+            ),
+            Ok("ctrl-alt-d".into())
+        );
+        assert_eq!(
+            always_global(&global),
+            vec![("Hold to dictate", "ctrl-alt-d")]
         );
     }
 }

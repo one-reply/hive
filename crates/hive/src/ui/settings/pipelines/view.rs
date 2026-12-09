@@ -69,7 +69,7 @@ impl PipelinesPage {
             .error
             .clone()
             .map(|error| error_line(error, cx).px_4().py_3());
-        v_flex().gap_6().child(self.dictation.clone()).child(
+        v_flex().child(
             Section::titled(PROMPTS.title)
                 .description(PROMPTS.description)
                 .action(new_prompt)

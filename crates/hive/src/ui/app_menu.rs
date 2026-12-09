@@ -158,13 +158,10 @@ fn show_about(cx: &mut App) {
 /// is left. Deferred for the reason `with_active_window` gives.
 fn show_alert(message: &'static str, detail: String, cx: &mut App) {
     cx.defer(move |cx| {
-        if cx.windows().is_empty() {
+        if crate::dialog_window(cx).is_none() {
             crate::open_main_window(cx);
         }
-        let Some(handle) = cx
-            .active_window()
-            .or_else(|| cx.windows().into_iter().next())
-        else {
+        let Some(handle) = crate::dialog_window(cx) else {
             return;
         };
         let answer = handle.update(cx, |_, window, cx| {

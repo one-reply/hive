@@ -17,7 +17,9 @@ use crate::app::AppState;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::key_hint;
 use crate::ui::keymap::{self, Assignment, Category, Rejection, SHORTCUTS, Shortcut};
+use crate::ui::settings::dictation::keys::{DictationKeys, Started, entry as dictation_entry};
 use crate::ui::text_field::TextField;
+use hive_core::dictation::GlobalKey;
 
 /// Key chips share a width so the column of keys lines up.
 const CHIP_MIN_WIDTH: Rems = rems(4.5);
@@ -41,15 +43,24 @@ enum Decision {
     Assign(Assignment),
 }
 
-/// Esc alone cancels; anything else is checked as the new keys of `SHORTCUTS[ix]`.
+/// Esc alone cancels; anything else is checked as the new keys of `SHORTCUTS[ix]`, which
+/// may not be keys that dictation takes from every app (`global`, labels and keys).
 fn decide(
     ix: usize,
     keystroke: &Keystroke,
     keybindings: &BTreeMap<String, String>,
+    global: &[(&'static str, &str)],
     os: OperatingSystem,
 ) -> Decision {
     if keystroke.key == "escape" && keystroke.modifiers == Modifiers::none() {
         return Decision::Cancel;
+    }
+    let keys = keys_label(&keystroke.unparse(os), os);
+    if let Some((label, _)) = global
+        .iter()
+        .find(|(_, other)| keys_label(other, os) == keys)
+    {
+        return Decision::Reject(Rejection::TakenBy(label));
     }
     match keymap::assign(ix, keystroke, keybindings, os) {
         Ok(assignment) => Decision::Assign(assignment),
@@ -60,6 +71,8 @@ fn decide(
 pub(super) struct ShortcutsPage {
     recording: Recording,
     filter: Entity<InputState>,
+    /// The shortcuts of dictation anywhere, which live outside the keymap.
+    dictation: Entity<DictationKeys>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -71,8 +84,14 @@ impl ShortcutsPage {
                 .placeholder("Filter by name or keys")
                 .clean_on_escape()
         });
+        let dictation = cx.new(DictationKeys::new);
         let subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&dictation, |_, _, cx| cx.notify()),
+            // One recorder at a time: a dictation shortcut being recorded ends this page's.
+            cx.subscribe(&dictation, |this, _, _: &Started, cx| {
+                this.stop_recording(cx)
+            }),
             cx.subscribe(&filter, |this, _, event, cx| match event {
                 // The recorder takes every key of the window, the filter's typing included.
                 InputEvent::Focus => this.cancel(cx),
@@ -86,6 +105,7 @@ impl ShortcutsPage {
         Self {
             recording: Recording::Idle,
             filter,
+            dictation,
             _subscriptions: subscriptions,
         }
     }
@@ -93,6 +113,8 @@ impl ShortcutsPage {
     /// Key bindings match before any element sees the key, so recording intercepts keystrokes
     /// instead of listening for key-down: otherwise pressing a bound combination would run it.
     fn start(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.dictation
+            .update(cx, |dictation, cx| dictation.cancel(cx));
         let page = cx.weak_entity();
         let settings_window = window.window_handle();
         let intercept = cx.intercept_keystrokes(move |event, window, cx| {
@@ -116,6 +138,12 @@ impl ShortcutsPage {
     /// Stops waiting for keys; nothing changes. The window calls this when it leaves the
     /// page, so keys typed elsewhere never become a hidden row's shortcut.
     pub(super) fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.dictation
+            .update(cx, |dictation, cx| dictation.cancel(cx));
+        self.stop_recording(cx);
+    }
+
+    fn stop_recording(&mut self, cx: &mut Context<Self>) {
         if matches!(self.recording, Recording::Listening { .. }) {
             self.recording = Recording::Idle;
             cx.notify();
@@ -151,10 +179,12 @@ impl ShortcutsPage {
     fn record(&mut self, ix: usize, keystroke: &Keystroke, cx: &mut Context<Self>) {
         let store = AppState::get(cx).store.clone();
         let os = cx.platform_info().os;
+        let settings = &store.read(cx).state.settings;
         let decision = decide(
             ix,
             keystroke,
-            store.read(cx).state.settings.keybindings(),
+            settings.keybindings(),
+            &keymap::always_global(&settings.global_dictation),
             os,
         );
         let assignment = match decision {
@@ -282,7 +312,23 @@ impl Render for ShortcutsPage {
                     .rows(shown.into_iter().map(|ix| self.render_row(ix, window, cx)))
             })
             .collect();
-        let nothing_found = sections.is_empty().then(|| {
+        let dictation_keys: Vec<GlobalKey> = GlobalKey::ALL
+            .into_iter()
+            .filter(|key| {
+                query
+                    .as_ref()
+                    .is_none_or(|query| dictation_entry(*key, cx).matches(query))
+            })
+            .collect();
+        let dictation = (!dictation_keys.is_empty()).then(|| {
+            let rows = self
+                .dictation
+                .update(cx, |keys, cx| keys.rows(&dictation_keys, window, cx));
+            Section::titled("Dictation")
+                .description("Work in any app, not only in Hive.")
+                .rows(rows)
+        });
+        let nothing_found = (sections.is_empty() && dictation.is_none()).then(|| {
             div()
                 .py_6()
                 .text_sm()
@@ -294,6 +340,7 @@ impl Render for ShortcutsPage {
             .gap_6()
             .child(self.render_filter(cx))
             .children(sections)
+            .children(dictation)
             .children(nothing_found)
     }
 }
@@ -338,7 +385,11 @@ fn entry(shortcut: &Shortcut, keys: &str, os: OperatingSystem) -> Entry {
 }
 
 /// Keys as the keymap shows them (`⌘⇧P`), or as stored when they do not parse.
-fn keys_label(keys: &str, os: OperatingSystem) -> String {
+pub(super) fn keys_label(keys: &str, os: OperatingSystem) -> String {
+    // Only dictation's Hold is ever a modifier alone.
+    if let Some(modifier) = crate::state::global_dictation::lone_modifier(keys) {
+        return modifier.name().to_owned();
+    }
     Keystroke::parse_with_os(keys, os)
         .map(|keystroke| key_hint::label(&keystroke))
         .unwrap_or_else(|_| keys.to_owned())
@@ -350,7 +401,7 @@ fn keys_label(keys: &str, os: OperatingSystem) -> String {
 /// a filter or the search that had it would keep it while the recorder swallows every key,
 /// and clicking back into it would not count as focusing it, which is what cancels the
 /// recording.
-fn key_chip(
+pub(super) fn key_chip(
     id: impl Into<ElementId>,
     keys: SharedString,
     listening: bool,
@@ -410,21 +461,36 @@ mod tests {
     fn escape_alone_cancels_and_other_keys_are_checked() {
         let none = BTreeMap::new();
         assert_eq!(
-            decide(0, &keystroke("escape"), &none, MAC),
+            decide(0, &keystroke("escape"), &none, &[], MAC),
             Decision::Cancel
         );
         assert_eq!(
-            decide(0, &keystroke("j"), &none, MAC),
+            decide(0, &keystroke("j"), &none, &[], MAC),
             Decision::Reject(Rejection::NeedsModifier)
         );
         assert_eq!(
-            decide(0, &keystroke(SHORTCUTS[0].default), &none, MAC),
+            decide(0, &keystroke(SHORTCUTS[0].default), &none, &[], MAC),
             Decision::Assign(Assignment::Default)
         );
         assert!(matches!(
-            decide(0, &keystroke("cmd-alt-shift-escape"), &none, MAC),
+            decide(0, &keystroke("cmd-alt-shift-escape"), &none, &[], MAC),
             Decision::Assign(Assignment::Custom(_))
         ));
+    }
+
+    #[test]
+    fn a_shortcut_cannot_take_the_keys_of_dictation_anywhere() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            decide(
+                0,
+                &keystroke("cmd-alt-shift-escape"),
+                &none,
+                &[("Hold to dictate", "cmd-alt-shift-escape")],
+                MAC
+            ),
+            Decision::Reject(Rejection::TakenBy("Hold to dictate"))
+        );
     }
 
     #[test]

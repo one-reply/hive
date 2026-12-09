@@ -110,7 +110,7 @@ fn attention_sections(cx: &App) -> Vec<Section> {
             ));
         }
     }
-    vec![Section { header: None, rows }]
+    vec![destinations::attention_section(rows)]
 }
 
 fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
@@ -233,6 +233,38 @@ impl ListDelegate for Destinations {
     }
 }
 
+fn refresh_list(list: &WeakEntity<ListState<Destinations>>, window: &mut Window, cx: &mut App) {
+    let _ = list.update(cx, |list, cx| {
+        let delegate = list.delegate_mut();
+        let target = delegate
+            .selected
+            .and_then(|ix| delegate.row(ix))
+            .map(|row| row.target.clone());
+        delegate.refresh(cx);
+        if delegate.attention {
+            let selected = attention_selection(&delegate.sections, target.as_ref());
+            if selected != list.selected_index() {
+                list.set_selected_index(selected, window, cx);
+                list.scroll_to_selected_item(window, cx);
+            }
+        }
+        cx.notify();
+    });
+}
+
+/// Attention has a single, filtered section. Keep Enter on the same destination after a report.
+fn attention_selection(sections: &[Section], target: Option<&Target>) -> Option<IndexPath> {
+    let rows = &sections.first()?.rows;
+    if rows.is_empty() {
+        return None;
+    }
+    let row = rows
+        .iter()
+        .position(|row| Some(&row.target) == target)
+        .unwrap_or(0);
+    Some(IndexPath::new(row))
+}
+
 pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
     let mut delegate = Destinations {
         attention,
@@ -248,19 +280,13 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
     let agents = AppState::get(cx).agents.clone();
     let weak = list.downgrade();
     // The dialog closure retains the subscription exactly as long as the list is visible.
-    let subscription = cx.observe(&agents, move |_, cx| {
-        let _ = weak.update(cx, |list, cx| {
-            list.delegate_mut().refresh(cx);
-            cx.notify();
-        });
+    let subscription = window.observe(&agents, cx, move |_, window, cx| {
+        refresh_list(&weak, window, cx);
     });
     let pipelines = AppState::get(cx).pipelines.clone();
     let weak = list.downgrade();
-    let pipeline_subscription = cx.observe(&pipelines, move |_, cx| {
-        let _ = weak.update(cx, |list, cx| {
-            list.delegate_mut().refresh(cx);
-            cx.notify();
-        });
+    let pipeline_subscription = window.observe(&pipelines, cx, move |_, window, cx| {
+        refresh_list(&weak, window, cx);
     });
     let initial_focus = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {

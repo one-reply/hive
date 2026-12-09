@@ -53,7 +53,7 @@ pub(crate) fn window_to_ask_in(cx: &mut App) -> Option<AnyWindowHandle> {
         return None;
     }
     crate::open_main_window(cx);
-    cx.windows().first().copied()
+    crate::dialog_window(cx)
 }
 
 /// Answers a request to quit, asked in `window`. An update that restarts Hive makes the same

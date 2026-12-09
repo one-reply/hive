@@ -56,7 +56,7 @@ pub(crate) fn init(cx: &mut App) -> Result<Task<()>, &'static str> {
         while receiver.recv().await.is_ok() {
             let request = Request(());
             cx.update(|cx| {
-                let open = cx.active_window().or_else(|| cx.windows().first().copied());
+                let open = crate::dialog_window(cx);
                 let Some(window) =
                     open.or_else(|| crate::ui::workspace::exit_guard::window_to_ask_in(cx))
                 else {

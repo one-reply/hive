@@ -7,7 +7,7 @@ const PREVIEW_LINES: usize = 6;
 /// Rows of the field while editing; a longer prompt scrolls inside it.
 pub(super) const EDIT_ROWS: usize = 9;
 
-impl DictationCard {
+impl TranscriptionCard {
     fn edit_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_prompt = true;
         self.prompt.update(cx, |input, cx| input.focus(window, cx));

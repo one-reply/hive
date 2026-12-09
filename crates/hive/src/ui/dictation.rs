@@ -40,7 +40,7 @@ pub(crate) struct Microphone {
 }
 
 /// Minutes and seconds of a recording, as a clock shows them.
-fn clock(elapsed: Duration) -> String {
+pub(crate) fn clock(elapsed: Duration) -> String {
     let seconds = elapsed.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -85,7 +85,7 @@ fn bar_opacity(age: usize) -> f32 {
 /// The recent loudness as bars centered on one line, filling the width it is given: the
 /// newest bar is at the right edge and older ones run off the left. Readings not taken yet
 /// are bars of silence, so the waveform is full from the start.
-fn waveform(levels: &std::collections::VecDeque<f32>, color: Hsla) -> Div {
+pub(crate) fn waveform(levels: &std::collections::VecDeque<f32>, color: Hsla) -> Div {
     let silent = LEVELS.saturating_sub(levels.len());
     let newest_first = levels
         .iter()

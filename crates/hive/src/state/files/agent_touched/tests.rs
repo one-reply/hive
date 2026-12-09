@@ -1,4 +1,4 @@
-use super::{AgentActivity, Transition, activity, changed_files};
+use super::{AgentActivity, TouchSource, Transition, activity, changed_files};
 use crate::state::agents::AgentSession;
 use gpui_kit::EntityId;
 use hive_core::agent::{AgentKind, AgentStatus};
@@ -86,7 +86,7 @@ fn a_turn_without_hook_paths_marks_what_git_shows_changed_after_it() {
     // The turn is settled; the user's own edits afterwards are not the agent's.
     let user = badges(&[("mine.rs", Some(Change::Modified))]);
     assert!(activity.git_answered(&user).is_empty());
-    assert!(activity.touched.contains(Path::new("late.rs")));
+    assert!(activity.touched.contains_key(Path::new("late.rs")));
 }
 
 #[test]
@@ -94,11 +94,14 @@ fn a_new_turn_clears_the_marks_of_the_last() {
     let mut activity = AgentActivity::default();
     let none = BTreeMap::new();
     assert_eq!(activity.agents(true, false, &none), Transition::Started);
-    assert!(activity.reported(PathBuf::from("a.rs")));
-    assert!(!activity.reported(PathBuf::from("a.rs")));
+    assert_eq!(activity.reported(PathBuf::from("a.rs")), None);
+    assert_eq!(
+        activity.reported(PathBuf::from("a.rs")),
+        Some(TouchSource::AgentHook)
+    );
     assert_eq!(activity.agents(true, false, &none), Transition::None);
     assert_eq!(activity.agents(false, false, &none), Transition::None);
-    assert!(activity.touched.contains(Path::new("a.rs")));
+    assert!(activity.touched.contains_key(Path::new("a.rs")));
     assert_eq!(activity.agents(true, false, &none), Transition::Started);
     assert!(activity.touched.is_empty());
     // Hook paths need no Git answer.
@@ -107,4 +110,46 @@ fn a_new_turn_clears_the_marks_of_the_last() {
             .git_answered(&badges(&[("b.rs", Some(Change::Added))]))
             .is_empty()
     );
+}
+
+#[test]
+fn a_hook_confirms_a_git_mark_and_git_never_downgrades_a_hook() {
+    let mut activity = AgentActivity::default();
+    activity.agents(true, true, &BTreeMap::new());
+    let first = PathBuf::from("first.rs");
+    let second = PathBuf::from("second.rs");
+    assert_eq!(activity.reported(first.clone()), None);
+    let git = badges(&[
+        ("first.rs", Some(Change::Added)),
+        ("second.rs", Some(Change::Added)),
+    ]);
+    assert_eq!(activity.git_answered(&git), std::slice::from_ref(&second));
+    assert_eq!(activity.touched[&first], TouchSource::AgentHook);
+    assert_eq!(activity.touched[&second], TouchSource::Git);
+    assert_eq!(activity.reported(second.clone()), Some(TouchSource::Git));
+    assert_eq!(activity.touched[&second], TouchSource::AgentHook);
+    assert!(activity.git_answered(&git).is_empty());
+}
+
+use gpui_kit as gpui;
+
+#[gpui::test]
+fn focusing_a_file_clears_its_mark_from_either_source(cx: &mut gpui_kit::TestAppContext) {
+    use super::Files;
+    use gpui_kit::AppContext as _;
+    let files = cx.new(|cx| Files::listed_for_test(Default::default(), Default::default(), cx));
+    files.update(cx, |files, _| {
+        let hook = Path::new("hook.rs");
+        let git = Path::new("during.rs");
+        files.agent.agents(true, true, &BTreeMap::new());
+        files.agent.reported(hook.to_owned());
+        files
+            .agent
+            .git_answered(&badges(&[("during.rs", Some(Change::Added))]));
+        files.seen(hook);
+        assert_eq!(files.touch_source(hook), None);
+        assert_eq!(files.touch_source(git), Some(TouchSource::Git));
+        files.seen(git);
+        assert_eq!(files.touch_source(git), None);
+    });
 }

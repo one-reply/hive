@@ -14,6 +14,7 @@ pub(super) enum Page {
     Files,
     Git,
     Pipelines,
+    Dictation,
     Ai,
 }
 
@@ -33,6 +34,7 @@ impl Page {
                 Page::Files,
                 Page::Git,
                 Page::Pipelines,
+                Page::Dictation,
                 Page::Ai,
             ],
         ),
@@ -48,6 +50,7 @@ impl Page {
             Page::Ai => "AI",
             Page::Git => "Git",
             Page::Pipelines => "Pipelines",
+            Page::Dictation => "Dictation",
             Page::Files => "Files",
             Page::Updates => "Updates",
         }
@@ -63,9 +66,8 @@ impl Page {
             Page::Terminal => "Text size and keyboard behavior in terminal tabs.",
             Page::Editor => "Editing and code intelligence in open files.",
             Page::Git => "Hosting accounts and commit generation.",
-            Page::Pipelines => {
-                "Dictation of tasks, and reusable prompts for the stages of your templates."
-            }
+            Page::Pipelines => "Reusable prompts for the stages of your templates.",
+            Page::Dictation => "Voice input: the model that writes down what you say.",
             Page::Files => "The file tree and search of every local worktree.",
             Page::Updates => "Your version of Hive and software updates.",
             Page::Ai => {
@@ -84,6 +86,7 @@ impl Page {
             Page::Ai => Lucide::Sparkles,
             Page::Git => Lucide::GitBranch,
             Page::Pipelines => Lucide::Workflow,
+            Page::Dictation => Lucide::Mic,
             Page::Files => Lucide::Folder,
             Page::Updates => Lucide::Download,
         }
@@ -96,7 +99,7 @@ mod tests {
 
     /// Every page; the match below stops compiling when a page is added, so this list and
     /// the navigation get updated together.
-    fn every_page() -> [Page; 10] {
+    fn every_page() -> [Page; 11] {
         let _exhaustive = |page: Page| match page {
             Page::Appearance
             | Page::Shortcuts
@@ -107,6 +110,7 @@ mod tests {
             | Page::Files
             | Page::Git
             | Page::Pipelines
+            | Page::Dictation
             | Page::Ai => (),
         };
         [
@@ -119,6 +123,7 @@ mod tests {
             Page::Files,
             Page::Git,
             Page::Pipelines,
+            Page::Dictation,
             Page::Ai,
         ]
     }

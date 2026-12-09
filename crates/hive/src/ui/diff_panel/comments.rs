@@ -1,23 +1,59 @@
 //! Review drafts stay local until sent: a local agent gets them pasted without Enter, any
 //! other destination through the clipboard. Nothing submits input to a CLI.
 use super::*;
-use crate::state::{agents::Agents, documents::DocumentEvent};
+use crate::state::agents::Agents;
 use crate::ui::text_field::TextField;
 use gpui_kit::component::diff::DiffLineRange;
 use gpui_kit::component::{
     IndexPath, WindowExt as _,
     dialog::DialogButtonProps,
     input::{Textarea, TextareaState},
-    searchable_list::SearchableVec,
+    searchable_list::{SearchableListItem, SearchableVec},
     select::{Select, SelectState},
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use hive_core::agent::AgentKind;
 use hive_core::git::review_notes::{self, Note};
 use hive_core::projects::Target;
-use std::cell::Cell;
+use std::{cell::Cell, rc::Rc};
 
 const WIDTH: Pixels = px(640.);
 const ROWS: usize = 7;
+
+#[derive(Clone)]
+struct Recipient {
+    id: (EntityId, AgentKind),
+    label: SharedString,
+}
+
+impl SearchableListItem for Recipient {
+    type Value = (EntityId, AgentKind);
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.id
+    }
+}
+
+fn recipients(agents: &Agents, target: &Target) -> Vec<Recipient> {
+    agents
+        .sessions(&target.host, &target.path)
+        .iter()
+        .map(|session| Recipient {
+            id: (session.session, session.kind),
+            label: format!(
+                "{} · {} ({})",
+                session.kind.name(),
+                session.title.as_deref().unwrap_or("Agent"),
+                session.session
+            )
+            .into(),
+        })
+        .collect()
+}
 
 impl DiffPanel {
     pub(super) fn add_note(&self, range: DiffLineRange, window: &mut Window, cx: &mut App) {
@@ -88,45 +124,17 @@ impl DiffPanel {
                 .default_value(prompt)
         });
         let agents = AppState::get(cx).agents.clone();
-        let sessions = agents
-            .read(cx)
-            .sessions(&target.host, &target.path)
-            .to_vec();
-        let labels: Vec<String> = sessions
-            .iter()
-            .map(|session| {
-                format!(
-                    "{} · {} ({})",
-                    session.kind.name(),
-                    session.title.as_deref().unwrap_or("Agent"),
-                    session.session
-                )
-            })
-            .collect();
-        let select = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(labels.clone()),
-                (!labels.is_empty()).then_some(IndexPath::default()),
-                window,
-                cx,
-            )
-        });
+        let choices = recipients(agents.read(cx), &target);
+        let selected = (!choices.is_empty()).then_some(IndexPath::default());
+        let select =
+            cx.new(|cx| SelectState::new(SearchableVec::new(choices), selected, window, cx));
         let git = self.git.clone();
+        let unavailable = Rc::new(Cell::new(false));
         window.open_alert_dialog(cx, move |dialog, window, cx| {
-            let (input, select, agents, sessions, labels) = (
-                input.clone(),
-                select.clone(),
-                agents.clone(),
-                sessions.clone(),
-                labels.clone(),
-            );
+            let (input, select, agents) = (input.clone(), select.clone(), agents.clone());
             let (git, target) = (git.clone(), target.clone());
-            let chosen = select
-                .read(cx)
-                .selected_value()
-                .and_then(|label| labels.iter().position(|l| l == label))
-                .and_then(|index| sessions.get(index))
-                .map(|s| (s.session, s.kind));
+            let unavailable = unavailable.clone();
+            let chosen = select.read(cx).selected_value().is_some();
             let local = target.host.is_local();
             let cleared = target.clone();
             let hover = Hover::new("clear-review", window, cx);
@@ -136,7 +144,8 @@ impl DiffPanel {
                 .child(TextField::textarea(Textarea::new(&input), &input, cx))
                 .child(
                     Select::new(&select)
-                        .placeholder("Copy only — no running agent")
+                        .cleanable(true)
+                        .placeholder("Copy only")
                         .w_full(),
                 )
                 .child(
@@ -150,14 +159,27 @@ impl DiffPanel {
                         })
                         .smooth_hover(ButtonLook::Ghost, &hover, cx),
                 )
+                .when(unavailable.get() && !chosen, |dialog| dialog.child(
+                    div().text_sm().text_color(cx.theme().danger)
+                        .child("The selected agent is no longer available. Choose another agent or copy your draft.")
+                ))
                 .button_props(
                     DialogButtonProps::default()
-                        .ok_text(ok_text(local, chosen.is_some()))
+                        .ok_text(ok_text(local, chosen))
                         .show_cancel(true)
                         .on_ok(move |_, window, cx| {
                             let prompt = input.read(cx).value().to_string();
-                            send(prompt, chosen, &target, &agents, window, cx);
-                            true
+                            let chosen = select.read(cx).selected_value().copied();
+                            if send(prompt, chosen, &target, &agents, window, cx) {
+                                return true;
+                            }
+                            unavailable.set(true);
+                            let choices = recipients(agents.read(cx), &target);
+                            select.update(cx, |select, cx| {
+                                select.set_items(SearchableVec::new(choices), window, cx);
+                                select.set_selected_index(None, window, cx);
+                            });
+                            false
                         }),
                 )
         });
@@ -181,23 +203,23 @@ fn send(
     agents: &Entity<Agents>,
     window: &mut Window,
     cx: &mut App,
-) {
-    if let Some((_, kind)) = chosen.filter(|_| target.host.is_local()) {
-        let target = target.clone();
-        window.defer(cx, move |_, cx| {
-            AppState::get(cx).documents.clone().update(cx, |_, cx| {
-                cx.emit(DocumentEvent::AgentDraft(target, kind, prompt))
-            })
-        });
-        return;
+) -> bool {
+    if let Some((id, kind)) = chosen.filter(|_| target.host.is_local()) {
+        if !agents.update(cx, |agents, cx| {
+            agents.prepare_review_draft(target, id, kind, prompt, cx)
+        }) {
+            return false;
+        }
+    } else {
+        cx.write_to_clipboard(ClipboardItem::new_string(prompt));
     }
-    cx.write_to_clipboard(ClipboardItem::new_string(prompt));
     if let Some((session, _)) = chosen {
         let agents = agents.clone();
         window.defer(cx, move |_, cx| {
             agents.update(cx, |agents, cx| agents.reveal(session, cx))
         });
     }
+    true
 }
 
 #[cfg(test)]

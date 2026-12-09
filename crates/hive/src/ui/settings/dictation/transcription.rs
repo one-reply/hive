@@ -1,4 +1,4 @@
-//! Dictation settings: the model that turns a recorded task into text, and its prompt.
+//! The Transcription card: the model that turns a recording into text, and its prompt.
 //! Keys and model catalogs belong to `AiProviders`, the choice to `Store`.
 use crate::{
     app::AppState,
@@ -30,10 +30,10 @@ use crate::ui::settings::section::{Item, Section};
 
 mod prompt;
 
-pub(super) const DICTATION: Item = Item::new(
-    "Dictation",
-    "Dictate a task in New run: hold Space in the Task field or click the microphone. The \
-     selected model turns the recording into text.",
+pub(super) const TRANSCRIPTION: Item = Item::new(
+    "Transcription",
+    "The model that turns a recording into text. Dictate a task in New run: hold Space in \
+     the Task field or click the microphone.",
 )
 .keywords(&["microphone", "voice", "speech", "transcription"]);
 
@@ -140,7 +140,7 @@ fn setup_notice(recipe: &Recipe, key: Option<KeyStatus>) -> Option<&'static str>
     None
 }
 
-pub(super) struct DictationCard {
+pub(in crate::ui::settings) struct TranscriptionCard {
     providers: Entity<AiProviders>,
     provider: Entity<SelectState<SearchableVec<ProviderItem>>>,
     model: Entity<SelectState<SearchableVec<String>>>,
@@ -163,8 +163,8 @@ fn edit<T>(cx: &mut App, change: impl FnOnce(&mut Recipe) -> T) -> T {
     store.update(cx, |store, cx| store.edit_dictation(cx, change))
 }
 
-impl DictationCard {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+impl TranscriptionCard {
+    pub(in crate::ui::settings) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let providers = AppState::get(cx).ai_providers.clone();
         let provider = cx.new(|cx| {
             SelectState::new(SearchableVec::<ProviderItem>::new(vec![]), None, window, cx)
@@ -233,7 +233,7 @@ impl DictationCard {
     }
 
     /// Re-reads which providers have a key: it changes on the AI page, outside this card.
-    pub(super) fn refresh(&self, cx: &mut Context<Self>) {
+    pub(in crate::ui::settings) fn refresh(&self, cx: &mut Context<Self>) {
         self.providers.update(cx, |providers, cx| {
             for provider in AUDIO_PROVIDERS {
                 providers.check(provider, cx);
@@ -349,7 +349,7 @@ fn label(text: &'static str) -> Div {
     div().text_sm().font_weight(FontWeight::MEDIUM).child(text)
 }
 
-impl DictationCard {
+impl TranscriptionCard {
     /// Whether dictation can run as set up, shown beside the section's title.
     fn state(ready: bool, cx: &App) -> Div {
         let theme = cx.theme();
@@ -372,7 +372,7 @@ impl DictationCard {
     }
 }
 
-impl Render for DictationCard {
+impl Render for TranscriptionCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let saved = recipe(cx).clone();
         let key = saved
@@ -443,8 +443,8 @@ impl Render for DictationCard {
                 .text_color(theme.danger)
                 .child(error)
         });
-        Section::titled(DICTATION.title)
-            .description(DICTATION.description)
+        Section::titled(TRANSCRIPTION.title)
+            .description(TRANSCRIPTION.description)
             .action(state)
             .row(source)
             .row(language)

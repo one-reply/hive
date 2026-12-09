@@ -19,6 +19,7 @@ mod recent;
 mod search;
 mod tracking;
 mod tree;
+pub(crate) use agent_touched::TouchSource;
 pub(crate) use content_search::{ContentStatus, SearchMode, SearchOption};
 pub(crate) use mutations::FileOperation;
 

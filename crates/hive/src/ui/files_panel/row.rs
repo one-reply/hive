@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::files::TouchSource;
 use crate::ui::hover::SmoothHoverBg as _;
 use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY};
 use gpui_kit::base::motion::{Transition, transition};
@@ -31,7 +32,7 @@ pub(super) fn render(
     let selected = selected || (!disabled && panel.read(cx).selection.contains(&path));
     let ignored = state.ignored.contains(&path);
     let dirty = state.dirty.contains(&path);
-    let agent_touched = state.is_agent_touched(&path);
+    let touch_source = state.touch_source(&path);
     let decoration = settings
         .git_decorations
         .then(|| state.decorations.get(&path))
@@ -75,7 +76,7 @@ pub(super) fn render(
         &path,
         decoration.as_ref(),
         dirty,
-        agent_touched,
+        touch_source,
         ignored,
         missing,
         unsupported,
@@ -92,7 +93,7 @@ pub(super) fn render(
         missing,
         ignored,
         dirty,
-        agent_touched,
+        agent_touched: touch_source.is_some(),
         decoration,
         highlights,
         chevron_turn,
@@ -275,7 +276,7 @@ fn description(
     path: &Path,
     status: Option<&Decoration>,
     dirty: bool,
-    agent_touched: bool,
+    touch_source: Option<TouchSource>,
     ignored: bool,
     missing: bool,
     unsupported: bool,
@@ -299,8 +300,11 @@ fn description(
     if dirty {
         value.push_str("\nUnsaved changes in editor");
     }
-    if agent_touched {
-        value.push_str("\nChanged by an agent");
+    if let Some(source) = touch_source {
+        value.push_str(match source {
+            TouchSource::AgentHook => "\nChanged by an agent",
+            TouchSource::Git => "\nChanged while an agent was working",
+        });
     }
     if ignored {
         value.push_str("\nIgnored by Git");

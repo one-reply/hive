@@ -3029,7 +3029,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hive"
-version = "1.0.75"
+version = "1.0.76"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -3040,6 +3040,7 @@ dependencies = [
  "image",
  "lsp-types",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-av-foundation",
  "objc2-avf-audio",
  "objc2-foundation 0.3.2",
@@ -3057,7 +3058,7 @@ dependencies = [
 
 [[package]]
 name = "hive-core"
-version = "1.0.75"
+version = "1.0.76"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
