@@ -104,6 +104,8 @@ impl Keys {
             dictation: [GlobalKey::Toggle, GlobalKey::Hold]
                 .into_iter()
                 .find_map(|key| settings.global_dictation.keys(key))
+                // A menu cannot show a modifier held alone.
+                .filter(|keys| crate::state::global_dictation::lone_modifier(keys).is_none())
                 .and_then(parse),
             settings: open_settings.and_then(|shortcut| parse(shortcut.keystrokes(settings))),
         }
@@ -365,6 +367,7 @@ mod tests {
             stage: Stage::Rest,
             can_retry: false,
         };
+        // Control held alone, the default, has no key a menu can show.
         let shown = entries(rest, &Keys::of(&settings));
         assert_eq!(keys_of(&shown, "Start Dictation"), None);
         assert_eq!(keys_of(&shown, "Settings…"), mac("cmd-,").as_ref());

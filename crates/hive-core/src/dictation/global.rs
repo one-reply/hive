@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Control held alone records, as the keymap writes a lone modifier.
+const DEFAULT_HOLD: &str = "control";
 /// Keys that cancel by default: macOS hands Esc to Hive only while a dictation is under way.
 const DEFAULT_CANCEL: &str = "escape";
 
@@ -27,8 +29,9 @@ impl Key {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Global {
-    /// [`Key::Hold`], as the keymap writes it (`ctrl-space`). None turns it off; dictation
-    /// still starts from the menu bar. The name predates the other keys.
+    /// [`Key::Hold`], as the keymap writes it (`ctrl-space`, or `control` for Control held
+    /// alone, the default). A saved null turns it off; dictation still starts from the menu
+    /// bar. The name predates the other keys.
     shortcut: Option<String>,
     /// [`Key::Toggle`]; none by default.
     toggle: Option<String>,
@@ -41,7 +44,7 @@ pub struct Global {
 impl Default for Global {
     fn default() -> Self {
         Self {
-            shortcut: None,
+            shortcut: Some(DEFAULT_HOLD.to_owned()),
             toggle: None,
             cancel: Some(DEFAULT_CANCEL.to_owned()),
             paste: true,
@@ -92,10 +95,10 @@ mod tests {
     use super::{Global, Key};
 
     #[test]
-    fn dictation_anywhere_starts_with_esc_to_cancel_and_pastes() {
+    fn dictation_anywhere_starts_with_control_held_esc_to_cancel_and_pastes() {
         let global: Global = serde_json::from_str("{}").expect("valid json");
         assert_eq!(global, Global::default());
-        assert_eq!(global.shortcut(), None);
+        assert_eq!(global.shortcut(), Some("control"));
         assert_eq!(global.keys(Key::Toggle), None);
         assert_eq!(global.keys(Key::Cancel), Some("escape"));
         assert!(global.paste);
@@ -121,6 +124,7 @@ mod tests {
         let saved = serde_json::to_string(&global).expect("serializable");
         let reloaded: Global = serde_json::from_str(&saved).expect("valid json");
         assert_eq!(reloaded.keys(Key::Cancel), None);
+        assert_eq!(reloaded.keys(Key::Hold), None);
     }
 
     #[test]

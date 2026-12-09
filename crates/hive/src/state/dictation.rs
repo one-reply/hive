@@ -257,9 +257,8 @@ impl Dictation {
             .dictation
             .clone();
         self.transcribe_with(audio, cx, move |wav| {
-            recipe.transcribe(wav).map_err(|error| {
+            recipe.transcribe(wav).inspect_err(|error| {
                 tracing::warn!(%error, "dictation was not transcribed");
-                error.to_string()
             })
         });
     }
@@ -269,7 +268,7 @@ impl Dictation {
         &mut self,
         audio: Arc<[u8]>,
         cx: &mut Context<Self>,
-        request: impl FnOnce(&[u8]) -> Result<String, String> + Send + 'static,
+        request: impl FnOnce(&[u8]) -> Result<String, hive_core::dictation::Error> + Send + 'static,
     ) {
         self.phase = Phase::Transcribing;
         self.request = Some(cx.spawn(async move |this, cx| {
@@ -283,7 +282,15 @@ impl Dictation {
                     this.enter(Phase::Idle, cx);
                     cx.emit(Transcribed(text));
                 }
-                Err(message) => this.fail(message, Some(audio), cx),
+                // Sending a recording refused as it is, silent or too short, fails the same way
+                // again, so only other failures keep it for Retry.
+                Err(error) => {
+                    let audio = match error {
+                        hive_core::dictation::Error::Invalid(_) => None,
+                        hive_core::dictation::Error::Api(_) => Some(audio),
+                    };
+                    this.fail(error.to_string(), audio, cx)
+                }
             });
         }));
         cx.notify();
@@ -430,7 +437,12 @@ mod tests {
         dictation.update(cx, |dictation, cx| {
             dictation.transcribe_with(audio(), cx, move |_| {
                 counted.fetch_add(1, Ordering::Relaxed);
-                Err("Google AI: Request timed out. Try again.".into())
+                Err(hive_core::dictation::Error::Api(
+                    hive_core::llm::RequestError::Transport {
+                        provider: Provider::GoogleAi,
+                        message: "Request timed out. Try again.",
+                    },
+                ))
             });
         });
         cx.run_until_parked();
@@ -443,6 +455,24 @@ mod tests {
         });
         assert!(texts.lock().unwrap().is_empty());
         assert_eq!(sent.load(Ordering::Relaxed), 1);
+    }
+
+    #[gpui::test]
+    fn a_recording_refused_as_it_is_offers_no_retry(cx: &mut TestAppContext) {
+        let (dictation, _) = dictation(cx);
+        dictation.update(cx, |dictation, cx| {
+            dictation.transcribe_with(audio(), cx, |_| {
+                Err(hive_core::dictation::Error::Invalid("No speech was heard."))
+            });
+        });
+        cx.run_until_parked();
+        dictation.read_with(cx, |dictation, _| match dictation.phase() {
+            Phase::Failed { message, audio } => {
+                assert_eq!(message, "No speech was heard.");
+                assert!(audio.is_none());
+            }
+            _ => panic!("the failure is shown"),
+        });
     }
 
     #[gpui::test]

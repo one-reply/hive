@@ -4,6 +4,7 @@ mod frame_recovery;
 mod hotkey;
 mod mcp;
 mod microphone;
+mod modifier_hold;
 mod notify;
 mod paste;
 mod quit;

@@ -386,6 +386,10 @@ fn entry(shortcut: &Shortcut, keys: &str, os: OperatingSystem) -> Entry {
 
 /// Keys as the keymap shows them (`⌘⇧P`), or as stored when they do not parse.
 pub(super) fn keys_label(keys: &str, os: OperatingSystem) -> String {
+    // Only dictation's Hold is ever a modifier alone.
+    if let Some(modifier) = crate::state::global_dictation::lone_modifier(keys) {
+        return modifier.name().to_owned();
+    }
     Keystroke::parse_with_os(keys, os)
         .map(|keystroke| key_hint::label(&keystroke))
         .unwrap_or_else(|_| keys.to_owned())

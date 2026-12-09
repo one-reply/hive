@@ -9,7 +9,7 @@ use hive_core::dictation::GlobalKey;
 
 use super::keys::DictationKeys;
 use crate::app::AppState;
-use crate::state::global_dictation::GlobalDictation;
+use crate::state::global_dictation::{GlobalDictation, lone_modifier};
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::settings::section::{Item, Section, row, switch};
 
@@ -44,8 +44,7 @@ impl AnywhereCard {
             // The user allows Accessibility in System Settings and comes back here.
             cx.observe_window_activation(window, |card, window, cx| {
                 if window.is_window_active() {
-                    card.global
-                        .update(cx, GlobalDictation::refresh_paste_access);
+                    card.global.update(cx, GlobalDictation::refresh_access);
                 }
             }),
         ];
@@ -62,7 +61,7 @@ impl AnywhereCard {
     }
 
     /// Shown while pasting is on and macOS has not allowed it.
-    fn access_row(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn access_row(&self, reason: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let hover = Hover::new("dictation-accessibility", window, cx);
         let warning = cx.theme().warning;
         row(
@@ -77,9 +76,7 @@ impl AnywhereCard {
                         .text_color(warning),
                 )
                 // Without `min_w_0` the sentence keeps its full width and runs under the button.
-                .child(div().flex_1().min_w_0().child(
-                    "Hive needs Accessibility access to paste. Until then the text is only copied.",
-                )),
+                .child(div().flex_1().min_w_0().child(reason)),
             Button::new("dictation-accessibility")
                 .cursor_pointer()
                 .small()
@@ -96,18 +93,28 @@ impl AnywhereCard {
 
 impl Render for AnywhereCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let paste = AppState::get(cx)
-            .store
-            .read(cx)
-            .state
-            .settings
+        let settings = &AppState::get(cx).store.read(cx).state.settings;
+        let paste = settings.global_dictation.paste;
+        let holds_a_modifier = settings
             .global_dictation
-            .paste;
-        let needs_access = paste && !self.global.read(cx).can_paste();
+            .shortcut()
+            .and_then(lone_modifier)
+            .is_some();
+        // Accessibility also lets Hive watch a modifier held alone.
+        let reason = match (paste, holds_a_modifier) {
+            (_, true) => {
+                Some("Hive needs Accessibility access to notice a key held alone and to paste.")
+            }
+            (true, false) => Some(
+                "Hive needs Accessibility access to paste. Until then the text is only copied.",
+            ),
+            (false, false) => None,
+        };
+        let needs_access = reason.filter(|_| !self.global.read(cx).can_paste());
         let keys = self
             .keys
             .update(cx, |keys, cx| keys.rows(&GlobalKey::ALL, window, cx));
-        let access = needs_access.then(|| self.access_row(window, cx));
+        let access = needs_access.map(|reason| self.access_row(reason, window, cx));
         Section::titled(ANYWHERE.title)
             .description(ANYWHERE.description)
             .rows(keys)

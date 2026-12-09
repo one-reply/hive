@@ -9,6 +9,7 @@ use gpui_kit::*;
 use super::dictation::{Availability, Dictation, Phase, Transcribed};
 use super::store::Store;
 use crate::hotkey::{self, Edge};
+use crate::modifier_hold;
 use hive_core::dictation::GlobalKey as Key;
 
 /// How long the overlay shows how a dictation ended before it goes.
@@ -115,7 +116,19 @@ struct Slot {
     status: Shortcut,
     /// The keys last registered, or tried, so a refused shortcut is not retried on every save.
     attempted: Option<String>,
-    registration: Option<hotkey::Registration>,
+    registration: Option<Grab>,
+}
+
+/// How macOS is told about a shortcut; dropping it gives the keys back.
+enum Grab {
+    Combination {
+        _registration: hotkey::Registration,
+    },
+    /// A modifier held alone, which Carbon cannot register.
+    Modifier {
+        _watch: modifier_hold::Watch,
+        _signals: Task<()>,
+    },
 }
 
 impl Default for Slot {
@@ -160,6 +173,9 @@ pub(crate) struct GlobalDictation {
     notice: Option<Outcome>,
     notice_timer: Option<Task<()>>,
     edges: Option<Task<()>>,
+    /// Hold to dictate when it is a modifier alone.
+    held: modifier_hold::Tracker,
+    hold_delay: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,6 +199,8 @@ impl GlobalDictation {
             notice: None,
             notice_timer: None,
             edges: None,
+            held: modifier_hold::Tracker::default(),
+            hold_delay: None,
             _subscriptions: subscriptions,
         }
     }
@@ -216,7 +234,7 @@ impl GlobalDictation {
         let store = self.store.clone();
         self._subscriptions
             .push(cx.observe(&store, |this, _, cx| this.sync_shortcuts(cx)));
-        self.refresh_paste_access(cx);
+        self.refresh_access(cx);
         self.sync_shortcuts(cx);
     }
 
@@ -283,12 +301,23 @@ impl GlobalDictation {
         self.sync_shortcuts(cx);
     }
 
-    /// Reads again whether macOS lets Hive paste; the user may have just allowed it.
-    pub(crate) fn refresh_paste_access(&mut self, cx: &mut Context<Self>) {
+    /// Reads again what macOS allows; the user may have just allowed Hive to paste or to
+    /// watch the keyboard, so refused shortcuts are tried again too.
+    pub(crate) fn refresh_access(&mut self, cx: &mut Context<Self>) {
         let allowed = crate::paste::is_allowed();
         if allowed != self.can_paste {
             self.can_paste = allowed;
             cx.notify();
+        }
+        let mut refused = false;
+        for slot in &mut self.slots {
+            if matches!(slot.status, Shortcut::Refused(_)) {
+                slot.attempted = None;
+                refused = true;
+            }
+        }
+        if refused {
+            self.sync_shortcuts(cx);
         }
     }
 
@@ -297,7 +326,7 @@ impl GlobalDictation {
         match action(key, edge, self.stage, availability) {
             Action::Start => {
                 self.clear_notice();
-                self.refresh_paste_access(cx);
+                self.refresh_access(cx);
                 self.dictation.update(cx, Dictation::start);
             }
             Action::Release => self.dictation.update(cx, Dictation::release),
@@ -366,6 +395,36 @@ impl GlobalDictation {
         self.notice_timer = None;
     }
 
+    fn on_signal(&mut self, signal: modifier_hold::Signal, cx: &mut Context<Self>) {
+        let step = self.held.on(signal);
+        self.take_step(step, cx);
+    }
+
+    fn take_step(&mut self, step: modifier_hold::Step, cx: &mut Context<Self>) {
+        use modifier_hold::Step;
+        if step != Step::Wait {
+            self.hold_delay = None;
+        }
+        match step {
+            Step::Wait => {
+                self.hold_delay = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(modifier_hold::HOLD_DELAY)
+                        .await;
+                    this.update(cx, |this, cx| {
+                        let step = this.held.elapsed();
+                        this.take_step(step, cx);
+                    })
+                    .ok();
+                }));
+            }
+            Step::Start => self.on_edge(Key::Hold, Edge::Pressed, cx),
+            Step::Send => self.on_edge(Key::Hold, Edge::Released, cx),
+            Step::Drop => self.on_edge(Key::Cancel, Edge::Pressed, cx),
+            Step::Nothing => {}
+        }
+    }
+
     fn slot(&self, key: Key) -> &Slot {
         &self.slots[hotkey_id(key) as usize - 1]
     }
@@ -396,12 +455,15 @@ impl GlobalDictation {
                 }
                 continue;
             };
-            slot.status = match register(&keys, hotkey_id(key)) {
+            slot.status = match register(&keys, key, cx) {
                 Ok(registration) => {
                     slot.registration = Some(registration);
                     Shortcut::Registered
                 }
-                Err(reason) => Shortcut::Refused(reason.into()),
+                Err(reason) => {
+                    tracing::warn!(?key, keys, reason, "dictation shortcut refused");
+                    Shortcut::Refused(reason.into())
+                }
             };
         }
         if changed {
@@ -410,10 +472,40 @@ impl GlobalDictation {
     }
 }
 
-fn register(keys: &str, id: u32) -> Result<hotkey::Registration, &'static str> {
+/// The modifier `keys` name when they are one modifier alone (`control`).
+pub(crate) fn lone_modifier(keys: &str) -> Option<modifier_hold::Modifier> {
+    let keystroke = Keystroke::parse_with_os(keys, OperatingSystem::Mac).ok()?;
+    let alone = keystroke.modifiers == Modifiers::none();
+    alone
+        .then(|| modifier_hold::Modifier::from_key(&keystroke.key))
+        .flatten()
+}
+
+fn register(keys: &str, key: Key, cx: &mut Context<GlobalDictation>) -> Result<Grab, &'static str> {
+    if let Some(modifier) = lone_modifier(keys).filter(|_| key == Key::Hold) {
+        let (watch, signals) = modifier_hold::watch(modifier)?;
+        let signals = cx.spawn(async move |this, cx| {
+            while let Ok(signal) = signals.recv().await {
+                if this
+                    .update(cx, |this, cx| this.on_signal(signal, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        return Ok(Grab::Modifier {
+            _watch: watch,
+            _signals: signals,
+        });
+    }
     let keystroke = Keystroke::parse_with_os(keys, OperatingSystem::Mac).ok();
     match keystroke.as_ref().and_then(hotkey::chord) {
-        Some(chord) => hotkey::register(chord, id),
+        Some(chord) => {
+            hotkey::register(chord, hotkey_id(key)).map(|registration| Grab::Combination {
+                _registration: registration,
+            })
+        }
         None => Err("This shortcut cannot be used outside Hive."),
     }
 }

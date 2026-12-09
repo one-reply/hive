@@ -746,8 +746,9 @@ fn is_function_key(keystroke: &Keystroke) -> bool {
 
 /// Checks `keystroke` as the keys of `key`, a shortcut of dictation anywhere. Hold and
 /// Toggle are taken from every app at all times, so they need ⌘ or ⌃ and no Hive shortcut may
-/// use them in any part of the window. Cancel holds its keys only while a dictation is under
-/// way, so Esc alone will do. No two dictation shortcuts share keys.
+/// use them in any part of the window; Hold may also be a modifier alone (Control), which
+/// starts only when nothing else joins it. Cancel holds its keys only while a dictation is
+/// under way, so Esc alone will do. No two dictation shortcuts share keys.
 pub(crate) fn assign_global(
     key: GlobalKey,
     keystroke: &Keystroke,
@@ -755,15 +756,20 @@ pub(crate) fn assign_global(
     keybindings: &BTreeMap<String, String>,
     os: OperatingSystem,
 ) -> Result<String, Rejection> {
-    let modifiers = &keystroke.modifiers;
-    let always = key != GlobalKey::Cancel;
-    if always && !(modifiers.platform || modifiers.control || is_function_key(keystroke)) {
-        return Err(Rejection::NeedsCommandOrControl);
-    }
-    if crate::hotkey::chord(keystroke).is_none() {
+    let keys = keystroke.unparse(os);
+    let lone = crate::state::global_dictation::lone_modifier(&keys).is_some();
+    if lone && key != GlobalKey::Hold {
         return Err(Rejection::NotGlobal);
     }
-    let keys = keystroke.unparse(os);
+    let modifiers = &keystroke.modifiers;
+    let always = key != GlobalKey::Cancel;
+    let strong = modifiers.platform || modifiers.control || is_function_key(keystroke);
+    if always && !lone && !strong {
+        return Err(Rejection::NeedsCommandOrControl);
+    }
+    if !lone && crate::hotkey::chord(keystroke).is_none() {
+        return Err(Rejection::NotGlobal);
+    }
     let same = |other: &str| {
         Keystroke::parse_with_os(other, os).is_ok_and(|other| other.unparse(os) == keys)
     };
@@ -1381,6 +1387,23 @@ mod tests {
             .expect("the palette has a shortcut");
         let moved = BTreeMap::from([(palette.name().to_owned(), "cmd-alt-p".to_owned())]);
         assert_eq!(assign("cmd-shift-p", &moved), Ok("cmd-shift-p".into()));
+    }
+
+    #[test]
+    fn hold_alone_may_be_a_modifier_and_the_others_may_not() {
+        let (none, global) = (BTreeMap::new(), Global::default());
+        let control = Keystroke::parse("control").expect("a lone modifier parses");
+        assert_eq!(
+            assign_global(GlobalKey::Hold, &control, &global, &none, MAC),
+            Ok("control".into())
+        );
+        let toggle = assign_global(GlobalKey::Toggle, &control, &global, &none, MAC);
+        assert_eq!(toggle, Err(Rejection::NotGlobal));
+        let shift = Keystroke::parse("shift").expect("a lone modifier parses");
+        assert_eq!(
+            assign_global(GlobalKey::Hold, &shift, &global, &none, MAC),
+            Err(Rejection::NeedsCommandOrControl)
+        );
     }
 
     #[test]
