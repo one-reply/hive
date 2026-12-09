@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::state::global_dictation::PasteTranscript;
 use crate::state::terminal_session::{
     AgentPlacement, SessionEvent, SessionStatus, TerminalSession,
 };
@@ -433,6 +434,16 @@ impl Render for TerminalView {
                     .on_drop(cx.listener(Self::drop_file))
                     .on_drop(cx.listener(Self::drop_external_paths))
                     .on_key_down(cx.listener(Self::key_down))
+                    .on_action(cx.listener(|this, action: &PasteTranscript, _, cx| {
+                        if this.session.read(cx).is_running()
+                            && let Some(text) = action.take(cx)
+                        {
+                            this.restart_cursor_blink(cx);
+                            this.stop_selection();
+                            this.session
+                                .update(cx, |session, cx| session.paste_text(text, cx));
+                        }
+                    }))
                     .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
                     .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
                     .on_action(cx.listener(|this, _: &component::input::Copy, _, cx| this.copy(cx)))

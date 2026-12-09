@@ -86,6 +86,34 @@ fn cyrillic_and_emoji_are_sent_as_the_text_the_system_delivers(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn dictated_text_uses_terminal_paste_and_preserves_the_clipboard(cx: &mut TestAppContext) {
+    use crate::state::global_dictation::PasteTranscript;
+    use gpui_kit::ClipboardItem;
+
+    let (view, cx) = setup(cx);
+    cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+    let text = "привіт\n😀";
+    let expected = cx.read(|cx| {
+        let session = view.read(cx).session.read(cx);
+        hive_core::terminal::paste::text_bytes(text, session.terminal().unwrap().mode())
+    });
+    assert!(cx.update(|window, cx| PasteTranscript::dispatch(text, window, cx)));
+    assert_eq!(written(&view, cx), expected);
+    // Exit can arrive before GPUI draws the next frame.
+    cx.update(|window, cx| {
+        view.read(cx)
+            .session
+            .clone()
+            .update(cx, |session, _| session.exited = true);
+        assert!(!PasteTranscript::dispatch(text, window, cx));
+    });
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().as_deref(),
+        Some("kept")
+    );
+}
+
+#[gpui::test]
 fn a_dead_key_is_composed_instead_of_sent_as_a_bare_accent(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
 

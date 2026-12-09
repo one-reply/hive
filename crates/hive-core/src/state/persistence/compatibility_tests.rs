@@ -120,7 +120,7 @@ fn assert_reads_as_written(read: &Value, written: &Value, release: &str, path: &
 #[test]
 fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
     for (release, schema, file) in SAMPLES {
-        let written = json(file);
+        let mut written = json(file);
         assert_eq!(written["version"], schema, "{release}");
         let loaded = Folder::holding(release, file).load();
         assert!(
@@ -146,8 +146,10 @@ fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
             read["workspace"]["selection"], written["workspace"]["selection"],
             "{release}"
         );
-        // Every setting the release wrote is read as written; settings added since then
-        // may sit beside them with their defaults.
+        // This release wrote the stock dictation prompt even for an unconfigured microphone.
+        if release == "1.0.39" {
+            written["settings"]["dictation"]["prompt"] = crate::dictation::DEFAULT_PROMPT.into();
+        }
         assert_reads_as_written(&read["settings"], &written["settings"], release, "settings");
         let runs = |state: &Value| -> Vec<(u64, String)> {
             let runs = state["pipelines"]["runs"]
@@ -160,6 +162,34 @@ fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
         };
         assert_eq!(runs(&read), runs(&written), "{release}");
         assert_eq!(runs(&read).len(), usize::from(schema >= 2), "{release}");
+    }
+}
+
+#[test]
+fn the_previous_default_hold_moves_to_fn_once_and_custom_or_disabled_keys_survive() {
+    for (saved, expected) in [
+        (Some("control"), Some("function")),
+        (Some("ctrl-alt-d"), Some("ctrl-alt-d")),
+        (None, None),
+    ] {
+        let old = serde_json::json!({"version": 9, "settings": {"global_dictation": {
+            "shortcut": saved, "toggle": "f6", "cancel": null, "paste": false
+        }}});
+        let folder = Folder::holding("dictation-hold", &old.to_string());
+        let mut loaded = folder.load();
+        assert!(loaded.recovery.is_none());
+        let global = &mut loaded.state.settings.global_dictation;
+        assert_eq!(global.shortcut(), expected);
+        assert_eq!(global.keys(crate::dictation::GlobalKey::Toggle), Some("f6"));
+        assert_eq!(global.keys(crate::dictation::GlobalKey::Cancel), None);
+        assert!(!global.paste);
+
+        global.set_shortcut(Some("control".into()));
+        loaded.state.save_to(&folder.0.join("state.json")).unwrap();
+        assert_eq!(
+            folder.load().state.settings.global_dictation.shortcut(),
+            Some("control")
+        );
     }
 }
 

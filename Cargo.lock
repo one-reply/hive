@@ -3029,11 +3029,12 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hive"
-version = "1.0.77"
+version = "1.0.78"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
  "block2 0.6.2",
+ "core-graphics 0.24.0",
  "gpui-kit",
  "gpui-pre",
  "hive-core",
@@ -3058,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "hive-core"
-version = "1.0.77"
+version = "1.0.78"
 dependencies = [
  "alacritty_terminal",
  "async-channel",

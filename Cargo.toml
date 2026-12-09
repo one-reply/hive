@@ -9,7 +9,7 @@ gpui-component = { path = "vendor/gpui-component" }
 core-text = { path = "vendor/core-text" }
 
 [workspace.package]
-version = "1.0.77"
+version = "1.0.78"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/one-reply/hive"
@@ -86,6 +86,8 @@ lsp-types = "0.97"
 # way the popover will. One copy in `cargo tree -i markdown` keeps the two parsers the same.
 markdown = "1.0.0"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Targeted Unicode input for global dictation; GPUI already uses this macOS binding.
+core-graphics = { version = "0.24", default-features = false, features = ["elcapitan", "link"] }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSValue"] }
 # Already built for GPUI's notifications; Hive only reads its own permission.
@@ -98,7 +100,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioRecorder", "AVAudioSettings"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # The menu bar item: GPUI has no status item API. Already built with these classes for GPUI.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace", "NSRunningApplication"] }
 
 # The executable ships without its symbol table (12 MB); `hive.dSYM`, kept beside each release
 # archive, symbolicates crash reports.

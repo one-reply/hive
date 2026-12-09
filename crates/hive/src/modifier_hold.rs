@@ -78,14 +78,16 @@ pub(crate) enum Signal {
     Down,
     /// It is no longer held.
     Up,
-    /// It is held as part of a shortcut: another key or modifier joined it.
+    /// Another modifier is held with it.
     Interrupted,
+    /// A regular key arrived carrying the flag. macOS also puts Fn on arrow keys.
+    KeyDown,
 }
 
 fn signal(modifier: Modifier, event_type: u32, flags: u64) -> Option<Signal> {
     let held = flags & modifier.flag() != 0;
     match event_type {
-        KEY_DOWN if held => Some(Signal::Interrupted),
+        KEY_DOWN if held => Some(Signal::KeyDown),
         FLAGS_CHANGED if !held => Some(Signal::Up),
         FLAGS_CHANGED if flags & MODIFIERS == modifier.flag() => Some(Signal::Down),
         FLAGS_CHANGED => Some(Signal::Interrupted),
@@ -130,10 +132,13 @@ impl Tracker {
             (Hold::Idle, Signal::Down) => (Hold::Waiting, Step::Wait),
             (Hold::Waiting, Signal::Down) => (Hold::Waiting, Step::Wait),
             (Hold::Recording, Signal::Up) => (Hold::Idle, Step::Send),
-            (Hold::Recording, Signal::Interrupted) => (Hold::Spoiled, Step::Drop),
+            (Hold::Idle, Signal::KeyDown) => (Hold::Idle, Step::Nothing),
+            (Hold::Recording, Signal::Interrupted | Signal::KeyDown) => (Hold::Spoiled, Step::Drop),
             (Hold::Recording, Signal::Down) => (Hold::Recording, Step::Nothing),
             (_, Signal::Up) => (Hold::Idle, Step::Nothing),
-            (_, Signal::Interrupted | Signal::Down) => (Hold::Spoiled, Step::Nothing),
+            (_, Signal::Interrupted | Signal::KeyDown | Signal::Down) => {
+                (Hold::Spoiled, Step::Nothing)
+            }
         };
         self.hold = hold;
         step
@@ -281,8 +286,36 @@ pub(crate) fn watch(modifier: Modifier) -> Result<(Watch, Receiver<Signal>), &'s
 #[cfg(test)]
 mod tests {
     use super::{
-        COMMAND, CONTROL, FLAGS_CHANGED, KEY_DOWN, Modifier, SHIFT, Signal, Step, Tracker, signal,
+        COMMAND, CONTROL, FLAGS_CHANGED, FUNCTION, KEY_DOWN, Modifier, SHIFT, Signal, Step,
+        Tracker, signal,
     };
+
+    #[test]
+    fn the_default_hold_records_and_sends_only_when_fn_is_held_alone() {
+        let settings = hive_core::dictation::Global::default();
+        let key =
+            crate::state::global_dictation::lone_modifier(settings.shortcut().unwrap()).unwrap();
+        assert_eq!(key, Modifier::Function);
+        let mut tracker = Tracker::default();
+        let press = signal(key, FLAGS_CHANGED, FUNCTION).unwrap();
+        let release = signal(key, FLAGS_CHANGED, 0).unwrap();
+        // Arrow and function keys carry the Fn flag even without a physical Fn press.
+        // They produce no modifier release before the next real hold.
+        assert_eq!(
+            tracker.on(signal(key, KEY_DOWN, FUNCTION).unwrap()),
+            Step::Nothing
+        );
+        assert_eq!(tracker.on(press), Step::Wait);
+        assert_eq!(
+            tracker.on(signal(key, KEY_DOWN, FUNCTION).unwrap()),
+            Step::Nothing
+        );
+        assert_eq!(tracker.elapsed(), Step::Nothing);
+        tracker.on(release);
+        assert_eq!(tracker.on(press), Step::Wait);
+        assert_eq!(tracker.elapsed(), Step::Start);
+        assert_eq!(tracker.on(release), Step::Send);
+    }
 
     #[test]
     fn control_alone_is_down_and_joined_by_anything_is_a_shortcut() {
@@ -293,10 +326,7 @@ mod tests {
             signal(control, FLAGS_CHANGED, CONTROL | SHIFT),
             Some(Signal::Interrupted)
         );
-        assert_eq!(
-            signal(control, KEY_DOWN, CONTROL),
-            Some(Signal::Interrupted)
-        );
+        assert_eq!(signal(control, KEY_DOWN, CONTROL), Some(Signal::KeyDown));
         // Typing without Control says nothing about it.
         assert_eq!(signal(control, KEY_DOWN, 0), None);
         assert_eq!(signal(control, FLAGS_CHANGED, COMMAND), Some(Signal::Up));

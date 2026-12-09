@@ -15,14 +15,13 @@ use crate::ui::settings::section::{Item, Section, row, switch};
 
 pub(super) const ANYWHERE: Item = Item::new(
     "Dictate anywhere",
-    "Shortcuts that dictate in any app. The text goes to the clipboard; dictation also \
-     starts from Hive in the menu bar.",
+    "Start dictation in any app with a shortcut or from Hive in the menu bar.",
 )
 .keywords(&["global", "hotkey", "voice", "microphone", "menu bar"]);
 
 pub(super) const PASTE: Item = Item::new(
     "Paste into the active app",
-    "Put the text where you were typing, as ⌘V would.",
+    "Insert at the cursor and keep your clipboard. If there is no editable field, copy the text instead.",
 )
 .keywords(&["insert", "type", "accessibility", "clipboard"]);
 
@@ -106,7 +105,7 @@ impl Render for AnywhereCard {
                 Some("Hive needs Accessibility access to notice a key held alone and to paste.")
             }
             (true, false) => Some(
-                "Hive needs Accessibility access to paste. Until then the text is only copied.",
+                "Allow Accessibility to insert into other apps. Without access, Hive copies the text.",
             ),
             (false, false) => None,
         };

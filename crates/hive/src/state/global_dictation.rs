@@ -1,6 +1,10 @@
 //! Dictation anywhere: the global shortcut or the menu bar records, and the text lands on the
-//! clipboard and, when allowed, in the app in front. One per app, in `AppState`; recording
+//! focused field or the clipboard. One per app, in `AppState`; recording
 //! and transcription are the same `Dictation` the Task field uses.
+
+mod target;
+
+pub(crate) use target::PasteTranscript;
 
 use std::time::Duration;
 
@@ -25,6 +29,7 @@ pub(crate) enum Stage {
     Opening,
     Recording,
     Transcribing,
+    Delivering,
 }
 
 impl Stage {
@@ -91,9 +96,11 @@ fn action(key: Key, edge: Edge, stage: Stage, availability: Availability) -> Act
         (Key::Hold | Key::Toggle, Edge::Pressed, Stage::Rest) => starts(availability),
         (Key::Hold, Edge::Released, Stage::Opening | Stage::Recording) => Action::Release,
         (Key::Toggle, Edge::Pressed, Stage::Opening | Stage::Recording) => Action::Release,
-        (Key::Cancel, Edge::Pressed, Stage::Opening | Stage::Recording | Stage::Transcribing) => {
-            Action::Cancel
-        }
+        (
+            Key::Cancel,
+            Edge::Pressed,
+            Stage::Opening | Stage::Recording | Stage::Transcribing | Stage::Delivering,
+        ) => Action::Cancel,
         _ => Action::Ignore,
     }
 }
@@ -141,25 +148,6 @@ impl Default for Slot {
     }
 }
 
-/// Where the text of a finished dictation goes.
-#[derive(Debug, PartialEq)]
-enum Delivery {
-    /// Nothing was heard: the clipboard keeps what it had.
-    Nothing,
-    Copy,
-    CopyAndPaste,
-}
-
-fn delivery(text: &str, paste: bool, allowed: bool) -> Delivery {
-    if text.trim().is_empty() {
-        Delivery::Nothing
-    } else if paste && allowed {
-        Delivery::CopyAndPaste
-    } else {
-        Delivery::Copy
-    }
-}
-
 pub(crate) struct GlobalDictation {
     store: Entity<Store>,
     dictation: Entity<Dictation>,
@@ -167,8 +155,9 @@ pub(crate) struct GlobalDictation {
     slots: [Slot; 3],
     /// Settings is recording a new shortcut, which must reach it rather than start a dictation.
     paused: bool,
-    /// Whether macOS lets Hive press ⌘V; read again before each dictation.
+    /// Whether macOS lets Hive edit a field in another app; read again before each dictation.
     can_paste: bool,
+    delivery: Option<Task<()>>,
     stage: Stage,
     notice: Option<Outcome>,
     notice_timer: Option<Task<()>>,
@@ -195,6 +184,7 @@ impl GlobalDictation {
             slots: Default::default(),
             paused: false,
             can_paste: false,
+            delivery: None,
             stage: Stage::Rest,
             notice: None,
             notice_timer: None,
@@ -243,7 +233,11 @@ impl GlobalDictation {
     }
 
     pub(crate) fn stage(&self) -> Stage {
-        self.stage
+        if self.delivery.is_some() {
+            Stage::Delivering
+        } else {
+            self.stage
+        }
     }
 
     pub(crate) fn notice(&self) -> Option<&Outcome> {
@@ -291,6 +285,9 @@ impl GlobalDictation {
     /// Drops whatever is under way, its recording included.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.clear_notice();
+        if self.delivery.take().is_some() {
+            self.sync_shortcuts(cx);
+        }
         self.dictation.update(cx, Dictation::cancel);
         cx.notify();
     }
@@ -323,7 +320,7 @@ impl GlobalDictation {
 
     fn on_edge(&mut self, key: Key, edge: Edge, cx: &mut Context<Self>) {
         let availability = self.dictation.read(cx).availability(cx);
-        match action(key, edge, self.stage, availability) {
+        match action(key, edge, self.stage(), availability) {
             Action::Start => {
                 self.clear_notice();
                 self.refresh_access(cx);
@@ -360,18 +357,44 @@ impl GlobalDictation {
     }
 
     fn deliver(&mut self, text: &str, cx: &mut Context<Self>) {
-        let paste = self.store.read(cx).state.settings.global_dictation.paste;
-        let outcome = match delivery(text, paste, self.can_paste) {
-            Delivery::Nothing => Outcome::NothingHeard,
-            Delivery::Copy => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                Outcome::Copied
+        if text.trim().is_empty() {
+            return self.show(Outcome::NothingHeard, cx);
+        }
+        if self.store.read(cx).state.settings.global_dictation.paste {
+            if let Some(inserted) = target::insert_in_hive(text, cx) {
+                return self.finish_delivery(text, inserted, cx);
             }
-            Delivery::CopyAndPaste => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-                crate::paste::command_v();
-                Outcome::Pasted
+            if self.can_paste
+                && let Some(pid) = crate::paste::frontmost_pid()
+                && pid as u32 != std::process::id()
+            {
+                let text = text.to_owned();
+                let target = cx
+                    .background_executor()
+                    .spawn(async move { crate::paste::has_focused_field(pid) });
+                self.delivery = Some(cx.spawn(async move |this, cx| {
+                    let editable = target.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.delivery = None;
+                        let inserted = editable && crate::paste::insert(pid, &text);
+                        this.finish_delivery(&text, inserted, cx);
+                        this.sync_shortcuts(cx);
+                    });
+                }));
+                self.sync_shortcuts(cx);
+                cx.notify();
+                return;
             }
+        }
+        self.finish_delivery(text, false, cx);
+    }
+
+    fn finish_delivery(&mut self, text: &str, inserted: bool, cx: &mut Context<Self>) {
+        let outcome = if inserted {
+            Outcome::Pasted
+        } else {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+            Outcome::Copied
         };
         self.show(outcome, cx);
     }
@@ -433,7 +456,7 @@ impl GlobalDictation {
     /// when they change; none while Settings records new keys.
     fn sync_shortcuts(&mut self, cx: &mut Context<Self>) {
         let saved = self.store.read(cx).state.settings.global_dictation.clone();
-        let under_way = self.stage != Stage::Rest;
+        let under_way = self.stage() != Stage::Rest;
         let mut changed = false;
         for key in Key::ALL {
             let wanted = saved
@@ -514,8 +537,8 @@ fn register(keys: &str, key: Key, cx: &mut Context<GlobalDictation>) -> Result<G
 mod tests {
     // Not `super::*`: the `gpui_kit::*` glob brings in GPUI's own `test` macro.
     use super::{
-        Action, Availability, Delivery, Edge, GlobalDictation, Key, NOTICE_TIME, Outcome, Stage,
-        Transcribed, action, delivery, hotkey_id, key_of,
+        Action, Availability, Edge, GlobalDictation, Key, NOTICE_TIME, Outcome, Stage, Transcribed,
+        action, hotkey_id, key_of,
     };
     use crate::state::store::Store;
     use gpui_kit as gpui;
@@ -563,7 +586,12 @@ mod tests {
     #[test]
     fn cancel_drops_only_a_dictation_under_way() {
         let ready = Availability::Ready;
-        for stage in [Stage::Opening, Stage::Recording, Stage::Transcribing] {
+        for stage in [
+            Stage::Opening,
+            Stage::Recording,
+            Stage::Transcribing,
+            Stage::Delivering,
+        ] {
             assert_eq!(
                 action(Key::Cancel, Edge::Pressed, stage, ready),
                 Action::Cancel
@@ -578,7 +606,12 @@ mod tests {
     #[test]
     fn a_hold_press_while_a_dictation_is_under_way_is_ignored() {
         let ready = Availability::Ready;
-        for stage in [Stage::Opening, Stage::Recording, Stage::Transcribing] {
+        for stage in [
+            Stage::Opening,
+            Stage::Recording,
+            Stage::Transcribing,
+            Stage::Delivering,
+        ] {
             assert_eq!(
                 action(Key::Hold, Edge::Pressed, stage, ready),
                 Action::Ignore
@@ -617,14 +650,6 @@ mod tests {
         assert_eq!(Outcome::Pasted.shown_for(), NOTICE_TIME);
         assert!(Outcome::Failed("Timed out".into()).shown_for() > NOTICE_TIME);
         assert!(Outcome::Blocked.shown_for() > NOTICE_TIME);
-    }
-
-    #[test]
-    fn text_is_pasted_only_when_the_setting_and_macos_allow_it() {
-        assert_eq!(delivery("hi", true, true), Delivery::CopyAndPaste);
-        assert_eq!(delivery("hi", true, false), Delivery::Copy);
-        assert_eq!(delivery("hi", false, true), Delivery::Copy);
-        assert_eq!(delivery(" \n", true, true), Delivery::Nothing);
     }
 
     fn global(cx: &mut TestAppContext) -> Entity<GlobalDictation> {

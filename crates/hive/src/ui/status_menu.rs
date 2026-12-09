@@ -123,8 +123,12 @@ fn entries(dictating: Dictating, keys: &Keys) -> Vec<Entry> {
     let toggle = match dictating.stage {
         Stage::Rest => toggle("Start Dictation"),
         Stage::Opening | Stage::Recording => toggle("Stop Dictation"),
-        Stage::Transcribing => Entry::Item {
-            title: "Transcribing…",
+        Stage::Transcribing | Stage::Delivering => Entry::Item {
+            title: if dictating.stage == Stage::Delivering {
+                "Inserting…"
+            } else {
+                "Transcribing…"
+            },
             tag: Command::ToggleDictation.tag(),
             enabled: false,
             keys: None,
@@ -302,7 +306,7 @@ fn follow(
             shown.busy = None;
             shown.show(Look::Level(level_step(level.unwrap_or(0.))));
         }
-        Stage::Opening | Stage::Transcribing if shown.busy.is_none() => {
+        Stage::Opening | Stage::Transcribing | Stage::Delivering if shown.busy.is_none() => {
             shown.show(Look::Busy(0));
             let bar = bar.clone();
             shown.busy = Some(cx.spawn(async move |cx| {
@@ -312,7 +316,7 @@ fn follow(
                 }
             }));
         }
-        Stage::Opening | Stage::Transcribing => {}
+        Stage::Opening | Stage::Transcribing | Stage::Delivering => {}
     }
 }
 
@@ -367,7 +371,7 @@ mod tests {
             stage: Stage::Rest,
             can_retry: false,
         };
-        // Control held alone, the default, has no key a menu can show.
+        // Fn held alone, the default, has no key a menu can show.
         let shown = entries(rest, &Keys::of(&settings));
         assert_eq!(keys_of(&shown, "Start Dictation"), None);
         assert_eq!(keys_of(&shown, "Settings…"), mac("cmd-,").as_ref());

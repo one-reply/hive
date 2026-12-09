@@ -54,7 +54,8 @@ pub enum StateError {
 /// for a damaged one and drops it.
 /// Version 9 adds test runs and test recipes. Version 8 would ignore their kind and drive a
 /// test run's working folder as a repository checkout.
-pub const SCHEMA_VERSION: u32 = 9;
+/// Version 10 moves the previously persisted default Hold shortcut to Fn once.
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Loaded state and, when the file could not be used as written, what happened to it.
 pub struct LoadedState {
@@ -137,8 +138,14 @@ impl State {
         // `null` is how some tools write "nothing here"; it is an absent section, not a bad one.
         let mut take = |name: &str| file.remove(name).filter(|value| !value.is_null());
         let version = version(take("version"), &mut lost);
+        let mut settings: Settings = lenient::fields("settings", take("settings"), &mut lost);
+        if version < 10 && settings.global_dictation.shortcut() == Some("control") {
+            settings
+                .global_dictation
+                .set_shortcut(Some("function".into()));
+        }
         let state = State {
-            settings: lenient::fields("settings", take("settings"), &mut lost),
+            settings,
             projects: projects(take("projects"), &mut lost),
             workspace: lenient::fields("workspace", take("workspace"), &mut lost),
             pipelines: pipelines(take("pipelines"), &mut lost),

@@ -1,10 +1,10 @@
 //! Dictation anywhere: shortcuts that work in any app record, and the text goes to the
-//! clipboard and, when allowed, into the app in front.
+//! focused input or, when insertion is unavailable, the clipboard.
 
 use serde::{Deserialize, Serialize};
 
-/// Control held alone records, as the keymap writes a lone modifier.
-const DEFAULT_HOLD: &str = "control";
+/// Fn held alone records, as the keymap writes a lone modifier.
+const DEFAULT_HOLD: &str = "function";
 /// Keys that cancel by default: macOS hands Esc to Hive only while a dictation is under way.
 const DEFAULT_CANCEL: &str = "escape";
 
@@ -29,7 +29,7 @@ impl Key {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Global {
-    /// [`Key::Hold`], as the keymap writes it (`ctrl-space`, or `control` for Control held
+    /// [`Key::Hold`], as the keymap writes it (`ctrl-space`, or `function` for Fn held
     /// alone, the default). A saved null turns it off; dictation still starts from the menu
     /// bar. The name predates the other keys.
     shortcut: Option<String>,
@@ -37,7 +37,7 @@ pub struct Global {
     toggle: Option<String>,
     /// [`Key::Cancel`]; Esc by default, and a saved null keeps it off.
     cancel: Option<String>,
-    /// Also paste the text into the app in front; it lands on the clipboard either way.
+    /// Insert into the focused field when possible. Otherwise copy the transcript.
     pub paste: bool,
 }
 
@@ -95,10 +95,10 @@ mod tests {
     use super::{Global, Key};
 
     #[test]
-    fn dictation_anywhere_starts_with_control_held_esc_to_cancel_and_pastes() {
+    fn dictation_anywhere_starts_with_fn_held_esc_to_cancel_and_pastes() {
         let global: Global = serde_json::from_str("{}").expect("valid json");
         assert_eq!(global, Global::default());
-        assert_eq!(global.shortcut(), Some("control"));
+        assert_eq!(global.shortcut(), Some("function"));
         assert_eq!(global.keys(Key::Toggle), None);
         assert_eq!(global.keys(Key::Cancel), Some("escape"));
         assert!(global.paste);
