@@ -28,6 +28,8 @@ pub(crate) enum Entry {
         tag: isize,
         /// A disabled item shows what is under way without offering it.
         enabled: bool,
+        /// The keys shown at the right of the item.
+        keys: Option<gpui_kit::Keystroke>,
     },
     Separator,
 }
@@ -110,6 +112,7 @@ impl StatusItem {
             title,
             tag,
             enabled,
+            keys,
         } = entry
         else {
             return NSMenuItem::separatorItem(self.main_thread);
@@ -118,6 +121,13 @@ impl StatusItem {
         item.setTitle(&NSString::from_str(title));
         item.setTag(*tag);
         item.setEnabled(*enabled);
+        if let Some((key, modifiers)) = keys.as_ref().and_then(key_equivalent) {
+            item.setKeyEquivalent(&NSString::from_str(&key));
+            // SAFETY: the mask is an `NSUInteger` of `NSEventModifierFlags` bits.
+            unsafe {
+                let _: () = msg_send![&*item, setKeyEquivalentModifierMask: modifiers];
+            }
+        }
         // SAFETY: `Target` answers `choose:`, which takes the menu item, and lives as long as
         // `self`, which owns the menu through the status item.
         unsafe {
@@ -126,6 +136,36 @@ impl StatusItem {
         }
         item
     }
+}
+
+const SHIFT_MASK: usize = 1 << 17;
+const CONTROL_MASK: usize = 1 << 18;
+const OPTION_MASK: usize = 1 << 19;
+const COMMAND_MASK: usize = 1 << 20;
+/// `NSF1FunctionKey`; F2 to F19 follow it.
+const F1_KEY: u32 = 0xF704;
+
+/// The key and modifier mask AppKit draws for `keys`, when it has a character for the key.
+fn key_equivalent(keys: &gpui_kit::Keystroke) -> Option<(String, usize)> {
+    let key = match keys.key.as_str() {
+        "space" => " ".to_owned(),
+        single if single.chars().count() == 1 => single.to_owned(),
+        other => {
+            let number: u32 = other.strip_prefix('f')?.parse().ok()?;
+            char::from_u32(F1_KEY + number.checked_sub(1)?)?.to_string()
+        }
+    };
+    let held = &keys.modifiers;
+    let modifiers = [
+        (held.shift, SHIFT_MASK),
+        (held.control, CONTROL_MASK),
+        (held.alt, OPTION_MASK),
+        (held.platform, COMMAND_MASK),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |mask, (_, bit)| mask | bit);
+    Some((key, modifiers))
 }
 
 /// An SVG drawing as a template image, which macOS tints to suit a light or dark menu bar.
@@ -147,4 +187,37 @@ fn sized(image: Retained<NSImage>) -> Retained<NSImage> {
     image.setTemplate(true);
     image.setAccessibilityDescription(Some(&NSString::from_str(ICON_LABEL)));
     image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{COMMAND_MASK, CONTROL_MASK, OPTION_MASK, SHIFT_MASK, key_equivalent};
+    use gpui_kit::{Keystroke, OperatingSystem};
+
+    fn keys(text: &str) -> Keystroke {
+        Keystroke::parse_with_os(text, OperatingSystem::Mac).expect("valid keystroke")
+    }
+
+    #[test]
+    fn a_menu_item_shows_the_key_and_every_held_modifier() {
+        assert_eq!(
+            key_equivalent(&keys("cmd-q")),
+            Some(("q".into(), COMMAND_MASK))
+        );
+        assert_eq!(
+            key_equivalent(&keys("cmd-,")),
+            Some((",".into(), COMMAND_MASK))
+        );
+        assert_eq!(
+            key_equivalent(&keys("ctrl-alt-shift-space")),
+            Some((" ".into(), SHIFT_MASK | CONTROL_MASK | OPTION_MASK))
+        );
+        assert_eq!(key_equivalent(&keys("f5")), Some(("\u{F708}".into(), 0)));
+    }
+
+    #[test]
+    fn a_key_appkit_has_no_character_for_shows_nothing() {
+        assert_eq!(key_equivalent(&keys("cmd-enter")), None);
+        assert_eq!(key_equivalent(&keys("f0")), None);
+    }
 }

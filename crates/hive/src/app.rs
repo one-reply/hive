@@ -34,7 +34,7 @@ pub struct AppState {
     _quit: Subscription,
     _quit_requests: Task<()>,
     _frame_recovery: Task<()>,
-    _status_menu: (Task<()>, Subscription),
+    _status_menu: (Task<()>, [Subscription; 2]),
     _dictation_overlay: Subscription,
 }
 
@@ -116,10 +116,13 @@ impl AppState {
             global
         });
         let dictation_overlay = crate::ui::dictation_overlay::init(&global_dictation, cx);
-        let status_menu =
-            crate::ui::status_menu::init(&global_dictation, cx).unwrap_or_else(|error| {
+        let status_menu = crate::ui::status_menu::init(&global_dictation, &store, cx)
+            .unwrap_or_else(|error| {
                 tracing::error!(%error, "menu bar item unavailable");
-                (Task::ready(()), Subscription::new(|| {}))
+                (
+                    Task::ready(()),
+                    [Subscription::new(|| {}), Subscription::new(|| {})],
+                )
             });
         let ports = cx.new(|cx| crate::state::ports::Ports::new(store.clone(), cx));
         let remote_changes = cx.new(|_| Default::default());

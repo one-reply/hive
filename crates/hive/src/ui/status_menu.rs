@@ -12,6 +12,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::NSImage;
 
 use crate::state::global_dictation::{GlobalDictation, Stage};
+use crate::state::store::Store;
 use crate::status_item::{Entry, StatusItem, template_image};
 use crate::ui::app_menu::CheckForUpdates;
 
@@ -63,6 +64,16 @@ impl Command {
             title,
             tag: self.tag(),
             enabled: true,
+            keys: None,
+        }
+    }
+
+    fn entry_with_keys(self, title: &'static str, keys: Option<Keystroke>) -> Entry {
+        Entry::Item {
+            title,
+            tag: self.tag(),
+            enabled: true,
+            keys,
         }
     }
 }
@@ -74,15 +85,42 @@ struct Dictating {
     can_retry: bool,
 }
 
+/// The keys the menu shows: the shortcuts in effect now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Keys {
+    dictation: Option<Keystroke>,
+    settings: Option<Keystroke>,
+}
+
+impl Keys {
+    fn of(settings: &hive_core::settings::Settings) -> Self {
+        let parse = |keys: &str| Keystroke::parse_with_os(keys, OperatingSystem::Mac).ok();
+        let open_settings = crate::ui::keymap::SHORTCUTS
+            .iter()
+            .find(|shortcut| shortcut.label == OPEN_SETTINGS);
+        Self {
+            dictation: settings.global_dictation.shortcut().and_then(parse),
+            settings: open_settings.and_then(|shortcut| parse(shortcut.keystrokes(settings))),
+        }
+    }
+}
+
+/// The Hive shortcut whose keys Settings… shows.
+const OPEN_SETTINGS: &str = "Open settings";
+/// Fixed in the Hive menu (`app_menu`), not reassignable.
+const QUIT_KEYS: &str = "cmd-q";
+
 /// The menu, top to bottom.
-fn entries(dictating: Dictating) -> Vec<Entry> {
+fn entries(dictating: Dictating, keys: &Keys) -> Vec<Entry> {
+    let toggle = |title| Command::ToggleDictation.entry_with_keys(title, keys.dictation.clone());
     let toggle = match dictating.stage {
-        Stage::Rest => Command::ToggleDictation.entry("Start Dictation"),
-        Stage::Opening | Stage::Recording => Command::ToggleDictation.entry("Stop Dictation"),
+        Stage::Rest => toggle("Start Dictation"),
+        Stage::Opening | Stage::Recording => toggle("Stop Dictation"),
         Stage::Transcribing => Entry::Item {
             title: "Transcribing…",
             tag: Command::ToggleDictation.tag(),
             enabled: false,
+            keys: None,
         },
     };
     let mut entries = vec![toggle];
@@ -92,11 +130,14 @@ fn entries(dictating: Dictating) -> Vec<Entry> {
     entries.extend([
         Entry::Separator,
         Command::OpenHive.entry("Open Hive"),
-        Command::Settings.entry("Settings…"),
+        Command::Settings.entry_with_keys("Settings…", keys.settings.clone()),
         Command::DictationSettings.entry("Dictation Settings…"),
         Command::CheckForUpdates.entry("Check for Updates…"),
         Entry::Separator,
-        Command::Quit.entry("Quit Hive"),
+        Command::Quit.entry_with_keys(
+            "Quit Hive",
+            Keystroke::parse_with_os(QUIT_KEYS, OperatingSystem::Mac).ok(),
+        ),
     ]);
     entries
 }
@@ -189,26 +230,35 @@ impl Bar {
 /// keeps the menu and the icon in step with dictation; dropping both takes the item out.
 pub(crate) fn init(
     global: &Entity<GlobalDictation>,
+    store: &Entity<Store>,
     cx: &mut App,
-) -> Result<(Task<()>, Subscription), &'static str> {
+) -> Result<(Task<()>, [Subscription; 2]), &'static str> {
     let (sender, choices) = async_channel::unbounded();
     let item = StatusItem::new(MARK, sender)?;
     let rest = Dictating {
         stage: Stage::Rest,
         can_retry: false,
     };
-    item.set_menu(&entries(rest));
+    let shown = entries(rest, &Keys::of(&store.read(cx).state.settings));
+    item.set_menu(&shown);
     let bar = Rc::new(RefCell::new(Bar {
         item,
-        entries: entries(rest),
+        entries: shown,
         look: Look::Mark,
         images: HashMap::new(),
         busy: None,
     }));
-    let follow = {
-        let bar = bar.clone();
-        cx.observe(global, move |global, cx| follow(&bar, &global, cx))
-    };
+    let (bar_for_store, global_for_store) = (bar.clone(), global.clone());
+    let follow = [
+        {
+            let (bar, store) = (bar.clone(), store.clone());
+            cx.observe(global, move |global, cx| follow(&bar, &global, &store, cx))
+        },
+        // The shortcuts the menu shows are edited in Settings.
+        cx.observe(store, move |store, cx| {
+            follow(&bar_for_store, &global_for_store, &store, cx)
+        }),
+    ];
     let commands = cx.spawn(async move |cx| {
         let _bar = bar;
         while let Ok(tag) = choices.recv().await {
@@ -221,7 +271,13 @@ pub(crate) fn init(
     Ok((commands, follow))
 }
 
-fn follow(bar: &Rc<RefCell<Bar>>, global: &Entity<GlobalDictation>, cx: &mut App) {
+fn follow(
+    bar: &Rc<RefCell<Bar>>,
+    global: &Entity<GlobalDictation>,
+    store: &Entity<Store>,
+    cx: &mut App,
+) {
+    let keys = Keys::of(&store.read(cx).state.settings);
     let state = global.read(cx);
     let dictating = Dictating {
         stage: state.stage(),
@@ -229,7 +285,7 @@ fn follow(bar: &Rc<RefCell<Bar>>, global: &Entity<GlobalDictation>, cx: &mut App
     };
     let level = state.level(cx);
     let mut shown = bar.borrow_mut();
-    shown.set_menu(entries(dictating));
+    shown.set_menu(entries(dictating, &keys));
     match dictating.stage {
         Stage::Rest => {
             shown.busy = None;
@@ -276,13 +332,51 @@ fn run(command: Command, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUSY_FRAMES, Command, Dictating, Entry, LEVEL_STEPS, busy_svg, entries, level_step,
+        BUSY_FRAMES, Command, Dictating, Entry, Keys, LEVEL_STEPS, busy_svg, entries, level_step,
         level_svg,
     };
     use crate::state::global_dictation::Stage;
+    use gpui_kit::{Keystroke, OperatingSystem};
+    use hive_core::settings::Settings;
 
     fn at(stage: Stage, can_retry: bool) -> Vec<Entry> {
-        entries(Dictating { stage, can_retry })
+        entries(Dictating { stage, can_retry }, &Keys::default())
+    }
+
+    fn keys_of<'a>(entries: &'a [Entry], title: &str) -> Option<&'a Keystroke> {
+        entries.iter().find_map(|entry| match entry {
+            Entry::Item {
+                title: shown, keys, ..
+            } if *shown == title => keys.as_ref(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_menu_shows_the_shortcuts_in_effect() {
+        let mac = |text| Keystroke::parse_with_os(text, OperatingSystem::Mac).ok();
+        let mut settings = Settings::default();
+        let rest = Dictating {
+            stage: Stage::Rest,
+            can_retry: false,
+        };
+        let shown = entries(rest, &Keys::of(&settings));
+        assert_eq!(keys_of(&shown, "Start Dictation"), None);
+        assert_eq!(keys_of(&shown, "Settings…"), mac("cmd-,").as_ref());
+        assert_eq!(keys_of(&shown, "Quit Hive"), mac("cmd-q").as_ref());
+
+        settings
+            .global_dictation
+            .set_shortcut(Some("ctrl-alt-cmd-d".into()));
+        let recording = Dictating {
+            stage: Stage::Recording,
+            ..rest
+        };
+        let shown = entries(recording, &Keys::of(&settings));
+        assert_eq!(
+            keys_of(&shown, "Stop Dictation"),
+            mac("ctrl-alt-cmd-d").as_ref()
+        );
     }
 
     fn titles(entries: &[Entry]) -> Vec<&'static str> {

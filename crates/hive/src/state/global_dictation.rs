@@ -12,6 +12,8 @@ use crate::hotkey::{self, Edge};
 
 /// How long the overlay shows how a dictation ended before it goes.
 pub(crate) const NOTICE_TIME: Duration = Duration::from_millis(1600);
+/// A problem stays longer: it may need reading, or Retry on the bar.
+const PROBLEM_TIME: Duration = Duration::from_secs(6);
 
 /// Where a dictation is, as the shortcut, the overlay and the menu bar see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +36,8 @@ impl Stage {
     }
 }
 
-/// How the last dictation ended, shown for [`NOTICE_TIME`].
+/// How the last dictation ended, shown for [`NOTICE_TIME`], or [`PROBLEM_TIME`] when it went
+/// wrong.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Outcome {
     Pasted,
@@ -45,6 +48,15 @@ pub(crate) enum Outcome {
     /// macOS does not let Hive use the microphone.
     Blocked,
     Failed(SharedString),
+}
+
+impl Outcome {
+    fn shown_for(&self) -> Duration {
+        match self {
+            Outcome::Pasted | Outcome::Copied | Outcome::NothingHeard => NOTICE_TIME,
+            Outcome::Unavailable(_) | Outcome::Blocked | Outcome::Failed(_) => PROBLEM_TIME,
+        }
+    }
 }
 
 /// The global shortcut, as Settings shows it.
@@ -287,9 +299,10 @@ impl GlobalDictation {
     }
 
     fn show(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
+        let time = outcome.shown_for();
         self.notice = Some(outcome);
         self.notice_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(NOTICE_TIME).await;
+            cx.background_executor().timer(time).await;
             this.update(cx, |this, cx| {
                 this.notice = None;
                 cx.notify();
@@ -391,6 +404,13 @@ mod tests {
             action(Edge::Pressed, Stage::Rest, Availability::Unconfigured),
             Action::Refuse(Availability::Unconfigured)
         );
+    }
+
+    #[test]
+    fn a_problem_stays_on_the_bar_longer_than_a_success() {
+        assert_eq!(Outcome::Pasted.shown_for(), NOTICE_TIME);
+        assert!(Outcome::Failed("Timed out".into()).shown_for() > NOTICE_TIME);
+        assert!(Outcome::Blocked.shown_for() > NOTICE_TIME);
     }
 
     #[test]
