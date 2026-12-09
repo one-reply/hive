@@ -17,6 +17,10 @@ impl TerminalSession {
         self.enqueue_input(Input::Bytes(bytes), cx);
     }
 
+    pub(crate) fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
+        self.enqueue_input(Input::Text(text), cx);
+    }
+
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
@@ -46,7 +50,7 @@ impl TerminalSession {
         self.host.is_local() && self.is_running()
     }
 
-    fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         !self.exited && self.terminal().is_some()
     }
 
