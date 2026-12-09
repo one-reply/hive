@@ -13,6 +13,7 @@ pub use models::{Capability, Model, list_models};
 pub use request::RequestError;
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const OPENAI_FILE_TRANSCRIPTION_MODEL: &str = "gpt-transcribe";
 
 /// Providers supported by Hive's AI settings, independently of CLI logins.
 #[derive(
@@ -51,7 +52,7 @@ impl Provider {
 
     /// Whether dictation sends the recording to the dedicated file transcription API.
     pub fn uses_file_transcription(self, model: &str) -> bool {
-        self == Self::OpenAi && model == "gpt-transcribe"
+        self == Self::OpenAi && model == OPENAI_FILE_TRANSCRIPTION_MODEL
     }
 
     pub(crate) fn account(self) -> &'static str {
