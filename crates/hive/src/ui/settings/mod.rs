@@ -4,6 +4,7 @@
 mod agents;
 mod ai;
 mod appearance;
+mod dictation;
 mod editor;
 mod files;
 mod git;
@@ -82,9 +83,9 @@ pub(crate) fn open_ai(cx: &mut App) {
     open_at(Target::Page(Page::Ai), cx);
 }
 
-/// Opens the Pipelines page on its dictation settings.
+/// Opens the Dictation page.
 pub(crate) fn open_dictation(cx: &mut App) {
-    open_at(Target::Dictation, cx);
+    open_at(Target::Page(Page::Dictation), cx);
 }
 
 /// Opens the Pipelines page with the library prompt `id` ready to edit.
@@ -99,7 +100,6 @@ enum Target {
     Project(Host, PathBuf),
     Page(Page),
     Prompt(u64),
-    Dictation,
 }
 
 fn open_at(target: Target, cx: &mut App) {
@@ -173,6 +173,7 @@ pub struct SettingsWindow {
     git: Entity<git::GitPage>,
     search_exclusions: Entity<files::ExclusionsField>,
     pipelines: Entity<pipelines::PipelinesPage>,
+    dictation: Entity<dictation::TranscriptionCard>,
     updates: Entity<updates::UpdatesPage>,
     skill_stub: Entity<SkillStub>,
     _subscriptions: Vec<Subscription>,
@@ -214,6 +215,7 @@ impl SettingsWindow {
             git: cx.new(|cx| git::GitPage::new(window, cx)),
             search_exclusions: cx.new(|cx| files::ExclusionsField::new(window, cx)),
             pipelines: cx.new(|cx| pipelines::PipelinesPage::new(window, cx)),
+            dictation: cx.new(|cx| dictation::TranscriptionCard::new(window, cx)),
             updates: cx.new(updates::UpdatesPage::new),
             skill_stub: skill_stub.clone(),
             _subscriptions: vec![
@@ -246,11 +248,6 @@ impl SettingsWindow {
                 self.pipelines
                     .update(cx, |page, cx| page.edit(id, window, cx));
             }
-            Target::Dictation => {
-                self.show_page(Page::Pipelines, window, cx);
-                self.pipelines
-                    .update(cx, |page, cx| page.show_dictation(cx));
-            }
         }
     }
 
@@ -274,8 +271,8 @@ impl SettingsWindow {
                 ai.refresh(cx);
             }
         });
-        if page == Page::Pipelines {
-            self.pipelines.update(cx, |page, cx| page.refresh(cx));
+        if page == Page::Dictation {
+            self.dictation.update(cx, |card, cx| card.refresh(cx));
         }
         self.view = View::Page(page);
         cx.notify();
@@ -361,6 +358,7 @@ impl SettingsWindow {
                 }
                 Page::Git => self.git.clone().into_any_element(),
                 Page::Pipelines => self.pipelines.clone().into_any_element(),
+                Page::Dictation => self.dictation.clone().into_any_element(),
                 Page::Ai => self.ai.clone().into_any_element(),
             },
             View::Project(project) => project.clone().into_any_element(),

@@ -52,6 +52,7 @@ fn static_findables(page: Page) -> Vec<Findable> {
         Page::Files => crate::ui::settings::files::findables(),
         Page::Git => crate::ui::settings::git::findables(),
         Page::Pipelines => crate::ui::settings::pipelines::findables(),
+        Page::Dictation => crate::ui::settings::dictation::findables(),
         Page::Ai => crate::ui::settings::ai::findables(),
     }
 }
