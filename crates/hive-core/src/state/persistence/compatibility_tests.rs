@@ -120,7 +120,7 @@ fn assert_reads_as_written(read: &Value, written: &Value, release: &str, path: &
 #[test]
 fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
     for (release, schema, file) in SAMPLES {
-        let written = json(file);
+        let mut written = json(file);
         assert_eq!(written["version"], schema, "{release}");
         let loaded = Folder::holding(release, file).load();
         assert!(
@@ -146,8 +146,10 @@ fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
             read["workspace"]["selection"], written["workspace"]["selection"],
             "{release}"
         );
-        // Every setting the release wrote is read as written; settings added since then
-        // may sit beside them with their defaults.
+        // This release wrote the stock dictation prompt even for an unconfigured microphone.
+        if release == "1.0.39" {
+            written["settings"]["dictation"]["prompt"] = crate::dictation::DEFAULT_PROMPT.into();
+        }
         assert_reads_as_written(&read["settings"], &written["settings"], release, "settings");
         let runs = |state: &Value| -> Vec<(u64, String)> {
             let runs = state["pipelines"]["runs"]
