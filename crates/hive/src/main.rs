@@ -6,6 +6,7 @@ mod microphone;
 mod notify;
 mod quit;
 mod state;
+mod status_item;
 mod terminal;
 mod ui;
 mod updater;
@@ -139,6 +140,19 @@ fn open_main_window(cx: &mut App) {
     }
 }
 
+/// Brings the main window to the front, opening it when it was closed.
+pub(crate) fn show_main_window(cx: &mut App) {
+    match workspace_window(cx) {
+        Some(window) => {
+            if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
+                tracing::warn!(%error, "failed to activate the main window");
+            }
+        }
+        None => open_main_window(cx),
+    }
+    cx.activate(true);
+}
+
 /// The open main window, found among the app's windows (Settings is another one) by its root view.
 fn workspace_window(cx: &App) -> Option<WindowHandle<Root>> {
     cx.windows()
@@ -169,18 +183,9 @@ fn main() -> std::process::ExitCode {
     // Closing the last window keeps the process alive (macOS convention), so a Dock click
     // must bring a window back. Before `AppState` loads, the launch path opens it instead.
     application.on_reopen(|cx| {
-        if !cx.has_global::<AppState>() {
-            return;
+        if cx.has_global::<AppState>() {
+            show_main_window(cx);
         }
-        match workspace_window(cx) {
-            Some(window) => {
-                if let Err(error) = window.update(cx, |_, window, _| window.activate_window()) {
-                    tracing::warn!(%error, "failed to activate the main window");
-                }
-            }
-            None => open_main_window(cx),
-        }
-        cx.activate(true);
     });
     application.run(|cx| {
         gpui_kit::init(cx);
