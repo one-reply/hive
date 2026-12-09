@@ -206,6 +206,7 @@ impl AnywhereCard {
         let warning = cx.theme().warning;
         row(
             h_flex()
+                .items_start()
                 .gap_2()
                 .text_sm()
                 .child(
@@ -214,9 +215,10 @@ impl AnywhereCard {
                         .flex_none()
                         .text_color(warning),
                 )
-                .child(
+                // Without `min_w_0` the sentence keeps its full width and runs under the button.
+                .child(div().flex_1().min_w_0().child(
                     "Hive needs Accessibility access to paste. Until then the text is only copied.",
-                ),
+                )),
             Button::new("dictation-accessibility")
                 .cursor_pointer()
                 .small()
