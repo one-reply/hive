@@ -646,7 +646,7 @@ mod tests {
         let mut lost = Vec::new();
         let settings: Settings = crate::state::lenient::fields("settings", Some(value), &mut lost);
         // It falls back to its default: Control held alone.
-        assert_eq!(settings.global_dictation.shortcut(), Some("control"));
+        assert_eq!(settings.global_dictation.shortcut(), Some("function"));
         assert!(!settings.global_dictation.paste);
         assert_eq!(settings.theme, ThemeChoice::Dark);
         assert_eq!(lost, ["settings.global_dictation.shortcut"]);

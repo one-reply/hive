@@ -20,7 +20,7 @@ use crate::ui::settings::shortcuts::{key_chip, keys_label};
 
 pub(in crate::ui::settings) const HOLD: Item = Item::new(
     "Hold to dictate",
-    "Hold in any app to record, release to send: Control alone, or keys with ⌘ or ⌃.",
+    "Hold to record in any app and release to send. The default key is Fn.",
 )
 .keywords(&["hotkey", "keys", "global", "push to talk"]);
 

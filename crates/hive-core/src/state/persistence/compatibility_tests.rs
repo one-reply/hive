@@ -166,6 +166,34 @@ fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
 }
 
 #[test]
+fn the_previous_default_hold_moves_to_fn_once_and_custom_or_disabled_keys_survive() {
+    for (saved, expected) in [
+        (Some("control"), Some("function")),
+        (Some("ctrl-alt-d"), Some("ctrl-alt-d")),
+        (None, None),
+    ] {
+        let old = serde_json::json!({"version": 9, "settings": {"global_dictation": {
+            "shortcut": saved, "toggle": "f6", "cancel": null, "paste": false
+        }}});
+        let folder = Folder::holding("dictation-hold", &old.to_string());
+        let mut loaded = folder.load();
+        assert!(loaded.recovery.is_none());
+        let global = &mut loaded.state.settings.global_dictation;
+        assert_eq!(global.shortcut(), expected);
+        assert_eq!(global.keys(crate::dictation::GlobalKey::Toggle), Some("f6"));
+        assert_eq!(global.keys(crate::dictation::GlobalKey::Cancel), None);
+        assert!(!global.paste);
+
+        global.set_shortcut(Some("control".into()));
+        loaded.state.save_to(&folder.0.join("state.json")).unwrap();
+        assert_eq!(
+            folder.load().state.settings.global_dictation.shortcut(),
+            Some("control")
+        );
+    }
+}
+
+#[test]
 fn what_a_release_did_not_know_yet_takes_its_default() {
     let load = |index: usize| {
         let (release, _, file) = SAMPLES[index];

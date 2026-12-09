@@ -1,5 +1,20 @@
 # Release verification
 
+## Hive Dark screenshots
+
+On December 9, 2026, the README images were captured from native windows of development builds with the Fn and clipboard changes following 1.0.77. In **Settings → Appearance**, the demo used **Dark** mode with **Hive Dark** selected. The app ran with a separate identity, home directory and Hive data directory. Trail Atlas and Field Guide were disposable local repositories with no remotes.
+
+| Image | Visible in the capture | Size (px) |
+| --- | --- | --- |
+| [Editor](images/hive-editor.png) | `route.rs` and nine matches for “ascent” across four files. | 2400 × 1520 |
+| [New worktree](images/hive-create-worktree.png) | The “Trail elevation profile” task on `main`, with Codex selected before launch. | 960 × 592 |
+| [Git review](images/hive-review.png) | Staged route code and tests, two unstaged files, and a draft commit message. | 2400 × 1520 |
+| [Pipelines](images/hive-pipelines.png) | The built-in Release QA recipe and its Codex planning stage, before starting a run. | 2400 × 1520 |
+| [Dictation](images/hive-dictation.png) | The **Dictate anywhere** settings with Fn assigned and insertion enabled. The demo provider had no API key. | 1264 × 666 |
+| [Recording](images/hive-recording.png) | The recording panel at four seconds. An isolated build fed the sound levels of a locally synthesized phrase to the production recording UI. | 816 × 160 |
+
+The worktree and dictation images are crops of the dialog and settings card. The editor, review and Pipelines images show the whole app window. The website uses the same four workspace and worktree images as the README.
+
 ## README and website refresh — December 7, 2026
 
 The README and website use four screenshots from a development build of Hive

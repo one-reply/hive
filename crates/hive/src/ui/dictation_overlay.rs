@@ -1,6 +1,6 @@
 //! The bar at the bottom of the screen while dictation anywhere records, transcribes, and says
 //! how it ended, with buttons to cancel, finish and retry. It never takes the keyboard, so the
-//! app being dictated into keeps it and ⌘V lands there
+//! field being dictated into keeps focus
 //! (wiki/gotchas/gpui-popup-window-outside-the-app.md).
 
 use gpui_kit::assets::IconName as Lucide;
@@ -86,7 +86,7 @@ fn show(global: Entity<GlobalDictation>, cx: &mut App) -> Option<WindowHandle<Ov
         .ok()
 }
 
-/// Takes clicks without becoming the key window, so the keyboard and ⌘V stay with the app in
+/// Takes clicks without becoming the key window, so the keyboard stays with the app in
 /// front, and keeps the panel on screen while Hive is not the active app, which is all the
 /// time it is used: an `NSPanel` hides on deactivation by default.
 fn stay_out_of_the_way(window: &Window) {
@@ -255,7 +255,9 @@ impl Render for Overlay {
                         ))
                 }
                 phase => {
-                    let status = if matches!(phase, Phase::Transcribing) {
+                    let status = if global.stage() == Stage::Delivering {
+                        "Inserting…"
+                    } else if matches!(phase, Phase::Transcribing) {
                         "Transcribing…"
                     } else {
                         "Starting…"
