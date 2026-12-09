@@ -27,6 +27,8 @@ const DOT_SIZE: Pixels = px(8.);
 const RING_SIZE: Pixels = px(18.);
 const RING_OPACITY: f32 = 0.22;
 const BORDER_OPACITY: f32 = 0.6;
+/// `NSWindowStyleMaskNonactivatingPanel` alone: borderless, and still never activates Hive.
+const NONACTIVATING_PANEL: usize = 1 << 7;
 
 /// Opens the bar while a dictation is under way or its outcome shows, and closes it after.
 pub(crate) fn init(global: &Entity<GlobalDictation>, cx: &mut App) -> Subscription {
@@ -103,6 +105,10 @@ fn stay_out_of_the_way(window: &Window) {
             return;
         }
         let _: () = objc2::msg_send![native, setBecomesKeyOnlyIfNeeded: true];
+        // GPUI makes every window titled, and macOS frames a titled window with its own
+        // outline and shadow around the whole transparent area: keep only the bar's.
+        let _: () = objc2::msg_send![native, setStyleMask: NONACTIVATING_PANEL];
+        let _: () = objc2::msg_send![native, setHasShadow: false];
         let _: () = objc2::msg_send![native, setHidesOnDeactivate: false];
     }
 }
