@@ -31,7 +31,7 @@ const CONTROL_KEY: u32 = 1 << 12;
 /// Virtual key codes by the name GPUI gives a key.
 // shortcut: codes are positions on the ANSI keyboard, so on Dvorak or AZERTY a letter
 // registers the key in that letter's ANSI place; map through the layout if users ask.
-const KEY_CODES: [(&str, u32); 67] = [
+const KEY_CODES: [(&str, u32); 68] = [
     ("a", 0x00),
     ("s", 0x01),
     ("d", 0x02),
@@ -79,6 +79,7 @@ const KEY_CODES: [(&str, u32); 67] = [
     ("m", 0x2E),
     (".", 0x2F),
     ("space", 0x31),
+    ("escape", 0x35),
     ("`", 0x32),
     ("f1", 0x7A),
     ("f2", 0x78),
@@ -145,6 +146,8 @@ const EVENT_HOT_KEY_RELEASED: u32 = 6;
 const HOT_KEY_EXISTS: OsStatus = -9878;
 const HOT_KEY_INVALID: OsStatus = -9879;
 const SIGNATURE: u32 = u32::from_be_bytes(*b"hive");
+const PARAM_DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+const TYPE_HOT_KEY_ID: u32 = u32::from_be_bytes(*b"hkid");
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -167,13 +170,25 @@ unsafe extern "C" {
     ) -> OsStatus;
     fn UnregisterEventHotKey(hot_key: EventHotKeyRef) -> OsStatus;
     fn GetEventKind(event: EventRef) -> u32;
+    fn GetEventParameter(
+        event: EventRef,
+        name: u32,
+        desired_type: u32,
+        actual_type: *mut u32,
+        buffer_size: usize,
+        actual_size: *mut usize,
+        data: *mut c_void,
+    ) -> OsStatus;
 }
 
-static EDGES: OnceLock<Sender<Edge>> = OnceLock::new();
+/// An edge of the combination registered under `id`.
+pub(crate) type Event = (u32, Edge);
+
+static EDGES: OnceLock<Sender<Event>> = OnceLock::new();
 
 /// Starts listening for hot keys; every registered combination's edges arrive here.
 /// Installs the handler once: a second call is refused.
-pub(crate) fn listen() -> Result<Receiver<Edge>, &'static str> {
+pub(crate) fn listen() -> Result<Receiver<Event>, &'static str> {
     let (sender, receiver) = async_channel::unbounded();
     EDGES
         .set(sender)
@@ -214,9 +229,29 @@ extern "C" fn on_hot_key(_: *mut c_void, event: EventRef, _: *mut c_void) -> OsS
         EVENT_HOT_KEY_RELEASED => Edge::Released,
         _ => return NO_ERR,
     };
+    let mut id = EventHotKeyId {
+        signature: 0,
+        id: 0,
+    };
+    // SAFETY: a hot key event carries its id as the direct object; Carbon writes at most
+    // the size given into `id`.
+    let status = unsafe {
+        GetEventParameter(
+            event,
+            PARAM_DIRECT_OBJECT,
+            TYPE_HOT_KEY_ID,
+            std::ptr::null_mut(),
+            std::mem::size_of::<EventHotKeyId>(),
+            std::ptr::null_mut(),
+            (&raw mut id).cast(),
+        )
+    };
+    if status != NO_ERR || id.signature != SIGNATURE {
+        return NO_ERR;
+    }
     // A closed receiver means the application is exiting.
     if let Some(edges) = EDGES.get() {
-        let _ = edges.try_send(edge);
+        let _ = edges.try_send((id.id, edge));
     }
     NO_ERR
 }
@@ -224,9 +259,9 @@ extern "C" fn on_hot_key(_: *mut c_void, event: EventRef, _: *mut c_void) -> OsS
 /// A registered combination; dropping it gives the combination back to other apps.
 pub(crate) struct Registration(EventHotKeyRef);
 
-/// Registers `chord`; its edges go to the receiver [`listen`] returned. The error is for
-/// the user.
-pub(crate) fn register(chord: Chord) -> Result<Registration, &'static str> {
+/// Registers `chord` under `id`; its edges go to the receiver [`listen`] returned. The error
+/// is for the user.
+pub(crate) fn register(chord: Chord, id: u32) -> Result<Registration, &'static str> {
     let mut hot_key = std::ptr::null_mut();
     // SAFETY: Carbon writes the reference before returning; the id is copied.
     let status = unsafe {
@@ -235,7 +270,7 @@ pub(crate) fn register(chord: Chord) -> Result<Registration, &'static str> {
             chord.modifiers,
             EventHotKeyId {
                 signature: SIGNATURE,
-                id: 1,
+                id,
             },
             GetApplicationEventTarget(),
             0,

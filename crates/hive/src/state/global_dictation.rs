@@ -9,6 +9,7 @@ use gpui_kit::*;
 use super::dictation::{Availability, Dictation, Phase, Transcribed};
 use super::store::Store;
 use crate::hotkey::{self, Edge};
+use hive_core::dictation::GlobalKey as Key;
 
 /// How long the overlay shows how a dictation ended before it goes.
 pub(crate) const NOTICE_TIME: Duration = Duration::from_millis(1600);
@@ -59,7 +60,7 @@ impl Outcome {
     }
 }
 
-/// The global shortcut, as Settings shows it.
+/// A global shortcut, as Settings shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Shortcut {
     Off,
@@ -67,23 +68,63 @@ pub(crate) enum Shortcut {
     Refused(SharedString),
 }
 
-/// What an edge of the shortcut does in a stage.
+/// What an edge of a shortcut does in a stage.
 #[derive(Debug, PartialEq)]
 enum Action {
     Start,
     Release,
+    Cancel,
     Refuse(Availability),
     Ignore,
 }
 
-/// Hold to record, release to send. A press while a dictation is under way does nothing,
+/// Hold: press records, release sends. Toggle: a press records, the next sends. Cancel drops
+/// what is under way. A press that would start while a dictation is under way does nothing,
 /// so a second one never starts before the first has delivered.
-fn action(edge: Edge, stage: Stage, availability: Availability) -> Action {
-    match (edge, stage) {
-        (Edge::Pressed, Stage::Rest) if availability == Availability::Ready => Action::Start,
-        (Edge::Pressed, Stage::Rest) => Action::Refuse(availability),
-        (Edge::Released, Stage::Opening | Stage::Recording) => Action::Release,
+fn action(key: Key, edge: Edge, stage: Stage, availability: Availability) -> Action {
+    let starts = |availability| match availability {
+        Availability::Ready => Action::Start,
+        other => Action::Refuse(other),
+    };
+    match (key, edge, stage) {
+        (Key::Hold | Key::Toggle, Edge::Pressed, Stage::Rest) => starts(availability),
+        (Key::Hold, Edge::Released, Stage::Opening | Stage::Recording) => Action::Release,
+        (Key::Toggle, Edge::Pressed, Stage::Opening | Stage::Recording) => Action::Release,
+        (Key::Cancel, Edge::Pressed, Stage::Opening | Stage::Recording | Stage::Transcribing) => {
+            Action::Cancel
+        }
         _ => Action::Ignore,
+    }
+}
+
+/// The id a shortcut is registered under with Carbon.
+fn hotkey_id(key: Key) -> u32 {
+    let position = Key::ALL
+        .iter()
+        .position(|other| *other == key)
+        .expect("every key is in ALL");
+    position as u32 + 1
+}
+
+fn key_of(id: u32) -> Option<Key> {
+    Key::ALL.into_iter().find(|key| hotkey_id(*key) == id)
+}
+
+/// One global shortcut and what macOS made of it.
+struct Slot {
+    status: Shortcut,
+    /// The keys last registered, or tried, so a refused shortcut is not retried on every save.
+    attempted: Option<String>,
+    registration: Option<hotkey::Registration>,
+}
+
+impl Default for Slot {
+    fn default() -> Self {
+        Self {
+            status: Shortcut::Off,
+            attempted: None,
+            registration: None,
+        }
     }
 }
 
@@ -109,10 +150,8 @@ fn delivery(text: &str, paste: bool, allowed: bool) -> Delivery {
 pub(crate) struct GlobalDictation {
     store: Entity<Store>,
     dictation: Entity<Dictation>,
-    shortcut: Shortcut,
-    /// The keys last registered, or tried, so a refused shortcut is not retried on every save.
-    attempted: Option<String>,
-    registration: Option<hotkey::Registration>,
+    /// By `Key::ALL` order.
+    slots: [Slot; 3],
     /// Settings is recording a new shortcut, which must reach it rather than start a dictation.
     paused: bool,
     /// Whether macOS lets Hive press ⌘V; read again before each dictation.
@@ -137,9 +176,7 @@ impl GlobalDictation {
         Self {
             store,
             dictation,
-            shortcut: Shortcut::Off,
-            attempted: None,
-            registration: None,
+            slots: Default::default(),
             paused: false,
             can_paste: false,
             stage: Stage::Rest,
@@ -155,24 +192,32 @@ impl GlobalDictation {
         match hotkey::listen() {
             Ok(edges) => {
                 self.edges = Some(cx.spawn(async move |this, cx| {
-                    while let Ok(edge) = edges.recv().await {
-                        if this.update(cx, |this, cx| this.on_edge(edge, cx)).is_err() {
+                    while let Ok((id, edge)) = edges.recv().await {
+                        let Some(key) = key_of(id) else {
+                            continue;
+                        };
+                        if this
+                            .update(cx, |this, cx| this.on_edge(key, edge, cx))
+                            .is_err()
+                        {
                             break;
                         }
                     }
                 }));
             }
             Err(error) => {
-                tracing::error!(error, "global shortcut unavailable");
-                self.shortcut = Shortcut::Refused(error.into());
+                tracing::error!(error, "global shortcuts unavailable");
+                for slot in &mut self.slots {
+                    slot.status = Shortcut::Refused(error.into());
+                }
                 return;
             }
         }
         let store = self.store.clone();
         self._subscriptions
-            .push(cx.observe(&store, |this, _, cx| this.sync_shortcut(cx)));
+            .push(cx.observe(&store, |this, _, cx| this.sync_shortcuts(cx)));
         self.refresh_paste_access(cx);
-        self.sync_shortcut(cx);
+        self.sync_shortcuts(cx);
     }
 
     pub(crate) fn dictation(&self) -> &Entity<Dictation> {
@@ -187,8 +232,10 @@ impl GlobalDictation {
         self.notice.as_ref()
     }
 
-    pub(crate) fn shortcut(&self) -> &Shortcut {
-        &self.shortcut
+    /// What macOS made of the shortcut of `key`. Cancel is registered only while a dictation
+    /// is under way, so its refusal shows from then on.
+    pub(crate) fn shortcut(&self, key: Key) -> &Shortcut {
+        &self.slot(key).status
     }
 
     /// Whether the last request failed with its recording kept, so it can be sent again.
@@ -212,13 +259,9 @@ impl GlobalDictation {
         self.can_paste
     }
 
-    /// The menu bar's Start / Stop.
+    /// The menu bar's Start / Stop, and the bar's ✓.
     pub(crate) fn toggle(&mut self, cx: &mut Context<Self>) {
-        match self.stage {
-            Stage::Rest => self.on_edge(Edge::Pressed, cx),
-            Stage::Opening | Stage::Recording => self.on_edge(Edge::Released, cx),
-            Stage::Transcribing => {}
-        }
+        self.on_edge(Key::Toggle, Edge::Pressed, cx);
     }
 
     /// Sends the recording of a failed request again.
@@ -237,7 +280,7 @@ impl GlobalDictation {
     /// Lets go of the shortcut while Settings records a new one, and takes it back after.
     pub(crate) fn pause_shortcut(&mut self, paused: bool, cx: &mut Context<Self>) {
         self.paused = paused;
-        self.sync_shortcut(cx);
+        self.sync_shortcuts(cx);
     }
 
     /// Reads again whether macOS lets Hive paste; the user may have just allowed it.
@@ -249,15 +292,16 @@ impl GlobalDictation {
         }
     }
 
-    fn on_edge(&mut self, edge: Edge, cx: &mut Context<Self>) {
+    fn on_edge(&mut self, key: Key, edge: Edge, cx: &mut Context<Self>) {
         let availability = self.dictation.read(cx).availability(cx);
-        match action(edge, self.stage, availability) {
+        match action(key, edge, self.stage, availability) {
             Action::Start => {
                 self.clear_notice();
                 self.refresh_paste_access(cx);
                 self.dictation.update(cx, Dictation::start);
             }
             Action::Release => self.dictation.update(cx, Dictation::release),
+            Action::Cancel => self.cancel(cx),
             Action::Refuse(availability) => self.show(Outcome::Unavailable(availability), cx),
             Action::Ignore => {}
         }
@@ -274,7 +318,12 @@ impl GlobalDictation {
             Phase::Failed { message, .. } => Some(Outcome::Failed(message.clone())),
             _ => None,
         };
+        let moved = self.stage != stage;
         self.stage = stage;
+        if moved {
+            // Cancel holds its keys only while there is something to cancel.
+            self.sync_shortcuts(cx);
+        }
         match outcome {
             Some(outcome) => self.show(outcome, cx),
             None => cx.notify(),
@@ -317,44 +366,54 @@ impl GlobalDictation {
         self.notice_timer = None;
     }
 
-    fn sync_shortcut(&mut self, cx: &mut Context<Self>) {
-        if self.paused {
-            self.registration = None;
-            self.attempted = None;
-            return;
-        }
-        let wanted = self
-            .store
-            .read(cx)
-            .state
-            .settings
-            .global_dictation
-            .shortcut()
-            .map(str::to_owned);
-        if wanted == self.attempted {
-            return;
-        }
-        // The old combination goes back to other apps before the new one is taken.
-        self.registration = None;
-        self.shortcut = match &wanted {
-            None => Shortcut::Off,
-            Some(keys) => match register(keys) {
+    fn slot(&self, key: Key) -> &Slot {
+        &self.slots[hotkey_id(key) as usize - 1]
+    }
+
+    /// Registers each shortcut as Settings has it, taking the keys back from other apps only
+    /// when they change; none while Settings records new keys.
+    fn sync_shortcuts(&mut self, cx: &mut Context<Self>) {
+        let saved = self.store.read(cx).state.settings.global_dictation.clone();
+        let under_way = self.stage != Stage::Rest;
+        let mut changed = false;
+        for key in Key::ALL {
+            let wanted = saved
+                .keys(key)
+                .filter(|_| !self.paused && (key != Key::Cancel || under_way))
+                .map(str::to_owned);
+            let slot = &mut self.slots[hotkey_id(key) as usize - 1];
+            if wanted == slot.attempted {
+                continue;
+            }
+            changed = true;
+            // The old combination goes back to other apps before the new one is taken.
+            slot.registration = None;
+            slot.attempted = wanted.clone();
+            let Some(keys) = wanted else {
+                // Settings shows what the Cancel keys did the last time they were armed.
+                if key != Key::Cancel || saved.keys(key).is_none() {
+                    slot.status = Shortcut::Off;
+                }
+                continue;
+            };
+            slot.status = match register(&keys, hotkey_id(key)) {
                 Ok(registration) => {
-                    self.registration = Some(registration);
+                    slot.registration = Some(registration);
                     Shortcut::Registered
                 }
                 Err(reason) => Shortcut::Refused(reason.into()),
-            },
-        };
-        self.attempted = wanted;
-        cx.notify();
+            };
+        }
+        if changed {
+            cx.notify();
+        }
     }
 }
 
-fn register(keys: &str) -> Result<hotkey::Registration, &'static str> {
+fn register(keys: &str, id: u32) -> Result<hotkey::Registration, &'static str> {
     let keystroke = Keystroke::parse_with_os(keys, OperatingSystem::Mac).ok();
     match keystroke.as_ref().and_then(hotkey::chord) {
-        Some(chord) => hotkey::register(chord),
+        Some(chord) => hotkey::register(chord, id),
         None => Err("This shortcut cannot be used outside Hive."),
     }
 }
@@ -363,47 +422,102 @@ fn register(keys: &str) -> Result<hotkey::Registration, &'static str> {
 mod tests {
     // Not `super::*`: the `gpui_kit::*` glob brings in GPUI's own `test` macro.
     use super::{
-        Action, Availability, Delivery, Edge, GlobalDictation, NOTICE_TIME, Outcome, Stage,
-        Transcribed, action, delivery,
+        Action, Availability, Delivery, Edge, GlobalDictation, Key, NOTICE_TIME, Outcome, Stage,
+        Transcribed, action, delivery, hotkey_id, key_of,
     };
     use crate::state::store::Store;
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, ClipboardItem, Entity, TestAppContext};
 
     #[test]
-    fn a_press_at_rest_starts_and_a_release_sends_what_was_recorded() {
+    fn hold_starts_on_the_press_and_sends_on_the_release() {
         let ready = Availability::Ready;
-        assert_eq!(action(Edge::Pressed, Stage::Rest, ready), Action::Start);
         assert_eq!(
-            action(Edge::Released, Stage::Recording, ready),
+            action(Key::Hold, Edge::Pressed, Stage::Rest, ready),
+            Action::Start
+        );
+        assert_eq!(
+            action(Key::Hold, Edge::Released, Stage::Recording, ready),
             Action::Release
         );
         // Let go while the microphone opens: `release` drops the dictation.
         assert_eq!(
-            action(Edge::Released, Stage::Opening, ready),
+            action(Key::Hold, Edge::Released, Stage::Opening, ready),
             Action::Release
         );
     }
 
     #[test]
-    fn a_press_while_a_dictation_is_under_way_is_ignored() {
+    fn toggle_starts_on_one_press_sends_on_the_next_and_ignores_releases() {
+        let ready = Availability::Ready;
+        assert_eq!(
+            action(Key::Toggle, Edge::Pressed, Stage::Rest, ready),
+            Action::Start
+        );
+        assert_eq!(
+            action(Key::Toggle, Edge::Released, Stage::Recording, ready),
+            Action::Ignore
+        );
+        assert_eq!(
+            action(Key::Toggle, Edge::Pressed, Stage::Recording, ready),
+            Action::Release
+        );
+        assert_eq!(
+            action(Key::Toggle, Edge::Pressed, Stage::Transcribing, ready),
+            Action::Ignore
+        );
+    }
+
+    #[test]
+    fn cancel_drops_only_a_dictation_under_way() {
         let ready = Availability::Ready;
         for stage in [Stage::Opening, Stage::Recording, Stage::Transcribing] {
-            assert_eq!(action(Edge::Pressed, stage, ready), Action::Ignore);
+            assert_eq!(
+                action(Key::Cancel, Edge::Pressed, stage, ready),
+                Action::Cancel
+            );
         }
-        assert_eq!(action(Edge::Released, Stage::Rest, ready), Action::Ignore);
         assert_eq!(
-            action(Edge::Released, Stage::Transcribing, ready),
+            action(Key::Cancel, Edge::Pressed, Stage::Rest, ready),
+            Action::Ignore
+        );
+    }
+
+    #[test]
+    fn a_hold_press_while_a_dictation_is_under_way_is_ignored() {
+        let ready = Availability::Ready;
+        for stage in [Stage::Opening, Stage::Recording, Stage::Transcribing] {
+            assert_eq!(
+                action(Key::Hold, Edge::Pressed, stage, ready),
+                Action::Ignore
+            );
+        }
+        assert_eq!(
+            action(Key::Hold, Edge::Released, Stage::Rest, ready),
+            Action::Ignore
+        );
+        assert_eq!(
+            action(Key::Hold, Edge::Released, Stage::Transcribing, ready),
             Action::Ignore
         );
     }
 
     #[test]
     fn a_press_without_a_ready_dictation_says_what_to_set_up() {
-        assert_eq!(
-            action(Edge::Pressed, Stage::Rest, Availability::Unconfigured),
-            Action::Refuse(Availability::Unconfigured)
-        );
+        for key in [Key::Hold, Key::Toggle] {
+            assert_eq!(
+                action(key, Edge::Pressed, Stage::Rest, Availability::Unconfigured),
+                Action::Refuse(Availability::Unconfigured)
+            );
+        }
+    }
+
+    #[test]
+    fn every_shortcut_has_its_own_carbon_id() {
+        for key in Key::ALL {
+            assert_eq!(key_of(hotkey_id(key)), Some(key));
+        }
+        assert_eq!(key_of(0), None);
     }
 
     #[test]

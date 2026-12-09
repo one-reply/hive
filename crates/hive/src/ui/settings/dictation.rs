@@ -1,6 +1,7 @@
 //! The Dictation page: how Hive turns your voice into text.
 
 mod anywhere;
+pub(super) mod keys;
 mod transcription;
 
 pub(super) use anywhere::AnywhereCard;
@@ -14,7 +15,9 @@ pub(super) fn findables() -> Vec<Findable> {
     [
         &transcription::TRANSCRIPTION,
         &anywhere::ANYWHERE,
-        &anywhere::SHORTCUT,
+        &keys::HOLD,
+        &keys::TOGGLE,
+        &keys::CANCEL,
         &anywhere::PASTE,
     ]
     .into_iter()

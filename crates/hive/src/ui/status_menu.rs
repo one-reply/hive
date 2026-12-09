@@ -15,6 +15,7 @@ use crate::state::global_dictation::{GlobalDictation, Stage};
 use crate::state::store::Store;
 use crate::status_item::{Entry, StatusItem, template_image};
 use crate::ui::app_menu::CheckForUpdates;
+use hive_core::dictation::GlobalKey;
 
 /// Hive's mark, the same drawing as the app icon's.
 const MARK: &[u8] = include_bytes!("../../assets/icons/Hive.icon/Assets/mark.svg");
@@ -99,7 +100,11 @@ impl Keys {
             .iter()
             .find(|shortcut| shortcut.label == OPEN_SETTINGS);
         Self {
-            dictation: settings.global_dictation.shortcut().and_then(parse),
+            // Start / Stop is what the toggle does; holding is the next best way to say it.
+            dictation: [GlobalKey::Toggle, GlobalKey::Hold]
+                .into_iter()
+                .find_map(|key| settings.global_dictation.keys(key))
+                .and_then(parse),
             settings: open_settings.and_then(|shortcut| parse(shortcut.keystrokes(settings))),
         }
     }
@@ -377,6 +382,11 @@ mod tests {
             keys_of(&shown, "Stop Dictation"),
             mac("ctrl-alt-cmd-d").as_ref()
         );
+        settings
+            .global_dictation
+            .set_keys(hive_core::dictation::GlobalKey::Toggle, Some("f6".into()));
+        let shown = entries(recording, &Keys::of(&settings));
+        assert_eq!(keys_of(&shown, "Stop Dictation"), mac("f6").as_ref());
     }
 
     fn titles(entries: &[Entry]) -> Vec<&'static str> {

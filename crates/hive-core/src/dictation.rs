@@ -8,7 +8,7 @@ use std::time::Duration;
 mod global;
 mod recording;
 
-pub use global::Global;
+pub use global::{Global, Key as GlobalKey};
 
 /// Longest recording the app takes before it stops by itself.
 pub const MAX_RECORDING: Duration = Duration::from_secs(300);
