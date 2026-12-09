@@ -174,6 +174,7 @@ pub struct SettingsWindow {
     search_exclusions: Entity<files::ExclusionsField>,
     pipelines: Entity<pipelines::PipelinesPage>,
     dictation: Entity<dictation::TranscriptionCard>,
+    dictate_anywhere: Entity<dictation::AnywhereCard>,
     updates: Entity<updates::UpdatesPage>,
     skill_stub: Entity<SkillStub>,
     _subscriptions: Vec<Subscription>,
@@ -192,18 +193,26 @@ impl SettingsWindow {
                 .clean_on_escape()
         });
         let shortcuts = cx.new(|cx| ShortcutsPage::new(window, cx));
+        let dictate_anywhere = cx.new(|cx| dictation::AnywhereCard::new(window, cx));
         let search_events = cx.subscribe_in(&search, window, {
             let shortcuts = shortcuts.clone();
-            move |this, _, event: &InputEvent, window, cx| match event {
-                // The shortcut recorder takes every key of the window, so text that reaches the
-                // search anyway (a paste from the Edit menu) or focus moving there ends it.
-                InputEvent::Change => {
+            let dictate_anywhere = dictate_anywhere.clone();
+            move |this, _, event: &InputEvent, window, cx| {
+                // The shortcut recorders take every key of the window, so text that reaches
+                // the search anyway (a paste from the Edit menu) or focus moving there ends them.
+                let stop_recording = |cx: &mut Context<Self>| {
                     shortcuts.update(cx, |shortcuts, cx| shortcuts.cancel(cx));
-                    cx.notify();
+                    dictate_anywhere.update(cx, |card, cx| card.cancel(cx));
+                };
+                match event {
+                    InputEvent::Change => {
+                        stop_recording(cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => this.open_first_hit(window, cx),
+                    InputEvent::Focus => stop_recording(cx),
+                    InputEvent::Blur => {}
                 }
-                InputEvent::PressEnter { .. } => this.open_first_hit(window, cx),
-                InputEvent::Focus => shortcuts.update(cx, |shortcuts, cx| shortcuts.cancel(cx)),
-                InputEvent::Blur => {}
             }
         });
         Self {
@@ -216,6 +225,7 @@ impl SettingsWindow {
             search_exclusions: cx.new(|cx| files::ExclusionsField::new(window, cx)),
             pipelines: cx.new(|cx| pipelines::PipelinesPage::new(window, cx)),
             dictation: cx.new(|cx| dictation::TranscriptionCard::new(window, cx)),
+            dictate_anywhere,
             updates: cx.new(updates::UpdatesPage::new),
             skill_stub: skill_stub.clone(),
             _subscriptions: vec![
@@ -259,6 +269,7 @@ impl SettingsWindow {
         }
         self.shortcuts
             .update(cx, |shortcuts, cx| shortcuts.reset(window, cx));
+        self.dictate_anywhere.update(cx, |card, cx| card.cancel(cx));
         self.git.update(cx, |git, cx| {
             git.save(cx);
             if page == Page::Git {
@@ -285,6 +296,7 @@ impl SettingsWindow {
         }
         self.shortcuts
             .update(cx, |shortcuts, cx| shortcuts.reset(window, cx));
+        self.dictate_anywhere.update(cx, |card, cx| card.cancel(cx));
         self.git.update(cx, |git, cx| git.save(cx));
         self.ai.update(cx, |ai, cx| ai.clear(window, cx));
         self.view = View::Project(cx.new(|cx| ProjectPage::new(path.0, path.1, window, cx)));
@@ -358,7 +370,11 @@ impl SettingsWindow {
                 }
                 Page::Git => self.git.clone().into_any_element(),
                 Page::Pipelines => self.pipelines.clone().into_any_element(),
-                Page::Dictation => self.dictation.clone().into_any_element(),
+                Page::Dictation => v_flex()
+                    .gap_6()
+                    .child(self.dictation.clone())
+                    .child(self.dictate_anywhere.clone())
+                    .into_any_element(),
                 Page::Ai => self.ai.clone().into_any_element(),
             },
             View::Project(project) => project.clone().into_any_element(),

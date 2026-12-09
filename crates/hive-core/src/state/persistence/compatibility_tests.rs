@@ -176,11 +176,16 @@ fn what_a_release_did_not_know_yet_takes_its_default() {
         crate::pipeline::Library::default()
     );
     assert!(!before_pipelines.settings.option_as_meta);
-    // Before dictation, which is every release so far: unconfigured, with the stock prompt.
+    // Before dictation, which is every release so far: unconfigured, with the stock prompt,
+    // and dictation anywhere off.
     // Before the package versions switch, too: dependency versions show.
     for index in 0..SAMPLES.len() {
         let settings = load(index).settings;
         assert_eq!(settings.dictation, crate::dictation::Recipe::default());
+        assert_eq!(
+            settings.global_dictation,
+            crate::dictation::Global::default()
+        );
         assert!(settings.files.package_versions);
     }
     // Before the plan approval policy and review conditions: every recipe, a run's own copy

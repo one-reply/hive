@@ -693,6 +693,10 @@ pub(crate) enum Rejection {
     NeedsModifier,
     /// Another Hive action already uses it.
     TakenBy(&'static str),
+    /// macOS refuses a shortcut for every app with only ⌥ or ⇧.
+    NeedsCommandOrControl,
+    /// The key has no place in the table of keys a shortcut for every app can use.
+    NotGlobal,
 }
 
 impl Rejection {
@@ -700,6 +704,8 @@ impl Rejection {
         match self {
             Rejection::NeedsModifier => "Use ⌘, ⌃ or ⌥, or a function key.".into(),
             Rejection::TakenBy(label) => format!("Already used by “{label}”.").into(),
+            Rejection::NeedsCommandOrControl => "Use ⌘ or ⌃, or a function key.".into(),
+            Rejection::NotGlobal => "This key cannot be used outside Hive.".into(),
         }
     }
 }
@@ -713,6 +719,43 @@ pub(crate) enum Assignment {
     Custom(String),
 }
 
+/// The label a Hive shortcut sees when its keys are the global dictation shortcut.
+pub(crate) const DICTATE_ANYWHERE: &str = "Dictate anywhere";
+
+fn is_function_key(keystroke: &Keystroke) -> bool {
+    keystroke
+        .key
+        .strip_prefix('f')
+        .is_some_and(|n| n.parse::<u8>().is_ok())
+}
+
+/// Checks `keystroke` as the shortcut that dictates in any app. macOS takes it from every
+/// app, so no Hive shortcut may use it in any part of the window.
+pub(crate) fn assign_global(
+    keystroke: &Keystroke,
+    keybindings: &BTreeMap<String, String>,
+    os: OperatingSystem,
+) -> Result<String, Rejection> {
+    let modifiers = &keystroke.modifiers;
+    if !(modifiers.platform || modifiers.control || is_function_key(keystroke)) {
+        return Err(Rejection::NeedsCommandOrControl);
+    }
+    if crate::hotkey::chord(keystroke).is_none() {
+        return Err(Rejection::NotGlobal);
+    }
+    let keys = keystroke.unparse(os);
+    let taken = SHORTCUTS.iter().find(|shortcut| {
+        let current = keybindings
+            .get(shortcut.name())
+            .map_or(shortcut.default, String::as_str);
+        Keystroke::parse_with_os(current, os).is_ok_and(|current| current.unparse(os) == keys)
+    });
+    match taken {
+        Some(shortcut) => Err(Rejection::TakenBy(shortcut.label)),
+        None => Ok(keys),
+    }
+}
+
 /// Checks `keystroke` as the new shortcut for `SHORTCUTS[ix]` against the shortcuts in effect.
 pub(crate) fn assign(
     ix: usize,
@@ -721,11 +764,7 @@ pub(crate) fn assign(
     os: OperatingSystem,
 ) -> Result<Assignment, Rejection> {
     let modifiers = &keystroke.modifiers;
-    let is_function_key = keystroke
-        .key
-        .strip_prefix('f')
-        .is_some_and(|n| n.parse::<u8>().is_ok());
-    if !(modifiers.platform || modifiers.control || modifiers.alt || is_function_key) {
+    if !(modifiers.platform || modifiers.control || modifiers.alt || is_function_key(keystroke)) {
         return Err(Rejection::NeedsModifier);
     }
     let keys = keystroke.unparse(os);
@@ -757,7 +796,7 @@ pub(crate) fn assign(
 #[cfg(test)]
 mod tests {
     // Not `super::*`: the `gpui_kit::*` glob brings in GPUI's own `test` macro.
-    use super::{Assignment, BTreeMap, Category, Rejection, SHORTCUTS, assign};
+    use super::{Assignment, BTreeMap, Category, Rejection, SHORTCUTS, assign, assign_global};
     use gpui_kit::{Keystroke, OperatingSystem};
 
     const MAC: OperatingSystem = OperatingSystem::Mac;
@@ -1252,6 +1291,51 @@ mod tests {
                 MAC
             ),
             Ok(Assignment::Default)
+        );
+    }
+
+    #[test]
+    fn a_global_shortcut_needs_command_or_control_and_a_key_macos_can_register() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            assign_global(&keystroke("ctrl-alt-space"), &none, MAC),
+            Ok("ctrl-alt-space".into())
+        );
+        assert_eq!(assign_global(&keystroke("f5"), &none, MAC), Ok("f5".into()));
+        for refused in ["alt-space", "shift-alt-d", "space"] {
+            assert_eq!(
+                assign_global(&keystroke(refused), &none, MAC),
+                Err(Rejection::NeedsCommandOrControl),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            assign_global(&keystroke("cmd-enter"), &none, MAC),
+            Err(Rejection::NotGlobal)
+        );
+    }
+
+    #[test]
+    fn a_global_shortcut_never_takes_keys_hive_uses_anywhere_in_its_window() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            assign_global(&keystroke("cmd-shift-p"), &none, MAC),
+            Err(Rejection::TakenBy("Command palette"))
+        );
+        // Taken in the editor only, which would still lose it to every other app.
+        assert_eq!(
+            assign_global(&keystroke("ctrl-space"), &none, MAC),
+            Err(Rejection::TakenBy("Show suggestions"))
+        );
+        // Reassigned away, the default keys are free.
+        let palette = SHORTCUTS
+            .iter()
+            .find(|shortcut| shortcut.label == "Command palette")
+            .expect("the palette has a shortcut");
+        let moved = BTreeMap::from([(palette.name().to_owned(), "cmd-alt-p".to_owned())]);
+        assert_eq!(
+            assign_global(&keystroke("cmd-shift-p"), &moved, MAC),
+            Ok("cmd-shift-p".into())
         );
     }
 }

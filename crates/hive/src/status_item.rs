@@ -26,6 +26,8 @@ pub(crate) enum Entry {
     Item {
         title: &'static str,
         tag: isize,
+        /// A disabled item shows what is under way without offering it.
+        enabled: bool,
     },
     Separator,
 }
@@ -85,6 +87,13 @@ impl StatusItem {
         })
     }
 
+    /// Shows `image` in the menu bar in place of the one there.
+    pub(crate) fn set_image(&self, image: &NSImage) {
+        if let Some(button) = self.item.button(self.main_thread) {
+            button.setImage(Some(image));
+        }
+    }
+
     /// Replaces the menu with `entries`.
     pub(crate) fn set_menu(&self, entries: &[Entry]) {
         let menu = NSMenu::new(self.main_thread);
@@ -97,12 +106,18 @@ impl StatusItem {
     }
 
     fn menu_item(&self, entry: &Entry) -> Retained<NSMenuItem> {
-        let Entry::Item { title, tag } = entry else {
+        let Entry::Item {
+            title,
+            tag,
+            enabled,
+        } = entry
+        else {
             return NSMenuItem::separatorItem(self.main_thread);
         };
         let item = NSMenuItem::new(self.main_thread);
         item.setTitle(&NSString::from_str(title));
         item.setTag(*tag);
+        item.setEnabled(*enabled);
         // SAFETY: `Target` answers `choose:`, which takes the menu item, and lives as long as
         // `self`, which owns the menu through the status item.
         unsafe {
@@ -113,8 +128,8 @@ impl StatusItem {
     }
 }
 
-/// Hive's mark as a template image, which macOS tints to suit a light or dark menu bar.
-fn template_image(svg: &[u8]) -> Option<Retained<NSImage>> {
+/// An SVG drawing as a template image, which macOS tints to suit a light or dark menu bar.
+pub(crate) fn template_image(svg: &[u8]) -> Option<Retained<NSImage>> {
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(svg))?;
     Some(sized(image))
 }

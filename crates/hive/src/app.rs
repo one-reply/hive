@@ -30,10 +30,12 @@ pub struct AppState {
     pub(crate) updates: Entity<Updates>,
     pub(crate) notifications: Entity<crate::state::notifications::Notifications>,
     pub(crate) keep_awake: Entity<crate::state::keep_awake::KeepAwake>,
+    pub(crate) global_dictation: Entity<crate::state::global_dictation::GlobalDictation>,
     _quit: Subscription,
     _quit_requests: Task<()>,
     _frame_recovery: Task<()>,
-    _status_menu: Task<()>,
+    _status_menu: (Task<()>, Subscription),
+    _dictation_overlay: Subscription,
 }
 
 impl Global for AppState {}
@@ -74,6 +76,8 @@ impl AppState {
             let pipelines = app.pipelines.clone();
             let hosting = app.git_hosting.clone();
             let documents = app.documents.clone();
+            let global_dictation = app.global_dictation.clone();
+            global_dictation.update(cx, |global, cx| global.cancel(cx));
             pipelines.update(cx, |pipelines, cx| pipelines.stop(cx));
             hosting.update(cx, |hosting, _| hosting.stop());
             documents.update(cx, |documents, cx| documents.flush(cx));
@@ -105,10 +109,18 @@ impl AppState {
             tracing::error!(%error, "frame recovery after display changes unavailable");
             Task::ready(())
         });
-        let status_menu = crate::ui::status_menu::init(cx).unwrap_or_else(|error| {
-            tracing::error!(%error, "menu bar item unavailable");
-            Task::ready(())
+        let global_dictation = cx.new(|cx| {
+            let mut global =
+                crate::state::global_dictation::GlobalDictation::new(store.clone(), cx);
+            global.listen(cx);
+            global
         });
+        let dictation_overlay = crate::ui::dictation_overlay::init(&global_dictation, cx);
+        let status_menu =
+            crate::ui::status_menu::init(&global_dictation, cx).unwrap_or_else(|error| {
+                tracing::error!(%error, "menu bar item unavailable");
+                (Task::ready(()), Subscription::new(|| {}))
+            });
         let ports = cx.new(|cx| crate::state::ports::Ports::new(store.clone(), cx));
         let remote_changes = cx.new(|_| Default::default());
         cx.set_global(AppState {
@@ -128,10 +140,12 @@ impl AppState {
             notifications,
             keep_awake,
             pull_requests,
+            global_dictation,
             _quit: quit,
             _quit_requests: quit_requests,
             _frame_recovery: frame_recovery,
             _status_menu: status_menu,
+            _dictation_overlay: dictation_overlay,
         });
     }
 

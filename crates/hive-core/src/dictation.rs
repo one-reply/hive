@@ -5,7 +5,10 @@ use crate::llm::{self, AUDIO_PROVIDERS, Provider};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+mod global;
 mod recording;
+
+pub use global::Global;
 
 /// Longest recording the app takes before it stops by itself.
 pub const MAX_RECORDING: Duration = Duration::from_secs(300);

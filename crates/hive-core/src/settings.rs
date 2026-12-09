@@ -121,6 +121,8 @@ pub struct Settings {
     pub commit_message: crate::commit_message::Recipe,
     /// Global recipe for turning a voice recording into text; never contains API keys.
     pub dictation: crate::dictation::Recipe,
+    /// Dictation anywhere: its shortcut and whether the text is pasted.
+    pub global_dictation: crate::dictation::Global,
     pub theme: ThemeChoice,
     #[serde(deserialize_with = "themes::deserialize_theme")]
     light_theme: LightTheme,
@@ -170,6 +172,7 @@ impl Default for Settings {
             default_cli_agent: crate::agent::AgentKind::Codex,
             commit_message: Default::default(),
             dictation: Default::default(),
+            global_dictation: Default::default(),
             hosting_servers: Default::default(),
             theme: ThemeChoice::default(),
             light_theme: LightTheme::default(),
@@ -632,6 +635,20 @@ mod tests {
         assert_eq!(reloaded.dictation.provider(), None);
         assert_eq!(reloaded.dictation.prompt(), "Transcribe.");
         assert_eq!(reloaded.theme, ThemeChoice::Dark);
+    }
+
+    #[test]
+    fn an_unreadable_dictation_shortcut_costs_only_itself() {
+        let value = serde_json::json!({
+            "theme": "dark",
+            "global_dictation": { "shortcut": 7, "paste": false },
+        });
+        let mut lost = Vec::new();
+        let settings: Settings = crate::state::lenient::fields("settings", Some(value), &mut lost);
+        assert_eq!(settings.global_dictation.shortcut(), None);
+        assert!(!settings.global_dictation.paste);
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(lost, ["settings.global_dictation.shortcut"]);
     }
 
     #[test]

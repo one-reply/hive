@@ -11,6 +11,7 @@ pub(crate) mod count;
 pub(crate) mod destructive;
 mod dialog;
 pub(crate) mod dictation;
+pub(crate) mod dictation_overlay;
 pub(crate) mod diff_panel;
 mod diff_view;
 mod disclosure;

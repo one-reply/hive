@@ -1,9 +1,11 @@
 mod app;
 mod cli;
 mod frame_recovery;
+mod hotkey;
 mod mcp;
 mod microphone;
 mod notify;
+mod paste;
 mod quit;
 mod state;
 mod status_item;
@@ -151,6 +153,19 @@ pub(crate) fn show_main_window(cx: &mut App) {
         None => open_main_window(cx),
     }
     cx.activate(true);
+}
+
+/// A window a dialog can be shown in: the active one or any open, but never the dictation bar,
+/// which takes no clicks.
+pub(crate) fn dialog_window(cx: &App) -> Option<AnyWindowHandle> {
+    let takes_dialogs = |window: &AnyWindowHandle| {
+        window
+            .downcast::<crate::ui::dictation_overlay::Overlay>()
+            .is_none()
+    };
+    cx.active_window()
+        .filter(takes_dialogs)
+        .or_else(|| cx.windows().into_iter().find(takes_dialogs))
 }
 
 /// The open main window, found among the app's windows (Settings is another one) by its root view.

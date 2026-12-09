@@ -299,6 +299,21 @@ impl Store {
         result
     }
 
+    /// Applies `edit` to dictation anywhere and saves only if it changed.
+    pub(crate) fn edit_global_dictation<T>(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut hive_core::dictation::Global) -> T,
+    ) -> T {
+        let global = &mut self.state.settings.global_dictation;
+        let before = global.clone();
+        let result = edit(global);
+        if *global != before {
+            self.commit(cx);
+        }
+        result
+    }
+
     pub(crate) fn set_git_panel_width(&mut self, width: f32, cx: &mut Context<Self>) {
         self.state.settings.set_git_panel_width(width);
         self.commit(cx);

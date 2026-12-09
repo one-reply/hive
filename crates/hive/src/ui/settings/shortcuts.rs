@@ -41,15 +41,21 @@ enum Decision {
     Assign(Assignment),
 }
 
-/// Esc alone cancels; anything else is checked as the new keys of `SHORTCUTS[ix]`.
+/// Esc alone cancels; anything else is checked as the new keys of `SHORTCUTS[ix]`, which
+/// may not be the keys `global` dictation takes from every app.
 fn decide(
     ix: usize,
     keystroke: &Keystroke,
     keybindings: &BTreeMap<String, String>,
+    global: Option<&str>,
     os: OperatingSystem,
 ) -> Decision {
     if keystroke.key == "escape" && keystroke.modifiers == Modifiers::none() {
         return Decision::Cancel;
+    }
+    let keys = keystroke.unparse(os);
+    if global.is_some_and(|global| keys_label(global, os) == keys_label(&keys, os)) {
+        return Decision::Reject(Rejection::TakenBy(keymap::DICTATE_ANYWHERE));
     }
     match keymap::assign(ix, keystroke, keybindings, os) {
         Ok(assignment) => Decision::Assign(assignment),
@@ -151,10 +157,12 @@ impl ShortcutsPage {
     fn record(&mut self, ix: usize, keystroke: &Keystroke, cx: &mut Context<Self>) {
         let store = AppState::get(cx).store.clone();
         let os = cx.platform_info().os;
+        let settings = &store.read(cx).state.settings;
         let decision = decide(
             ix,
             keystroke,
-            store.read(cx).state.settings.keybindings(),
+            settings.keybindings(),
+            settings.global_dictation.shortcut(),
             os,
         );
         let assignment = match decision {
@@ -338,7 +346,7 @@ fn entry(shortcut: &Shortcut, keys: &str, os: OperatingSystem) -> Entry {
 }
 
 /// Keys as the keymap shows them (`⌘⇧P`), or as stored when they do not parse.
-fn keys_label(keys: &str, os: OperatingSystem) -> String {
+pub(super) fn keys_label(keys: &str, os: OperatingSystem) -> String {
     Keystroke::parse_with_os(keys, os)
         .map(|keystroke| key_hint::label(&keystroke))
         .unwrap_or_else(|_| keys.to_owned())
@@ -350,7 +358,7 @@ fn keys_label(keys: &str, os: OperatingSystem) -> String {
 /// a filter or the search that had it would keep it while the recorder swallows every key,
 /// and clicking back into it would not count as focusing it, which is what cancels the
 /// recording.
-fn key_chip(
+pub(super) fn key_chip(
     id: impl Into<ElementId>,
     keys: SharedString,
     listening: bool,
@@ -410,21 +418,36 @@ mod tests {
     fn escape_alone_cancels_and_other_keys_are_checked() {
         let none = BTreeMap::new();
         assert_eq!(
-            decide(0, &keystroke("escape"), &none, MAC),
+            decide(0, &keystroke("escape"), &none, None, MAC),
             Decision::Cancel
         );
         assert_eq!(
-            decide(0, &keystroke("j"), &none, MAC),
+            decide(0, &keystroke("j"), &none, None, MAC),
             Decision::Reject(Rejection::NeedsModifier)
         );
         assert_eq!(
-            decide(0, &keystroke(SHORTCUTS[0].default), &none, MAC),
+            decide(0, &keystroke(SHORTCUTS[0].default), &none, None, MAC),
             Decision::Assign(Assignment::Default)
         );
         assert!(matches!(
-            decide(0, &keystroke("cmd-alt-shift-escape"), &none, MAC),
+            decide(0, &keystroke("cmd-alt-shift-escape"), &none, None, MAC),
             Decision::Assign(Assignment::Custom(_))
         ));
+    }
+
+    #[test]
+    fn a_shortcut_cannot_take_the_keys_of_dictation_anywhere() {
+        let none = BTreeMap::new();
+        assert_eq!(
+            decide(
+                0,
+                &keystroke("cmd-alt-shift-escape"),
+                &none,
+                Some("cmd-alt-shift-escape"),
+                MAC
+            ),
+            Decision::Reject(Rejection::TakenBy("Dictate anywhere"))
+        );
     }
 
     #[test]
