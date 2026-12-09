@@ -214,8 +214,23 @@ impl Recipe {
         Some((self.provider?, model))
     }
 
-    /// Blocking: sends a WAV recording to the selected model and returns its transcription.
+    /// Blocking: transcribes a WAV with the selected model. Overlong GPT Audio replies
+    /// trigger one attempt with OpenAI's dedicated transcription model.
     pub fn transcribe(&self, wav: &[u8]) -> Result<String, Error> {
+        self.transcribe_with(wav, llm::transcribe_in_language)
+    }
+
+    fn transcribe_with(
+        &self,
+        wav: &[u8],
+        mut request: impl FnMut(
+            Provider,
+            &str,
+            &str,
+            Option<(&str, &str)>,
+            &[u8],
+        ) -> Result<String, llm::RequestError>,
+    ) -> Result<String, Error> {
         let Some((provider, model)) = self.selection() else {
             return Err(Error::Invalid(
                 "Select a dictation provider and model in Settings.",
@@ -239,20 +254,38 @@ impl Recipe {
             speech_seconds = audio.speech_seconds,
             "transcribing a dictation"
         );
-        let text =
-            llm::transcribe_in_language(provider, model, &self.prompt, self.language_hint(), wav)?;
-        let text = text.trim();
-        if !audio.holds(text) {
+        let language = self.language_hint();
+        let mut send = |model| {
+            let text = request(provider, model, &self.prompt, language, wav)?;
+            let text = text.trim();
+            if audio.holds(text) {
+                return Ok(text.to_owned());
+            }
             tracing::warn!(
+                %provider,
+                model,
                 characters = text.chars().count(),
                 seconds = audio.seconds,
                 "dictation reply is longer than the recording could hold"
             );
-            return Err(Error::Invalid(
+            Err(Error::Invalid(
                 "The model returned text that was not said in the recording. Record again.",
-            ));
+            ))
+        };
+        match send(model) {
+            Err(Error::Invalid(_))
+                if provider == Provider::OpenAi
+                    && (model == "gpt-audio" || model.starts_with("gpt-audio-")) =>
+            {
+                tracing::info!(
+                    model,
+                    fallback = llm::OPENAI_FILE_TRANSCRIPTION_MODEL,
+                    "retrying dictation with OpenAI file transcription"
+                );
+                send(llm::OPENAI_FILE_TRANSCRIPTION_MODEL)
+            }
+            result => result,
         }
-        Ok(text.to_owned())
     }
 }
 
@@ -362,6 +395,87 @@ mod tests {
         let mut without_model = configured();
         without_model.set_model(None);
         assert!(refusal(&without_model, &speech()).contains("Select"));
+    }
+
+    #[test]
+    fn gpt_audio_recovers_an_overlong_reply_with_file_transcription() {
+        let mut recipe = configured();
+        recipe.set_provider(Some(Provider::OpenAi)).unwrap();
+        recipe.set_model(Some("gpt-audio".into()));
+        recipe.set_language(Some("Ukrainian".into())).unwrap();
+        recipe.set_prompt("Keep technical terms.".into()).unwrap();
+        let audio = speech();
+        let invented = "Продовження, якого немає в записі. ".repeat(12);
+
+        for fallback in [" Привіт! ", invented.as_str()] {
+            let mut models = Vec::new();
+            let result =
+                recipe.transcribe_with(&audio, |provider, model, prompt, language, wav| {
+                    assert_eq!(provider, Provider::OpenAi);
+                    assert_eq!(prompt, "Keep technical terms.");
+                    assert_eq!(language, Some(("Ukrainian", "uk")));
+                    assert_eq!(wav, audio);
+                    models.push(model.to_owned());
+                    Ok(match model {
+                        "gpt-audio" => invented.clone(),
+                        "gpt-transcribe" => fallback.to_owned(),
+                        other => panic!("unexpected model {other}"),
+                    })
+                });
+            assert_eq!(models, ["gpt-audio", "gpt-transcribe"]);
+            assert_eq!(recipe.model(), Some("gpt-audio"));
+            if fallback == invented {
+                assert!(matches!(result, Err(Error::Invalid(_))));
+            } else {
+                assert_eq!(result.unwrap(), "Привіт!");
+            }
+        }
+    }
+
+    #[test]
+    fn gpt_audio_uses_one_request_for_valid_replies_and_http_failures() {
+        let mut recipe = configured();
+        recipe.set_provider(Some(Provider::OpenAi)).unwrap();
+        recipe.set_model(Some("gpt-audio".into()));
+        let audio = speech();
+
+        let text = recipe.transcribe_with(&audio, |_, model, _, _, _| {
+            assert_eq!(model, "gpt-audio");
+            Ok(" Привіт! ".into())
+        });
+        assert_eq!(text.unwrap(), "Привіт!");
+
+        let failure = recipe.transcribe_with(&audio, |provider, model, _, _, _| {
+            assert_eq!(model, "gpt-audio");
+            Err(llm::RequestError::Http {
+                provider,
+                status: 429,
+                guidance: "Rate or credit limit reached. Try again later.",
+            })
+        });
+        assert!(matches!(
+            failure,
+            Err(Error::Api(llm::RequestError::Http { status: 429, .. }))
+        ));
+    }
+
+    #[test]
+    fn other_models_do_not_retry_an_overlong_reply() {
+        for (provider, model) in [
+            (Provider::OpenAi, "gpt-transcribe"),
+            (Provider::OpenRouter, "openai/gpt-audio"),
+        ] {
+            let mut recipe = configured();
+            recipe.set_provider(Some(provider)).unwrap();
+            recipe.set_model(Some(model.into()));
+            let mut requests = Vec::new();
+            let result = recipe.transcribe_with(&speech(), |provider, model, _, _, _| {
+                requests.push((provider, model.to_owned()));
+                Ok("a long paragraph that was not spoken".repeat(12))
+            });
+            assert!(matches!(result, Err(Error::Invalid(_))));
+            assert_eq!(requests, [(provider, model.to_owned())]);
+        }
     }
 
     #[test]
