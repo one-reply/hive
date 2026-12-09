@@ -9,7 +9,9 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use objc2::runtime::AnyObject;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::ptr::NonNull;
 
 use crate::state::dictation::{Availability, Phase};
 use crate::state::global_dictation::{GlobalDictation, Outcome, Stage};
@@ -67,7 +69,8 @@ fn show(global: Entity<GlobalDictation>, cx: &mut App) -> Option<WindowHandle<Ov
         window_bounds: Some(WindowBounds::Windowed(placement(display.visible_bounds()))),
         titlebar: None,
         focus: false,
-        show: true,
+        // `stay_out_of_the_way` shows it, once macOS no longer frames it.
+        show: false,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,
@@ -77,39 +80,55 @@ fn show(global: Entity<GlobalDictation>, cx: &mut App) -> Option<WindowHandle<Ov
         ..Default::default()
     };
     // Not `gpui_kit::open_window`: its `Root` paints an opaque background over the rounded bar.
-    let opened = cx.open_window(options, |window, cx| {
-        stay_out_of_the_way(window);
-        cx.new(|cx| Overlay::new(global, cx))
-    });
-    opened
+    let window = cx
+        .open_window(options, |_, cx| cx.new(|cx| Overlay::new(global, cx)))
         .inspect_err(|error| tracing::error!(%error, "could not show the dictation bar"))
-        .ok()
+        .ok()?;
+    // In a task, not in the closure that builds the window: AppKit answers `setStyleMask:` by
+    // telling GPUI's view that its backing changed before the call returns, and GPUI can take
+    // that only outside an update of the app; inside one it logs "RefCell already borrowed".
+    cx.spawn(async move |cx| {
+        if let Ok(Some(panel)) = window.update(cx, |_, window, _| native_window(window)) {
+            // SAFETY: nothing ran since that update, so the window is still open, and
+            // foreground tasks run on the main thread.
+            unsafe { stay_out_of_the_way(panel) };
+        }
+    })
+    .detach();
+    Some(window)
 }
 
-/// Takes clicks without becoming the key window, so the keyboard stays with the app in
-/// front, and keeps the panel on screen while Hive is not the active app, which is all the
-/// time it is used: an `NSPanel` hides on deactivation by default.
-fn stay_out_of_the_way(window: &Window) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
+/// The AppKit window behind `window`.
+fn native_window(window: &Window) -> Option<NonNull<AnyObject>> {
+    let handle = HasWindowHandle::window_handle(window).ok()?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
+        return None;
     };
-    let view: *mut objc2::runtime::AnyObject = handle.ns_view.as_ptr().cast();
-    // SAFETY: GPUI keeps the view and its window alive while the window is open, and this
-    // runs on the main thread while the window is being built.
+    let view: *mut AnyObject = handle.ns_view.as_ptr().cast();
+    // SAFETY: GPUI keeps the view alive while its window is open, and updates of a window
+    // run on the main thread.
+    NonNull::new(unsafe { objc2::msg_send![view, window] })
+}
+
+/// Puts the panel on screen so that it takes clicks without becoming the key window, which
+/// leaves the keyboard with the app in front, and stays while Hive is not the active app,
+/// which is all the time it is used: an `NSPanel` hides on deactivation by default.
+///
+/// # Safety
+///
+/// `panel` is an open window, and the caller is on the main thread and not inside an update
+/// of the GPUI app.
+unsafe fn stay_out_of_the_way(panel: NonNull<AnyObject>) {
+    let panel = panel.as_ptr();
+    // SAFETY: the caller's contract; these are plain `NSPanel` setters.
     unsafe {
-        let native: *mut objc2::runtime::AnyObject = objc2::msg_send![view, window];
-        if native.is_null() {
-            return;
-        }
-        let _: () = objc2::msg_send![native, setBecomesKeyOnlyIfNeeded: true];
+        let _: () = objc2::msg_send![panel, setBecomesKeyOnlyIfNeeded: true];
         // GPUI makes every window titled, and macOS frames a titled window with its own
         // outline and shadow around the whole transparent area: keep only the bar's.
-        let _: () = objc2::msg_send![native, setStyleMask: NONACTIVATING_PANEL];
-        let _: () = objc2::msg_send![native, setHasShadow: false];
-        let _: () = objc2::msg_send![native, setHidesOnDeactivate: false];
+        let _: () = objc2::msg_send![panel, setStyleMask: NONACTIVATING_PANEL];
+        let _: () = objc2::msg_send![panel, setHasShadow: false];
+        let _: () = objc2::msg_send![panel, setHidesOnDeactivate: false];
+        let _: () = objc2::msg_send![panel, orderFront: std::ptr::null_mut::<AnyObject>()];
     }
 }
 
