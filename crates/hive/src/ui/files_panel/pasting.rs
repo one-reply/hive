@@ -434,7 +434,10 @@ mod tests {
         assert_eq!(copied_from_item(&ssh_item, &ssh_b), None);
 
         assert_eq!(
-            copied_from_item(&ClipboardItem::new_string("Cargo.toml".into()), &Host::Local),
+            copied_from_item(
+                &ClipboardItem::new_string("Cargo.toml".into()),
+                &Host::Local
+            ),
             None
         );
         let reference = CodeReference::new(

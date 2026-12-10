@@ -189,7 +189,7 @@ pub(crate) fn paste(
     host: &Host,
     root: &Path,
     directory: &Path,
-    sources: &[ std::path::PathBuf],
+    sources: &[std::path::PathBuf],
     cancellation: &Cancellation,
 ) -> Result<Vec<std::path::PathBuf>, FileError> {
     match request_with(

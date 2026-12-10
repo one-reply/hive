@@ -310,11 +310,13 @@ impl Drop for TemporaryWorktree {
 }
 
 #[gpui::test]
-fn copying_and_pasting_in_place_adds_copy_suffix_and_opens_inline_rename(
-    cx: &mut TestAppContext,
-) {
+fn copying_and_pasting_in_place_adds_copy_suffix_and_opens_inline_rename(cx: &mut TestAppContext) {
     let worktree = TemporaryWorktree::new();
-    std::fs::write(worktree.0.join("Cargo.toml"), "[package]\nname = \"hive\"\n").unwrap();
+    std::fs::write(
+        worktree.0.join("Cargo.toml"),
+        "[package]\nname = \"hive\"\n",
+    )
+    .unwrap();
     std::fs::create_dir_all(worktree.0.join(".claude")).unwrap();
     std::fs::write(worktree.0.join(".claude/settings.json"), "{}").unwrap();
     let target = Target {
@@ -357,17 +359,6 @@ fn copying_and_pasting_in_place_adds_copy_suffix_and_opens_inline_rename(
     );
     cx.read(|cx| {
         let panel = panel.read(cx);
-        let state = panel.files.read(cx);
-        eprintln!(
-            "DEBUG: pending_rename={:?} loading={} busy={} visible={} entry={:?} tree_ix={:?} op_err={:?}",
-            panel.pending_rename,
-            state.loading,
-            state.busy,
-            state.is_visible(),
-            state.entry(Path::new("Cargo copy.toml")),
-            panel.tree.read(cx).index_of(&tree::key(Path::new("Cargo copy.toml"))),
-            panel.operation_error,
-        );
         let edit = panel
             .edit
             .as_ref()
@@ -411,7 +402,10 @@ fn copying_and_pasting_in_place_adds_copy_suffix_and_opens_inline_rename(
             .as_ref()
             .expect("pasted folder duplicate opens inline rename");
         assert_eq!(edit.renaming(), Some(Path::new(".claude copy")));
-        assert_eq!(edit.input().read(cx).selected_range(), 0..".claude copy".len());
+        assert_eq!(
+            edit.input().read(cx).selected_range(),
+            0..".claude copy".len()
+        );
     });
 
     cx.simulate_keystrokes("escape");

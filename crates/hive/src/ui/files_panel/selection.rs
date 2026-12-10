@@ -186,7 +186,6 @@ impl FilesPanel {
             .synced_cursor
             .as_ref()
             .map(|id| tree::path(id.as_ref()));
-        self.pending_rename = None;
         let visible: Vec<_> = self
             .selectable_rows(tree, cx)
             .into_iter()

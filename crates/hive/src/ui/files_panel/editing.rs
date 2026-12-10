@@ -249,7 +249,6 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pending_rename = None;
         let state = self.files.read(cx);
         let parent = parent.unwrap_or_else(|| {
             self.selected(cx)
@@ -281,7 +280,6 @@ impl FilesPanel {
         else {
             return;
         };
-        eprintln!("DEBUG begin_pending_rename found row for {path:?}");
         self.pending_rename = None;
         if self.edit.is_none() && self.files.read(cx).is_visible() {
             self.start_edit(EditKind::Rename(path), window, cx);
@@ -393,7 +391,6 @@ impl FilesPanel {
     /// Like the editor's own rename: leaving the field keeps a valid new name and drops the
     /// rest. Only a rename ends this way; a new entry's form stays until Enter or Escape.
     fn leave_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("DEBUG leave_edit fired!");
         let Some(edit) = &self.edit else {
             return;
         };

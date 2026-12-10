@@ -318,7 +318,12 @@ pub(super) fn accepts(request: &Request, response: &Response) -> bool {
         (Request::Image { .. }, Response::Image(_)) | (Request::Mutate { .. }, Response::Done) => {
             true
         }
-        (Request::Paste { directory, sources, .. }, Response::Paths(created)) => {
+        (
+            Request::Paste {
+                directory, sources, ..
+            },
+            Response::Paths(created),
+        ) => {
             created.len() == sources.len()
                 && created
                     .iter()

@@ -184,16 +184,15 @@ impl Files {
         let conflict = documents
             .iter()
             .any(|d| d.read(cx).saving || d.read(cx).path_busy);
-        let destination_open = if let (Some(registry), FileOperation::Move { to, .. }) =
-            (&registry, &operation)
-        {
-            !registry
-                .read(cx)
-                .resident_in_path(&target, to, cx)
-                .is_empty()
-        } else {
-            false
-        };
+        let destination_open =
+            if let (Some(registry), FileOperation::Move { to, .. }) = (&registry, &operation) {
+                !registry
+                    .read(cx)
+                    .resident_in_path(&target, to, cx)
+                    .is_empty()
+            } else {
+                false
+            };
         if conflict || destination_open {
             cx.emit(FilesEvent {
                 target,

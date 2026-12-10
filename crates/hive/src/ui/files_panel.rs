@@ -118,9 +118,6 @@ impl FilesPanel {
                 this.sync_content(cx);
                 let state = files.read(cx);
                 if !state.loading && !state.search_loading() {
-                    if this.pending_rename.is_some() {
-                        eprintln!("DEBUG cleared pending_rename at !loading! synced_gen={:?} file_gen={}", this.synced_generation, state.tree_generation());
-                    }
                     this.pending_rename = None;
                 }
                 if !state.loading {
@@ -130,10 +127,6 @@ impl FilesPanel {
             }),
             cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
                 let rename_duplicate = std::mem::take(&mut this.rename_pasted_duplicate);
-                eprintln!(
-                    "DEBUG FilesEvent: rename_duplicate={rename_duplicate} op={:?} res={:?}",
-                    event.operation, event.result
-                );
                 if this.edit.is_some() {
                     match &event.result {
                         Ok(_) => {
@@ -157,7 +150,6 @@ impl FilesPanel {
                     && let Ok(created) = &event.result
                     && let Some(pasted) = pasting::duplicate_to_rename(sources, created)
                 {
-                    eprintln!("DEBUG set pending_rename = {pasted:?}");
                     this.pending_rename = Some(pasted);
                     this.begin_pending_rename(window, cx);
                 }
@@ -367,9 +359,7 @@ impl Render for FilesPanel {
                     });
                 }
             }))
-            .on_action(cx.listener(|this, _: &CopyFiles, _, cx| {
-                this.copy_selected(cx)
-            }))
+            .on_action(cx.listener(|this, _: &CopyFiles, _, cx| this.copy_selected(cx)))
             .on_action(cx.listener(|this, _: &RenameSelectedFile, window, cx| {
                 this.rename_selected(window, cx)
             }))
@@ -521,7 +511,12 @@ impl Render for FilesPanel {
                                         )
                                         .on_click(move |_, window, cx| {
                                             paste.update(cx, |p, cx| {
-                                                p.paste_clipboard_at(Path::new(""), true, window, cx)
+                                                p.paste_clipboard_at(
+                                                    Path::new(""),
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                )
                                             })
                                         }),
                                 )
@@ -639,7 +634,10 @@ impl Render for FilesPanel {
         let drag_panel = panel.clone();
         let finder_drag_panel = panel.clone();
         let (area_paste_panel, area_target) = (panel.clone(), target.clone());
-        let renaming_inline = self.edit.as_ref().is_some_and(|edit| edit.renaming().is_some());
+        let renaming_inline = self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.renaming().is_some());
         body.child(
             div()
                 .id("files-tree-area")
