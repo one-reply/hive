@@ -183,4 +183,32 @@ impl Run {
         self.schedule_review(qa);
         Ok(())
     }
+
+    /// Drops uncited passing-test catalogs once a run has ended. Active runs keep up to 256 KiB
+    /// of passing names per lane so a later review can cite any of them; a finished run only ever
+    /// verifies the names its review reports or regression test actually cited.
+    pub(crate) fn compact_finished(&mut self) {
+        if !matches!(self.phase, Phase::Accepted | Phase::Cancelled) {
+            return;
+        }
+        let mut cited: std::collections::HashSet<(usize, &str)> = self
+            .reports
+            .iter()
+            .filter_map(|(_, _, report)| match report {
+                Report::Review { evidence, .. } => Some(evidence.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|claim| Some((claim.lane, claim.test.as_deref()?)))
+            .collect();
+        if let Some(test) = self.regression.as_ref().and_then(|r| r.test.as_ref()) {
+            cited.insert((0, test.name.as_str()));
+        }
+        for command in &mut self.commands {
+            command
+                .passed
+                .retain(|name| cited.contains(&(command.lane, name.as_str())));
+            command.passed.shrink_to_fit();
+        }
+    }
 }

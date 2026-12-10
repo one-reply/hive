@@ -272,6 +272,20 @@ impl Agents {
         agents
     }
 
+    /// Stops serving local agent calls, releases waiting callers and removes this instance's
+    /// socket directory; macOS terminates the process after `on_app_quit` without dropping app
+    /// globals.
+    pub(crate) fn stop(&mut self) {
+        self._serve = None;
+        self.waits.clear();
+        self.starts.clear();
+        self.runs.clear();
+        self.watches.clear();
+        self.relays = Default::default();
+        self.endpoint = None;
+        self.hooks = None;
+    }
+
     /// Applies hook reports that arrived since the last call. The socket is nonblocking and
     /// each pass is bounded, so this runs on the UI thread: every report is then applied in
     /// arrival order, also when a message delivery asks for the freshest status.

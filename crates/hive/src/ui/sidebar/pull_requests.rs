@@ -76,8 +76,16 @@ fn pr_row(
         Some(Status::Ready(snapshot)) => {
             let labels = request_labels(snapshot.provider());
             match snapshot.request() {
-                Some(pr) => request_row(pr, &labels, &worktree.path, selected, window, cx)
-                    .into_any_element(),
+                Some(pr) => request_row(
+                    pr,
+                    &labels,
+                    &project.host,
+                    &worktree.path,
+                    selected,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
                 None => row(cx).child(labels.empty).into_any_element(),
             }
         }
@@ -95,7 +103,7 @@ fn pr_row(
                     )
                     .into_any_element();
             }
-            let hover = request_hover(&worktree.path, window, cx);
+            let hover = request_hover(&project.host, &worktree.path, window, cx);
             row(cx)
                 .child(
                     Button::new("pr-unavailable")
@@ -129,12 +137,17 @@ fn row(cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
 }
 
-fn request_hover(worktree: &Path, window: &mut Window, cx: &mut App) -> Hover {
-    Hover::new(
-        SharedString::from(format!("pr:{}", worktree.display())),
-        window,
-        cx,
-    )
+fn hover_slot(kind: &str, host: &hive_core::host::Host, worktree: &Path) -> SharedString {
+    format!("{kind}:{host:?}:{}", worktree.display()).into()
+}
+
+fn request_hover(
+    host: &hive_core::host::Host,
+    worktree: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) -> Hover {
+    Hover::new(hover_slot("pr", host, worktree), window, cx)
 }
 
 /// A request's number and checks. On the selected card they open the request and its
@@ -144,6 +157,7 @@ fn request_hover(worktree: &Path, window: &mut Window, cx: &mut App) -> Hover {
 fn request_row(
     pr: &PullRequest,
     labels: &RequestLabels,
+    host: &hive_core::host::Host,
     worktree: &Path,
     selected: bool,
     window: &mut Window,
@@ -171,12 +185,8 @@ fn request_row(
                     .debug_selector(|| "pr-checks".into()),
             );
     }
-    let hover = request_hover(worktree, window, cx);
-    let check_hover = Hover::new(
-        SharedString::from(format!("ci:{}", worktree.display())),
-        window,
-        cx,
-    );
+    let hover = request_hover(host, worktree, window, cx);
+    let check_hover = Hover::new(hover_slot("ci", host, worktree), window, cx);
     row(cx)
         .child(
             Button::new("open-pr")
@@ -219,15 +229,15 @@ fn passive_label(text: impl Into<SharedString>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Provider, PullRequest, request_labels, request_row, row_slot};
+    use super::{Provider, PullRequest, hover_slot, request_labels, request_row, row_slot};
     use gpui_kit as gpui;
     use gpui_kit::prelude::*;
     use gpui_kit::{Context, Modifiers, Render, TestAppContext, Window, div, px};
+    use hive_core::host::Host;
     use std::path::Path;
 
     #[test]
-    fn the_same_path_on_two_hosts_has_its_own_row_slot() {
-        use hive_core::host::Host;
+    fn the_same_path_on_two_hosts_has_its_own_row_and_hover_slots() {
         let path = Path::new("/srv/app");
         let ssh = |target: &str| Host::Ssh {
             target: target.into(),
@@ -235,6 +245,16 @@ mod tests {
         let (first, second) = (ssh("first"), ssh("second"));
         assert_ne!(row_slot(&first, path), row_slot(&second, path));
         assert_eq!(row_slot(&first, path), row_slot(&first, path));
+        for kind in ["pr", "ci"] {
+            assert_ne!(
+                hover_slot(kind, &first, path),
+                hover_slot(kind, &second, path)
+            );
+            assert_eq!(
+                hover_slot(kind, &first, path),
+                hover_slot(kind, &first, path)
+            );
+        }
     }
 
     const REQUEST_URL: &str = "https://github.com/one-reply/hive/pull/121";
@@ -270,6 +290,7 @@ mod tests {
             let row = request_row(
                 &self.request,
                 &labels,
+                &Host::Local,
                 Path::new("/project"),
                 self.selected,
                 window,

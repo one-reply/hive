@@ -404,19 +404,13 @@ impl Git {
     pub fn terminal_at(&self, target: Target, cx: &mut Context<Self>) {
         cx.emit(GitEvent::Terminal(target));
     }
-    pub fn activate_path(&self, path: &std::path::Path, cx: &mut Context<Self>) {
-        if let Some(project) = self
-            .projects
-            .read(cx)
-            .items
-            .iter()
-            .find(|p| p.worktrees.iter().any(|w| w.path == path))
-        {
-            let target = Target {
-                project: project.path.clone(),
-                path: path.to_path_buf(),
-                host: project.host.clone(),
-            };
+    pub fn activate_path(
+        &self,
+        host: &hive_core::host::Host,
+        path: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = target_for_worktree(&self.projects.read(cx).items, host, path) {
             cx.emit(GitEvent::Activate(target));
         }
     }
@@ -622,6 +616,21 @@ impl Git {
             cx.notify();
         }
     }
+}
+
+fn target_for_worktree(
+    projects: &[hive_core::projects::Project],
+    host: &hive_core::host::Host,
+    path: &std::path::Path,
+) -> Option<Target> {
+    let project = projects
+        .iter()
+        .find(|p| p.host == *host && p.worktrees.iter().any(|w| w.path == path))?;
+    Some(Target {
+        project: project.path.clone(),
+        path: path.to_path_buf(),
+        host: project.host.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -1001,5 +1010,48 @@ mod tests {
         assert_eq!(run(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(), "main");
         assert!(run(&["rev-parse", "--verify", "--quiet", "REBASE_HEAD"]).is_err());
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn worktree_lookup_matches_both_host_and_path() {
+        use hive_core::projects::{Head, Project, Worktree};
+        use std::path::{Path, PathBuf};
+
+        let project = |host: Host| Project {
+            name: "app".into(),
+            path: PathBuf::from("/srv/app"),
+            host,
+            identity: Default::default(),
+            filter: Default::default(),
+            worktrees: vec![Worktree {
+                path: PathBuf::from("/srv/app-worktrees/task"),
+                head: Head::Branch("task".into()),
+            }],
+        };
+        let first = Host::Ssh {
+            target: "first".into(),
+        };
+        let second = Host::Ssh {
+            target: "second".into(),
+        };
+        let projects = [project(first), project(second.clone())];
+        let found =
+            super::target_for_worktree(&projects, &second, Path::new("/srv/app-worktrees/task"));
+        assert_eq!(
+            found,
+            Some(Target {
+                host: second,
+                project: "/srv/app".into(),
+                path: "/srv/app-worktrees/task".into(),
+            })
+        );
+        assert_eq!(
+            super::target_for_worktree(
+                &projects,
+                &Host::Local,
+                Path::new("/srv/app-worktrees/task")
+            ),
+            None
+        );
     }
 }

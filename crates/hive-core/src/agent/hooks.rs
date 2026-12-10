@@ -6,10 +6,16 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read},
-    os::unix::{fs::DirBuilderExt, net::UnixDatagram},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
+        net::UnixDatagram,
+    },
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Prefix of per-instance temporary directories holding the hook and agent API sockets.
+const ENDPOINT_PREFIX: &str = "hh-";
 
 /// A report Hive sends itself: a terminal id, a session id and a status.
 const MAX_EVENT: usize = 64 * 1024;
@@ -144,7 +150,8 @@ impl Server {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let directory = std::env::temp_dir().join(format!("hh-{}-{stamp:x}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("{ENDPOINT_PREFIX}{}-{stamp:x}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
         let path = directory.join("e");
         let result = (|| {
@@ -196,6 +203,83 @@ impl Drop for Server {
         {
             tracing::warn!(%error, "could not remove hook endpoint");
         }
+    }
+}
+
+/// Blocking: removes temporary endpoint directories left by earlier Hive processes that are no
+/// longer running (after a crash or force quit). Only directories owned by this account,
+/// matching Hive's `hh-<pid>-<hex>` name, and holding nothing beyond Hive's sockets and
+/// launcher link are removed.
+pub fn tidy() {
+    tidy_in(
+        &std::env::temp_dir(),
+        rustix::process::geteuid().as_raw(),
+        process_exists,
+    );
+}
+
+fn tidy_in(dir: &Path, uid: u32, is_alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let Some(pid) = entry.file_name().to_str().and_then(endpoint_owner_pid) else {
+            continue;
+        };
+        if is_alive(pid) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.file_type().is_dir() || metadata.uid() != uid {
+            continue;
+        }
+        remove_stale_endpoint(&path);
+    }
+}
+
+fn endpoint_owner_pid(name: &str) -> Option<u32> {
+    let (pid, stamp) = name.strip_prefix(ENDPOINT_PREFIX)?.split_once('-')?;
+    if pid.is_empty()
+        || !pid.bytes().all(|b| b.is_ascii_digit())
+        || stamp.is_empty()
+        || !stamp.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    pid.parse::<u32>().ok().filter(|pid| *pid > 0)
+}
+
+fn process_exists(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let Ok(raw) = i32::try_from(pid) else {
+        return false;
+    };
+    rustix::process::Pid::from_raw(raw)
+        .is_some_and(|pid| rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH))
+}
+
+fn remove_stale_endpoint(dir: &Path) {
+    for socket in ["e", "a"] {
+        let path = dir.join(socket);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let bin = dir.join("bin");
+    let launcher = bin.join("hive");
+    if fs::symlink_metadata(&launcher).is_ok_and(|m| m.file_type().is_symlink()) {
+        let _ = fs::remove_file(&launcher);
+    }
+    if fs::symlink_metadata(&bin).is_ok_and(|m| m.file_type().is_dir()) {
+        let _ = fs::remove_dir(&bin);
+    }
+    if fs::remove_dir(dir).is_ok() {
+        tracing::info!(?dir, "removed stale agent endpoint");
     }
 }
 
@@ -371,5 +455,57 @@ mod tests {
         forward(server.path(), 42, &br#"{"hook_event_name":"Stop"}"#[..]).unwrap();
         assert_eq!(server.drain().unwrap().len(), 1);
         assert!(server.drain().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tidy_removes_only_dead_owned_endpoints_without_unexpected_files() {
+        let root = std::env::temp_dir().join(format!(
+            "hive-hooks-tidy-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+
+        let make_endpoint = |name: &str| {
+            let dir = root.join(name);
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+            let _e = UnixDatagram::bind(dir.join("e")).unwrap();
+            let _a = std::os::unix::net::UnixListener::bind(dir.join("a")).unwrap();
+            super::super::api::link_launcher(&dir.join("bin"), Path::new("/bin/sh")).unwrap();
+            dir
+        };
+
+        let dead = make_endpoint("hh-4242-1a2b");
+        let live = make_endpoint("hh-7777-1a2b");
+        let with_user_file = make_endpoint("hh-4242-keep");
+        fs::write(with_user_file.join("notes.txt"), "keep").unwrap();
+        let unrelated = root.join("other-4242-1a2b");
+        fs::create_dir(&unrelated).unwrap();
+        let linked = root.join("hh-4242-cafe");
+        std::os::unix::fs::symlink(&unrelated, &linked).unwrap();
+
+        tidy_in(&root, uid, |pid| pid == 7777);
+        assert!(!dead.exists(), "dead endpoint should be removed");
+        assert!(live.exists(), "live endpoint must stay");
+        assert!(
+            with_user_file.join("notes.txt").exists(),
+            "unexpected user file must prevent directory removal"
+        );
+        assert!(unrelated.exists());
+        assert!(fs::symlink_metadata(&linked).is_ok(), "symlink must stay");
+
+        // Another account's directory is never touched.
+        let other_uid = make_endpoint("hh-4242-beef");
+        tidy_in(&root, uid.wrapping_add(1), |_| false);
+        assert!(other_uid.exists());
+
+        assert_eq!(endpoint_owner_pid("hh-0-1a"), None);
+        assert_eq!(endpoint_owner_pid("hh-12-zz"), None);
+        assert_eq!(endpoint_owner_pid("hh-12-"), None);
+        assert_eq!(endpoint_owner_pid("hh-12-deadBEEF"), Some(12));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

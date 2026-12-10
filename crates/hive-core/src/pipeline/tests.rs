@@ -1721,3 +1721,94 @@ fn a_review_asks_after_one_repair_round_by_default() {
     assert_eq!(saved.limit, 1);
     assert!(Template::default().reviews.iter().all(|r| r.limit == 1));
 }
+
+#[test]
+fn finished_runs_keep_only_cited_passing_tests_on_exit_and_reload() {
+    let mut run = run_with(&["/api", "/web"], 3);
+    for lane in &mut run.lanes {
+        lane.command = "cargo test".into();
+    }
+    plan(&mut run);
+    for ticket in run.pending() {
+        run.report(&ticket, developed()).unwrap();
+    }
+    let results = vec![
+        CommandResult {
+            lane: 0,
+            passed: vec![
+                "cited_api".into(),
+                "uncited_api_1".into(),
+                "uncited_api_2".into(),
+            ],
+            ..check(true)
+        },
+        CommandResult {
+            lane: 1,
+            passed: vec!["cited_api".into(), "uncited_web".into()],
+            ..check(true)
+        },
+    ];
+    run.checked_at(results, Some("v1".into())).unwrap();
+    run.record_review_revision("v1".into()).unwrap();
+    report(
+        &mut run,
+        Report::Review {
+            summary: "Verified API".into(),
+            findings: vec![],
+            evidence: vec![CriterionEvidence {
+                lane: 0,
+                criterion: "Build and tests pass".into(),
+                test: Some("cited_api".into()),
+                evidence: "cited_api passed".into(),
+            }],
+        },
+    );
+    report(&mut run, review(vec![]));
+    assert_eq!(run.phase, Phase::Acceptance);
+    // Active at the gate: every passing name is still available before the run closes.
+    assert_eq!(run.commands[0].passed.len(), 3);
+    assert_eq!(run.commands[1].passed.len(), 2);
+
+    let mut cancelled = run.clone();
+    cancelled.cancel().unwrap();
+    assert_eq!(cancelled.commands[0].passed, ["cited_api"]);
+    assert!(cancelled.commands[1].passed.is_empty());
+
+    run.decide_criterion(
+        1,
+        "Build and tests pass",
+        "v1",
+        CriterionDecision::Manual("Checked web".into()),
+    )
+    .unwrap();
+    run.accept().unwrap();
+    assert_eq!(run.commands[0].passed, ["cited_api"]);
+    assert!(run.commands[1].passed.is_empty());
+    assert!(matches!(
+        run.criterion_source(0, "Build and tests pass"),
+        EvidenceSource::Test("cited_api")
+    ));
+
+    // An independent regression test on lane 0 also preserves its own name when compacted.
+    let mut with_regression = run_with(&["/api"], 3);
+    with_regression.lanes[0].command = "cargo test".into();
+    with_regression.regression = Some(Regression {
+        criterion: "Build and tests pass".into(),
+        test: Some(RegressionTest {
+            runner: TestRunner::Cargo,
+            path: "tests/reg.rs".into(),
+            name: "regression_guard".into(),
+            expected: "boom".into(),
+        }),
+        candidate_revision: Some("v1".into()),
+        ..Default::default()
+    });
+    with_regression.commands = vec![CommandResult {
+        lane: 0,
+        passed: vec!["regression_guard".into(), "unrelated_unit_test".into()],
+        ..check(true)
+    }];
+    with_regression.phase = Phase::Accepted;
+    with_regression.compact_finished();
+    assert_eq!(with_regression.commands[0].passed, ["regression_guard"]);
+}

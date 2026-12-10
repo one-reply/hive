@@ -549,6 +549,7 @@ impl Run {
     pub fn accept(&mut self) -> Result<(), Error> {
         self.can_accept()?;
         self.phase = Phase::Accepted;
+        self.compact_finished();
         self.history.push(if self.is_test() {
             "User closed the test results".into()
         } else {
@@ -564,6 +565,7 @@ impl Run {
         }
         self.phase = Phase::Cancelled;
         self.outstanding.clear();
+        self.compact_finished();
         self.history.push("User stopped the run".into());
         Ok(())
     }

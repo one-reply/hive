@@ -71,6 +71,14 @@ impl Access {
     pub fn can_write(&self) -> bool {
         !matches!(self, Self::Held)
     }
+
+    /// Blocking: whether another process currently holds `dir`'s lock, checked without creating
+    /// files or logging before the subscriber exists.
+    pub fn is_held_in(dir: &Path) -> bool {
+        File::open(dir.join(LOCK_FILE))
+            .ok()
+            .is_some_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+    }
 }
 
 #[cfg(test)]

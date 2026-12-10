@@ -183,7 +183,9 @@ impl Workspace {
         self.sync_selection(window, cx);
         let cwd = self
             .last_selection
-            .clone()
+            .as_ref()
+            .filter(|(selected_host, _)| selected_host == host)
+            .map(|(_, path)| path.clone())
             .unwrap_or_else(|| owner.to_owned());
         let slot = self.pipeline_slot((host.clone(), owner.to_owned()), cx);
         slot.show(&cwd, window, cx);
