@@ -21,14 +21,30 @@ use gpui_kit::*;
 use app::AppState;
 use ui::workspace::Workspace;
 
-fn init_logging() {
-    use tracing_subscriber::EnvFilter;
-    let dir = hive_core::state::hive_dir().join("logs");
-    let _ = std::fs::create_dir_all(&dir);
-    let file = std::fs::OpenOptions::new()
+/// Size at which `hive.log` is moved to `hive.log.1` on launch, keeping at most one previous
+/// log beside the active one so unbounded sessions do not fill `~/.hive/logs`.
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
+fn open_log_file(data_dir: &std::path::Path, max_bytes: u64) -> std::io::Result<std::fs::File> {
+    let dir = data_dir.join("logs");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("hive.log");
+    if !hive_core::state::Access::is_held_in(data_dir)
+        && let Ok(metadata) = std::fs::symlink_metadata(&path)
+        && metadata.file_type().is_file()
+        && metadata.len() >= max_bytes
+    {
+        let _ = std::fs::rename(&path, dir.join("hive.log.1"));
+    }
+    std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("hive.log"));
+        .open(path)
+}
+
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    let file = open_log_file(&hive_core::state::hive_dir(), MAX_LOG_BYTES);
     // Warnings from GPUI and other dependencies too: a window that stops drawing says why only there.
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("warn,hive=info,hive_core=info"));
@@ -220,6 +236,7 @@ fn main() -> std::process::ExitCode {
                     }
                     // Recovery must be available before any restored buffer becomes editable.
                     let recovery = state::store::load_drafts(&access);
+                    hive_core::agent::hooks::tidy();
                     // Restored panes start with the window; they need the sockets already.
                     let endpoint = state::agents::Endpoint::bind();
                     (loaded, access, recovery, endpoint)
@@ -308,5 +325,83 @@ mod tests {
             cx.foreground_executor().block_test(task),
             Err(CaptureError::Unparsed { .. })
         ));
+    }
+
+    #[test]
+    fn log_rotates_once_at_size_limit_skips_held_folder_and_leaves_symlinks_in_place() {
+        use std::io::Write as _;
+
+        let data_dir = std::env::temp_dir().join(format!(
+            "hive-log-rotation-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&data_dir);
+        let logs = data_dir.join("logs");
+
+        let mut first = super::open_log_file(&data_dir, 16).unwrap();
+        first.write_all(b"short\n").unwrap();
+        drop(first);
+        assert!(!logs.join("hive.log.1").exists());
+
+        let mut second = super::open_log_file(&data_dir, 16).unwrap();
+        second.write_all(b"0123456789abcdef\n").unwrap();
+        drop(second);
+
+        let mut rotated = super::open_log_file(&data_dir, 16).unwrap();
+        rotated.write_all(b"fresh\n").unwrap();
+        drop(rotated);
+        assert_eq!(
+            std::fs::read_to_string(logs.join("hive.log.1")).unwrap(),
+            "short\n0123456789abcdef\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(logs.join("hive.log")).unwrap(),
+            "fresh\n"
+        );
+
+        // A second rotation replaces `hive.log.1` instead of accumulating copies.
+        std::fs::write(logs.join("hive.log"), "another-sixteen!\n").unwrap();
+        drop(super::open_log_file(&data_dir, 16).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(logs.join("hive.log.1")).unwrap(),
+            "another-sixteen!\n"
+        );
+        assert_eq!(std::fs::read_to_string(logs.join("hive.log")).unwrap(), "");
+
+        // A user-managed symlink is appended through, never renamed over `hive.log.1`.
+        let target = data_dir.join("custom.log");
+        std::fs::write(&target, "01234567890123456789").unwrap();
+        std::fs::remove_file(logs.join("hive.log")).unwrap();
+        std::os::unix::fs::symlink(&target, logs.join("hive.log")).unwrap();
+        let mut through_link = super::open_log_file(&data_dir, 16).unwrap();
+        through_link.write_all(b"!").unwrap();
+        drop(through_link);
+        assert!(
+            std::fs::symlink_metadata(logs.join("hive.log"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "01234567890123456789!"
+        );
+
+        // A second read-only Hive never rotates the active writer's `hive.log` out from under it.
+        let held_dir = data_dir.join("held");
+        let _writer = hive_core::state::Access::acquire_in(&held_dir);
+        std::fs::create_dir_all(held_dir.join("logs")).unwrap();
+        std::fs::write(held_dir.join("logs/hive.log"), "01234567890123456789\n").unwrap();
+        let mut reader_log = super::open_log_file(&held_dir, 16).unwrap();
+        reader_log.write_all(b"second\n").unwrap();
+        drop(reader_log);
+        assert!(!held_dir.join("logs/hive.log.1").exists());
+        assert_eq!(
+            std::fs::read_to_string(held_dir.join("logs/hive.log")).unwrap(),
+            "01234567890123456789\nsecond\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 }

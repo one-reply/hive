@@ -360,8 +360,9 @@ impl TerminalPanel {
         let Some(path) = self.cwd(cx) else {
             return;
         };
+        let host = self.host.clone();
         let git = AppState::get(cx).git.clone();
-        cx.defer(move |cx| git.update(cx, |g, cx| g.activate_path(&path, cx)));
+        cx.defer(move |cx| git.update(cx, |g, cx| g.activate_path(&host, &path, cx)));
     }
 
     /// Let Workspace own new tabs so close tracking includes every terminal.

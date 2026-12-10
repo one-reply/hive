@@ -299,9 +299,12 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
         lost,
         |t: &Template| t.validate_structure().is_ok() && names.insert(t.name.to_ascii_lowercase()),
     );
-    let runs = items(object.get("runs"), "pipelines.runs", lost, |r: &Run| {
+    let mut runs = items(object.get("runs"), "pipelines.runs", lost, |r: &Run| {
         r.valid_snapshot() && ids.insert(r.id())
     });
+    for run in &mut runs {
+        run.compact_finished();
+    }
     let catalog_version = object
         .get("catalog_version")
         .and_then(Value::as_u64)
@@ -1603,5 +1606,124 @@ mod tests {
         assert!(State::load_from(&fixture.0).is_err());
         assert!(State::default().save_to(&path).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"broken original");
+    }
+
+    #[test]
+    fn loading_compacts_uncited_passing_tests_only_on_finished_pipeline_runs() {
+        use crate::pipeline::{
+            CommandResult, CriterionEvidence, Lane, Phase, Report, Run, Template,
+        };
+
+        let lane = || Lane {
+            name: "API".into(),
+            project: "/api".into(),
+            worktree: "/api".into(),
+            branch: "task".into(),
+            base: "main".into(),
+            command: "cargo test".into(),
+            ..Default::default()
+        };
+        let mut active = Run::new(
+            1,
+            "/api".into(),
+            "Fix auth".into(),
+            Template::default(),
+            vec![lane()],
+        )
+        .unwrap();
+        let planner = active.pending()[0];
+        active
+            .report(
+                &planner,
+                Report::Plan {
+                    contract: String::new(),
+                    assignments: vec![crate::pipeline::Assignment {
+                        lane: 0,
+                        task: "Implement".into(),
+                        criteria: "Auth holds".into(),
+                    }],
+                },
+            )
+            .unwrap();
+        active.approve().unwrap();
+        let dev = active.pending()[0];
+        active
+            .report(
+                &dev,
+                Report::Developed {
+                    summary: "Done".into(),
+                },
+            )
+            .unwrap();
+        active
+            .checked_at(
+                vec![CommandResult {
+                    lane: 0,
+                    command: "cargo test".into(),
+                    success: true,
+                    skipped: false,
+                    exit_code: Some(0),
+                    output: "ok".into(),
+                    passed: vec!["cited_case".into(), "extra_case".into()],
+                }],
+                Some("rev-1".into()),
+            )
+            .unwrap();
+        active.record_review_revision("rev-1".into()).unwrap();
+        for ix in 0..active.template().reviews.len() {
+            let ticket = active.pending()[0];
+            let evidence = if ix == 0 {
+                vec![CriterionEvidence {
+                    lane: 0,
+                    criterion: "Auth holds".into(),
+                    test: Some("cited_case".into()),
+                    evidence: "cited_case passed".into(),
+                }]
+            } else {
+                vec![]
+            };
+            active
+                .report(
+                    &ticket,
+                    Report::Review {
+                        summary: "ok".into(),
+                        evidence,
+                        findings: vec![],
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(active.phase(), Phase::Acceptance);
+
+        // Construct a legacy pre-compaction accepted snapshot alongside the still-open run.
+        let mut legacy = serde_json::to_value(&active).unwrap();
+        legacy["id"] = serde_json::json!(2);
+        legacy["phase"] = serde_json::to_value(Phase::Accepted).unwrap();
+        assert_eq!(legacy["commands"][0]["passed"].as_array().unwrap().len(), 2);
+
+        let fixture = Fixture::new();
+        let path = fixture.0.join("state.json");
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": SCHEMA_VERSION,
+                "pipelines": {
+                    "runs": [active, legacy],
+                },
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let loaded = State::load_from(&fixture.0).unwrap();
+        assert!(loaded.recovery.is_none());
+        assert_eq!(
+            loaded.state.pipelines.runs[0].commands()[0].passed,
+            ["cited_case", "extra_case"]
+        );
+        assert_eq!(
+            loaded.state.pipelines.runs[1].commands()[0].passed,
+            ["cited_case"]
+        );
     }
 }

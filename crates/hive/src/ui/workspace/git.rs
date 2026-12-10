@@ -99,7 +99,7 @@ impl Workspace {
                 s.toggle_worktree_filter(&target.host, &target.project, cx)
             });
         }
-        self.last_selection = Some(target.path.clone());
+        self.last_selection = Some((target.host.clone(), target.path.clone()));
         self.shown = Some((target.host.clone(), target.project.clone()));
         self.projects.update(cx, |p, cx| {
             p.select(&target.host, &target.project, Some(&target.path), cx)

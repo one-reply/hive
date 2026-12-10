@@ -101,7 +101,7 @@ pub struct Workspace {
     git_open: bool,
     git_width: Pixels,
     resizing_git: bool,
-    last_selection: Option<PathBuf>,
+    last_selection: Option<(Host, PathBuf)>,
     _observers: Vec<Subscription>,
     /// Left button went down on the tab-bar band; the next mouse move drags the window.
     should_move: bool,
@@ -375,10 +375,12 @@ impl Workspace {
             cx.notify();
             return;
         };
-        if self.last_selection.as_ref() == Some(&cwd) && self.shown.as_ref() == Some(&project) {
+        let selection = (project.0.clone(), cwd.clone());
+        if self.last_selection.as_ref() == Some(&selection) && self.shown.as_ref() == Some(&project)
+        {
             return;
         }
-        self.last_selection = Some(cwd.clone());
+        self.last_selection = Some(selection);
         self.shown = Some(project.clone());
         let restore = !self.centers.contains_key(&project)
             && self
@@ -455,7 +457,8 @@ impl Workspace {
             return;
         };
         let worktree = worktree.map(|worktree| worktree.path);
-        self.last_selection = Some(worktree.clone().unwrap_or_else(|| project.path.clone()));
+        let cwd = worktree.clone().unwrap_or_else(|| project.path.clone());
+        self.last_selection = Some((project.host.clone(), cwd));
         self.shown = Some((project.host.clone(), project.path.clone()));
         self.projects.update(cx, |projects, cx| {
             projects.select(&project.host, &project.path, worktree.as_deref(), cx)

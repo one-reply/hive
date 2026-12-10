@@ -72,6 +72,7 @@ impl AppState {
             let app = Self::get(cx);
             let store = app.store.clone();
             let terminals = app.terminals.clone();
+            let agents = app.agents.clone();
             app.git.read(cx).stop_generations();
             let pipelines = app.pipelines.clone();
             let hosting = app.git_hosting.clone();
@@ -86,6 +87,7 @@ impl AppState {
             // GPUI allows its returned quit futures only 200 ms and stops foreground tasks.
             // This user-approved barrier waits solely for independent background work.
             let terminals_done = terminals.wait_until(deadline);
+            agents.update(cx, |agents, _| agents.stop());
             let saved = store.read(cx).wait_until(deadline);
             if !terminals_done || !saved {
                 tracing::error!(terminals_done, saved, "shutdown deadline exceeded");

@@ -22,6 +22,16 @@ pub(super) fn resolve_base(
         .or(default)
 }
 
+/// The commit a page of history starts from, and how many commits before it are already
+/// listed. The first page reads from `live_head`; "Load more" stays on the commit that
+/// started the list, so commits added while the user reads do not shift the next page.
+fn history_page(more: bool, commits: &[Commit], live_head: &str) -> (String, usize) {
+    match commits.first().filter(|_| more) {
+        Some(first) => (first.oid.clone(), commits.len()),
+        None => (live_head.to_owned(), 0),
+    }
+}
+
 impl Git {
     /// Parks the review choices of `previous` and shows the ones `target` had; a worktree
     /// seen for the first time starts in Changes.
@@ -75,8 +85,9 @@ impl Git {
         let Some(target) = self.target.clone() else {
             return;
         };
-        let Some(head) = self.status.as_ref().and_then(|s| s.oid.clone()) else {
+        let Some(live_head) = self.status.as_ref().and_then(|s| s.oid.as_deref()) else {
             self.commits.clear();
+            self.history_more = false;
             self.files.clear();
             return;
         };
@@ -87,7 +98,7 @@ impl Git {
         let section = self.section;
         let base = self.base.clone();
         let commit = self.selected_commit.as_ref().map(|c| c.oid.clone());
-        let skip = if more { self.commits.len() } else { 0 };
+        let (head, skip) = history_page(more, &self.commits, live_head);
         self.review_loading = true;
         self._review = Some(cx.spawn(async move |this, cx| {
             let t = target.clone();
@@ -213,5 +224,60 @@ mod tests {
             resolve_base(None, Some("refs/heads/main".into()), &branches).as_deref(),
             Some("refs/heads/main")
         );
+    }
+
+    #[test]
+    fn loading_more_history_stays_on_the_first_page_head_when_live_head_moves() {
+        use super::{Commit, history_page};
+        use hive_core::{git, host::Host};
+
+        let commit = |oid: &str| Commit {
+            oid: oid.into(),
+            subject: String::new(),
+            author: String::new(),
+            date: String::new(),
+        };
+        assert_eq!(history_page(false, &[], "live"), ("live".into(), 0));
+        assert_eq!(history_page(true, &[], "live"), ("live".into(), 0));
+        let listed = [commit("page-one-head"), commit("older")];
+        assert_eq!(history_page(false, &listed, "moved"), ("moved".into(), 0));
+        assert_eq!(
+            history_page(true, &listed, "moved"),
+            ("page-one-head".into(), 2)
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "hive-history-pagination-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        git::testing::init(&dir);
+        for ix in 0..55 {
+            std::fs::write(dir.join("log.txt"), format!("{ix}\n")).unwrap();
+            git::testing::run(&dir, &["add", "log.txt"]);
+            git::testing::run(&dir, &["commit", "-m", &format!("c-{ix:02}")]);
+        }
+        let first_head = git::branches::resolve(&Host::Local, &dir, "HEAD").unwrap();
+        let (head, skip) = history_page(false, &[], &first_head);
+        let mut commits = git::history::read(&Host::Local, &dir, &head, skip).unwrap();
+        assert_eq!(commits.len(), 50);
+        assert_eq!(commits[0].subject, "c-54");
+        assert_eq!(commits[49].subject, "c-05");
+
+        // An agent adds two commits before the user asks for the second page.
+        for ix in 55..57 {
+            std::fs::write(dir.join("log.txt"), format!("{ix}\n")).unwrap();
+            git::testing::run(&dir, &["commit", "-am", &format!("c-{ix:02}")]);
+        }
+        let moved_head = git::branches::resolve(&Host::Local, &dir, "HEAD").unwrap();
+        assert_ne!(moved_head, first_head);
+        let (head, skip) = history_page(true, &commits, &moved_head);
+        let next = git::history::read(&Host::Local, &dir, &head, skip).unwrap();
+        commits.extend(next);
+        let subjects: Vec<_> = commits.iter().map(|c| c.subject.as_str()).collect();
+        let expected: Vec<_> = (0..55).rev().map(|ix| format!("c-{ix:02}")).collect();
+        assert_eq!(subjects, expected);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
