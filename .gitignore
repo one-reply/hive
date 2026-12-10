@@ -13,5 +13,6 @@ __pycache__/
 *.mobileprovision
 /AGENTS.md
 /CLAUDE.md
+/GEMINI.md
 /wiki/
 /artifacts/
