@@ -164,14 +164,7 @@ impl TerminalPanel {
                                 this.focus_pane(view.clone(), window, cx);
                             }
                             crate::state::terminal_session::AgentPlacement::Below => {
-                                this.split_agent(
-                                    view.clone(),
-                                    &worktree,
-                                    launch,
-                                    Axis::Vertical,
-                                    window,
-                                    cx,
-                                );
+                                this.split_agent(view.clone(), &worktree, launch, window, cx);
                             }
                         }
                     }
