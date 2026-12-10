@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     input::InputState,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     tree::{Tree, TreeEvent, TreeState},
     v_flex,
 };
@@ -627,10 +627,10 @@ impl Render for FilesPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child("Select a project or worktree to browse its files."),
             );
-        } else if empty && available {
-            body = body.child(div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(if searching { "No matching files" } else { "No files to show. Create a file from the menu, or check visibility in Files Settings." }));
         }
         let context_panel = panel.clone();
+        let root_context_panel = panel.clone();
+        let clear_selection_panel = panel.clone();
         let drag_panel = panel.clone();
         let finder_drag_panel = panel.clone();
         let (area_paste_panel, area_target) = (panel.clone(), target.clone());
@@ -639,7 +639,7 @@ impl Render for FilesPanel {
             .as_ref()
             .is_some_and(|edit| edit.renaming().is_some());
         body.child(
-            div()
+            v_flex()
                 .id("files-tree-area")
                 .flex_1()
                 .min_h_0()
@@ -655,6 +655,13 @@ impl Render for FilesPanel {
                             this.paste_into_selected(window, cx);
                         },
                     ))
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    if available && !picker {
+                        clear_selection_panel.update(cx, |panel, cx| {
+                            panel.clear_selection(window, cx);
+                        });
+                    }
                 })
                 .on_drag_move(
                     move |event: &DragMoveEvent<moving::DraggedFiles>, window, cx| {
@@ -673,6 +680,19 @@ impl Render for FilesPanel {
                         p.paste(PathBuf::new(), paths.paths().to_vec(), window, cx)
                     })
                 })
+                .when(empty && available, |area| {
+                    area.child(
+                        div()
+                            .p_3()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if searching {
+                                "No matching files"
+                            } else {
+                                "No files to show. Create a file from the menu, or check visibility in Files Settings."
+                            }),
+                    )
+                })
                 .child(
                     Tree::new(&tree, move |ix, entry, selected, window, cx| {
                         row::render(ix, entry, selected, &panel, &settings, window, cx)
@@ -681,13 +701,23 @@ impl Render for FilesPanel {
                         actions::menu(
                             menu,
                             context_panel.clone(),
-                            tree::path(entry.item().id.as_ref()),
+                            Some(tree::path(entry.item().id.as_ref())),
                             cx,
                         )
                     })
                     .flex_1()
                     .min_h_0(),
-                ),
+                )
+                .map(|area| {
+                    if available && !picker {
+                        area.context_menu(move |menu, _, cx| {
+                            actions::menu(menu, root_context_panel.clone(), None, cx)
+                        })
+                        .into_any_element()
+                    } else {
+                        area.into_any_element()
+                    }
+                }),
         )
     }
 }

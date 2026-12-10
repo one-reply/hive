@@ -73,9 +73,11 @@ impl EntryAction {
     }
 }
 
-/// What the right-clicked row is on disk.
+/// What the context menu was opened on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Subject {
+    /// Empty space in the tree: actions apply to the worktree root itself.
+    Root,
     File,
     Folder,
     /// Listed but not a regular file or folder Hive can open or change.
@@ -106,6 +108,7 @@ struct Line {
 /// the menu does not reshape while it is open. Groups go from looking at the entry, through
 /// adding to and changing it, to the one action that cannot be undone, alone at the end.
 fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
+    let root = facts.subject == Subject::Root;
     let on_disk = matches!(facts.subject, Subject::File | Subject::Folder);
     let folder = facts.subject == Subject::Folder;
     let change = |action| Line {
@@ -126,7 +129,7 @@ fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
     if folder {
         look.push(ready(EntryAction::FindInFolder));
     }
-    if on_disk && facts.local {
+    if (on_disk || root) && facts.local {
         look.push(ready(EntryAction::Reveal));
     }
     if on_disk && !facts.local {
@@ -135,22 +138,27 @@ fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
     let mut add = Vec::new();
     let mut edit = Vec::new();
     let mut remove = Vec::new();
-    if on_disk {
-        add.extend([
-            change(EntryAction::File),
-            change(EntryAction::Folder),
-            ready(EntryAction::Copy),
-        ]);
+    if on_disk || root {
+        add.extend([change(EntryAction::File), change(EntryAction::Folder)]);
+        if on_disk {
+            add.push(ready(EntryAction::Copy));
+        }
         if facts.can_paste {
             add.push(change(EntryAction::Paste));
         }
+    }
+    if on_disk {
         edit.extend([change(EntryAction::Rename), change(EntryAction::Move)]);
         remove.push(change(EntryAction::Delete));
     }
-    let copy = vec![
-        ready(EntryAction::CopyRelative),
-        ready(EntryAction::CopyAbsolute),
-    ];
+    let copy = if root {
+        vec![ready(EntryAction::CopyAbsolute)]
+    } else {
+        vec![
+            ready(EntryAction::CopyRelative),
+            ready(EntryAction::CopyAbsolute),
+        ]
+    };
     [look, add, edit, copy, remove]
         .into_iter()
         .filter(|group| !group.is_empty())
@@ -160,28 +168,41 @@ fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
 pub(super) fn menu(
     mut menu: PopupMenu,
     panel: Entity<FilesPanel>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     cx: &App,
 ) -> PopupMenu {
-    let files = panel.read(cx).files.read(cx);
-    let subject = match files.entry(&path) {
-        None => Subject::Missing,
-        Some(entry) if entry.unsupported => Subject::Unsupported,
-        Some(entry) if entry.directory => Subject::Folder,
-        Some(_) => Subject::File,
+    let panel_state = panel.read(cx);
+    let files = panel_state.files.read(cx);
+    let Some(target) = files.target() else {
+        return menu;
     };
-    let target = files.target();
-    let local = target.is_some_and(|target| target.host.is_local());
+    if files.destination_for().is_some() {
+        return menu;
+    }
+    let (subject, path) = match path {
+        None => (Subject::Root, PathBuf::new()),
+        Some(path) => {
+            let subject = match files.entry(&path) {
+                None => Subject::Missing,
+                Some(entry) if entry.unsupported => Subject::Unsupported,
+                Some(entry) if entry.directory => Subject::Folder,
+                Some(_) => Subject::File,
+            };
+            (subject, path)
+        }
+    };
+    let local = target.host.is_local();
     let facts = MenuFacts {
         subject,
-        changed: files
-            .decorations
-            .get(&path)
-            .is_some_and(|d| d.staged.is_some() || d.unstaged.is_some()),
+        changed: subject != Subject::Root
+            && files
+                .decorations
+                .get(&path)
+                .is_some_and(|d| d.staged.is_some() || d.unstaged.is_some()),
         local,
         busy: files.busy,
-        can_paste: matches!(subject, Subject::File | Subject::Folder)
-            && target.is_some_and(|target| pasting::copied_for(&target.host, cx).is_some()),
+        can_paste: matches!(subject, Subject::Root | Subject::File | Subject::Folder)
+            && pasting::copied_for(&target.host, cx).is_some(),
     };
     for (ix, group) in lines(facts).into_iter().enumerate() {
         if ix > 0 {
@@ -232,11 +253,12 @@ impl FilesPanel {
             EntryAction::Delete => self.confirm_delete(path, window, cx),
             EntryAction::Copy => self.copy_paths(vec![path], cx),
             EntryAction::File | EntryAction::Folder | EntryAction::Paste => {
-                let is_folder = self
-                    .files
-                    .read(cx)
-                    .entry(&path)
-                    .is_some_and(|e| e.directory);
+                let is_folder = path.as_os_str().is_empty()
+                    || self
+                        .files
+                        .read(cx)
+                        .entry(&path)
+                        .is_some_and(|e| e.directory);
                 match action {
                     EntryAction::Paste => self.paste_clipboard_at(&path, is_folder, window, cx),
                     action => self.new_entry(
@@ -252,7 +274,11 @@ impl FilesPanel {
             )),
             EntryAction::CopyAbsolute | EntryAction::Reveal => {
                 if let Some(target) = self.files.read(cx).target() {
-                    let absolute = target.path.join(path);
+                    let absolute = if path.as_os_str().is_empty() {
+                        target.path.clone()
+                    } else {
+                        target.path.join(path)
+                    };
                     if matches!(action, EntryAction::Reveal) && target.host.is_local() {
                         cx.reveal_path(&absolute);
                     } else {
@@ -508,10 +534,65 @@ mod menu_tests {
         );
     }
 
+    #[test]
+    fn empty_space_offers_root_actions_without_copy_rename_move_or_delete() {
+        let root = facts(Subject::Root);
+        assert_eq!(
+            actions(root),
+            [vec![Reveal], vec![File, Folder], vec![CopyAbsolute]]
+        );
+        for omitted in [
+            Open,
+            Changes,
+            FindInFolder,
+            Download,
+            Copy,
+            Paste,
+            Rename,
+            Move,
+            CopyRelative,
+            Delete,
+        ] {
+            assert_eq!(line(root, omitted), None, "{omitted:?}");
+        }
+
+        let with_paste = MenuFacts {
+            can_paste: true,
+            ..root
+        };
+        assert_eq!(
+            actions(with_paste),
+            [vec![Reveal], vec![File, Folder, Paste], vec![CopyAbsolute]]
+        );
+
+        let remote = MenuFacts {
+            local: false,
+            can_paste: true,
+            ..root
+        };
+        assert_eq!(
+            actions(remote),
+            [vec![File, Folder, Paste], vec![CopyAbsolute]]
+        );
+
+        let busy = MenuFacts {
+            busy: true,
+            can_paste: true,
+            ..root
+        };
+        for dimmed in [File, Folder, Paste] {
+            assert_eq!(line(busy, dimmed).map(|l| l.enabled), Some(false));
+        }
+        for ready in [Reveal, CopyAbsolute] {
+            assert_eq!(line(busy, ready).map(|l| l.enabled), Some(true));
+        }
+    }
+
     /// Separators go between groups, so an empty group would draw two in a row.
     #[test]
     fn no_combination_leaves_an_empty_group_and_delete_comes_last() {
         for subject in [
+            Subject::Root,
             Subject::File,
             Subject::Folder,
             Subject::Unsupported,

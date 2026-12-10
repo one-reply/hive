@@ -242,6 +242,12 @@ impl FilesPanel {
         self.set_selection_cursor(Some(index), window, cx);
     }
 
+    pub(super) fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_rename = None;
+        self.selection = Selection::default();
+        self.set_selection_cursor(None, window, cx);
+    }
+
     fn set_selection_cursor(
         &mut self,
         index: Option<usize>,

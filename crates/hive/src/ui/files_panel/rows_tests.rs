@@ -7,8 +7,8 @@ use crate::state::files::Files;
 use gpui_kit as gpui;
 use gpui_kit::base::Root;
 use gpui_kit::{
-    AppContext as _, Entity, KeyBinding, Modifiers, TestAppContext, VisualTestContext, point, px,
-    size,
+    AppContext as _, Entity, KeyBinding, Modifiers, MouseButton, TestAppContext, VisualTestContext,
+    point, px, size,
 };
 use hive_core::{files::Entry, host::Host, projects::Target};
 use std::collections::{BTreeMap, HashSet};
@@ -412,4 +412,93 @@ fn copying_and_pasting_in_place_adds_copy_suffix_and_opens_inline_rename(cx: &mu
     frame(cx);
     cx.read(|cx| assert!(panel.read(cx).edit.is_none()));
     assert!(worktree.0.join(".claude copy/settings.json").exists());
+}
+
+#[gpui::test]
+fn right_clicking_empty_space_opens_root_menu_without_interfering_with_row_menu(
+    cx: &mut TestAppContext,
+) {
+    let worktree = TemporaryWorktree::new();
+    std::fs::write(worktree.0.join("Cargo.toml"), "[package]\n").unwrap();
+    let target = Target {
+        host: Host::Local,
+        project: worktree.0.clone(),
+        path: worktree.0.clone(),
+    };
+
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        gpui_kit::init(cx);
+        let tree_ctx = Some(crate::ui::keymap::FILES_TREE_CONTEXT);
+        cx.bind_keys([
+            KeyBinding::new("cmd-c", CopyFiles, tree_ctx),
+            KeyBinding::new("cmd-v", PasteFiles, tree_ctx),
+            KeyBinding::new("escape", CancelFileEdit, Some("FileNameEdit > Input")),
+        ]);
+    });
+
+    let mut panel = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let files = cx.new(|cx| Files::worktree_for_test(target, cx));
+        let view = cx.new(|cx| FilesPanel::new(files, window, cx));
+        panel = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let panel = panel.unwrap();
+    cx.simulate_resize(size(px(320.), px(600.)));
+    frame(cx);
+
+    let right_click = |position, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
+        frame(cx);
+    };
+
+    // Right-clicking a file row still selects it and opens the row menu (Copy is item #5:
+    // Open, Reveal in Finder, New File…, New Folder…, Copy).
+    let row_center = cx.debug_bounds("files-row-0").expect("file row").center();
+    right_click(row_center, cx);
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).selected(cx)),
+        Some(PathBuf::from("Cargo.toml"))
+    );
+    cx.simulate_keystrokes("down down down down down enter");
+    frame(cx);
+
+    // Right-clicking empty space below the rows clears row selection and opens the trimmed
+    // root menu: Reveal in Finder, New File…, New Folder…, Paste, Copy Absolute Path.
+    let empty_space = point(px(120.), px(520.));
+    right_click(empty_space, cx);
+    cx.read(|cx| {
+        assert_eq!(panel.read(cx).selected(cx), None);
+        assert_eq!(panel.read(cx).selection.count(), 0);
+    });
+    cx.simulate_keystrokes("down down down down enter");
+    frame(cx);
+
+    assert_eq!(
+        std::fs::read_to_string(worktree.0.join("Cargo copy.toml")).unwrap(),
+        "[package]\n"
+    );
+    cx.read(|cx| {
+        assert_eq!(
+            panel.read(cx).edit.as_ref().and_then(|e| e.renaming()),
+            Some(Path::new("Cargo copy.toml"))
+        );
+    });
+    // Right-clicking empty space while renaming inline closes the rename, clears selection,
+    // and opens the root menu where Copy Absolute Path copies the root without a trailing slash.
+    right_click(empty_space, cx);
+    cx.read(|cx| {
+        assert!(panel.read(cx).edit.is_none());
+        assert_eq!(panel.read(cx).selected(cx), None);
+    });
+    cx.simulate_keystrokes("down down down down down enter");
+    frame(cx);
+    assert_eq!(
+        cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some(worktree.0.display().to_string())
+    );
 }
