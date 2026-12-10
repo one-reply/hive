@@ -20,8 +20,10 @@ impl Files {
         self.loading = true;
         let generation = self.generation;
         let expanded = self.expanded.clone();
-        let ignored_paths =
-            tracking::IgnoredPaths::of(&AppState::get(cx).git.read(cx).tracking(Some(&target)));
+        let ignored_paths = cx
+            .try_global::<AppState>()
+            .map(|app| tracking::IgnoredPaths::of(&app.git.read(cx).tracking(Some(&target))))
+            .unwrap_or(tracking::IgnoredPaths::Nothing);
         self._read = Some(cx.spawn(async move |this, cx| {
             let read_target = target.clone();
             let result =
@@ -117,7 +119,9 @@ impl Files {
     pub(crate) fn refresh_all(&mut self, cx: &mut Context<Self>) {
         self.refresh_search(cx);
         self.refresh(cx);
-        let git = AppState::get(cx).git.clone();
+        let Some(git) = cx.try_global::<AppState>().map(|app| app.git.clone()) else {
+            return;
+        };
         let target = self.target.clone();
         cx.defer(move |cx| {
             git.update(cx, |git, cx| {

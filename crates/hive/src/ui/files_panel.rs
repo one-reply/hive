@@ -1,6 +1,6 @@
 use crate::{
     app::AppState,
-    state::files::{Files, FilesEvent, SearchMode},
+    state::files::{FileOperation, Files, FilesEvent, SearchMode},
     ui::hover::{ButtonLook, Hover, SmoothButton as _},
 };
 use gpui_kit::component::{
@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::Button,
     h_flex,
     input::InputState,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
     tree::{Tree, TreeEvent, TreeState},
     v_flex,
 };
@@ -44,6 +44,7 @@ actions!(
         OpenSelectedFile,
         ExtendFileSelectionUp,
         ExtendFileSelectionDown,
+        CopyFiles,
         RenameSelectedFile,
         DeleteSelectedFile,
         PasteFiles,
@@ -70,6 +71,8 @@ pub(crate) struct FilesPanel {
     content: content::Results,
     filtered_tree: bool,
     edit: Option<Edit>,
+    rename_pasted_duplicate: bool,
+    pending_rename: Option<PathBuf>,
     manual_refresh: bool,
     operation_error: Option<String>,
     drag_hover: Option<(PathBuf, Instant)>,
@@ -111,17 +114,22 @@ impl FilesPanel {
             cx.observe_in(&files, window, |this, files, window, cx| {
                 this.sync_search_input(window, cx);
                 this.sync_tree(cx);
+                this.begin_pending_rename(window, cx);
                 this.sync_content(cx);
                 let state = files.read(cx);
+                if !state.loading && !state.search_loading() {
+                    this.pending_rename = None;
+                }
                 if !state.loading {
                     this.manual_refresh = false;
                 }
                 cx.notify();
             }),
             cx.subscribe_in(&files, window, |this, _, event: &FilesEvent, window, cx| {
+                let rename_duplicate = std::mem::take(&mut this.rename_pasted_duplicate);
                 if this.edit.is_some() {
                     match &event.result {
-                        Ok(()) => {
+                        Ok(_) => {
                             // The rename field held focus; hand it back to its row. A new
                             // file opens in the editor instead, which takes focus itself.
                             // A panel hidden since then has no row on screen to focus.
@@ -136,6 +144,14 @@ impl FilesPanel {
                             }
                         }
                     }
+                }
+                if rename_duplicate
+                    && let FileOperation::Paste { sources, .. } = &event.operation
+                    && let Ok(created) = &event.result
+                    && let Some(pasted) = pasting::duplicate_to_rename(sources, created)
+                {
+                    this.pending_rename = Some(pasted);
+                    this.begin_pending_rename(window, cx);
                 }
                 // A failure the open edit already shows next to its field is not repeated.
                 let shown_by_edit = this.edit.as_ref().is_some_and(|edit| edit.error.is_some());
@@ -166,6 +182,8 @@ impl FilesPanel {
             content: content::Results::new(cx),
             filtered_tree: false,
             edit: None,
+            rename_pasted_duplicate: false,
+            pending_rename: None,
             manual_refresh: false,
             operation_error: None,
             drag_hover: None,
@@ -341,6 +359,7 @@ impl Render for FilesPanel {
                     });
                 }
             }))
+            .on_action(cx.listener(|this, _: &CopyFiles, _, cx| this.copy_selected(cx)))
             .on_action(cx.listener(|this, _: &RenameSelectedFile, window, cx| {
                 this.rename_selected(window, cx)
             }))
@@ -354,6 +373,7 @@ impl Render for FilesPanel {
             )
             .on_action(cx.listener(|this, _: &CancelFileEdit, window, cx| {
                 if !this.files.read(cx).busy {
+                    this.pending_rename = None;
                     this.edit = None;
                     this.focus_tree(window, cx);
                     cx.notify();
@@ -480,11 +500,23 @@ impl Render for FilesPanel {
                                         .disabled(
                                             !available
                                                 || busy
-                                                || pasting::copied_paths(cx).is_empty(),
+                                                || menu_panel
+                                                    .read(cx)
+                                                    .files
+                                                    .read(cx)
+                                                    .target()
+                                                    .is_none_or(|t| {
+                                                        pasting::copied_for(&t.host, cx).is_none()
+                                                    }),
                                         )
                                         .on_click(move |_, window, cx| {
                                             paste.update(cx, |p, cx| {
-                                                p.paste_clipboard(PathBuf::new(), window, cx)
+                                                p.paste_clipboard_at(
+                                                    Path::new(""),
+                                                    true,
+                                                    window,
+                                                    cx,
+                                                )
                                             })
                                         }),
                                 )
@@ -595,19 +627,42 @@ impl Render for FilesPanel {
                     .text_color(cx.theme().muted_foreground)
                     .child("Select a project or worktree to browse its files."),
             );
-        } else if empty && available {
-            body = body.child(div().p_3().text_sm().text_color(cx.theme().muted_foreground).child(if searching { "No matching files" } else { "No files to show. Create a file from the menu, or check visibility in Files Settings." }));
         }
         let context_panel = panel.clone();
+        let root_context_panel = panel.clone();
+        let clear_selection_panel = panel.clone();
         let drag_panel = panel.clone();
         let finder_drag_panel = panel.clone();
         let (area_paste_panel, area_target) = (panel.clone(), target.clone());
+        let renaming_inline = self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.renaming().is_some());
         body.child(
-            div()
+            v_flex()
                 .id("files-tree-area")
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                .when(!renaming_inline, |area| {
+                    area.on_action(cx.listener(
+                        |this, _: &gpui_kit::component::input::Copy, _, cx| {
+                            this.copy_selected(cx);
+                        },
+                    ))
+                    .on_action(cx.listener(
+                        |this, _: &gpui_kit::component::input::Paste, window, cx| {
+                            this.paste_into_selected(window, cx);
+                        },
+                    ))
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    if available && !picker {
+                        clear_selection_panel.update(cx, |panel, cx| {
+                            panel.clear_selection(window, cx);
+                        });
+                    }
+                })
                 .on_drag_move(
                     move |event: &DragMoveEvent<moving::DraggedFiles>, window, cx| {
                         drag_panel.update(cx, |p, cx| p.drag_scroll(event, window, cx))
@@ -625,6 +680,19 @@ impl Render for FilesPanel {
                         p.paste(PathBuf::new(), paths.paths().to_vec(), window, cx)
                     })
                 })
+                .when(empty && available, |area| {
+                    area.child(
+                        div()
+                            .p_3()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if searching {
+                                "No matching files"
+                            } else {
+                                "No files to show. Create a file from the menu, or check visibility in Files Settings."
+                            }),
+                    )
+                })
                 .child(
                     Tree::new(&tree, move |ix, entry, selected, window, cx| {
                         row::render(ix, entry, selected, &panel, &settings, window, cx)
@@ -633,13 +701,23 @@ impl Render for FilesPanel {
                         actions::menu(
                             menu,
                             context_panel.clone(),
-                            tree::path(entry.item().id.as_ref()),
+                            Some(tree::path(entry.item().id.as_ref())),
                             cx,
                         )
                     })
                     .flex_1()
                     .min_h_0(),
-                ),
+                )
+                .map(|area| {
+                    if available && !picker {
+                        area.context_menu(move |menu, _, cx| {
+                            actions::menu(menu, root_context_panel.clone(), None, cx)
+                        })
+                        .into_any_element()
+                    } else {
+                        area.into_any_element()
+                    }
+                }),
         )
     }
 }

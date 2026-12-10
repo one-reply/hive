@@ -39,6 +39,10 @@ impl Selection {
         self.paths.len()
     }
 
+    pub(super) fn paths(&self) -> &[PathBuf] {
+        &self.ordered
+    }
+
     pub(super) fn drag_paths(&self, path: &Path) -> Arc<[PathBuf]> {
         if self.contains(path) {
             self.ordered.clone()
@@ -116,7 +120,27 @@ impl Selection {
     }
 }
 
+/// Drops paths whose ancestor folder is also in `paths`, so copying an open folder and its
+/// children copies the folder once.
+pub(super) fn top_level_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter(|path| {
+            !paths
+                .iter()
+                .any(|other| other != *path && path.starts_with(other))
+        })
+        .cloned()
+        .collect()
+}
+
 impl FilesPanel {
+    pub(super) fn selected_paths(&self, cx: &App) -> Vec<PathBuf> {
+        if self.selection.count() > 0 {
+            return top_level_paths(self.selection.paths());
+        }
+        self.selected(cx).into_iter().collect()
+    }
     fn selectable_rows(&self, tree: &TreeState, cx: &App) -> Vec<(usize, PathBuf)> {
         let files = self.files.read(cx);
         let mut visible: Vec<_> = (0..)
@@ -177,6 +201,7 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_rename = None;
         let visible: Vec<_> = self
             .selectable_rows(self.tree.read(cx), cx)
             .into_iter()
@@ -217,6 +242,12 @@ impl FilesPanel {
         self.set_selection_cursor(Some(index), window, cx);
     }
 
+    pub(super) fn clear_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_rename = None;
+        self.selection = Selection::default();
+        self.set_selection_cursor(None, window, cx);
+    }
+
     fn set_selection_cursor(
         &mut self,
         index: Option<usize>,
@@ -238,7 +269,7 @@ impl FilesPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Gesture, Selection};
+    use super::{Gesture, Selection, top_level_paths};
     use std::path::{Path, PathBuf};
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
@@ -329,5 +360,19 @@ mod tests {
             Gesture::from_modifiers(true, true),
             Gesture::ExtendRange
         ));
+    }
+
+    #[test]
+    fn top_level_paths_drops_children_of_selected_folders_without_confusing_prefixes() {
+        assert_eq!(
+            top_level_paths(&paths(&[
+                "src",
+                "src/lib.rs",
+                "src/ui/panel.rs",
+                "src_extra/mod.rs",
+                "Cargo.toml",
+            ])),
+            paths(&["src", "src_extra/mod.rs", "Cargo.toml"])
+        );
     }
 }

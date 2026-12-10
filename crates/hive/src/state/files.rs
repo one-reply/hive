@@ -28,7 +28,7 @@ pub(crate) use mutations::FileOperation;
 pub(crate) struct FilesEvent {
     pub target: Target,
     pub operation: FileOperation,
-    pub result: Result<(), String>,
+    pub result: Result<Vec<PathBuf>, String>,
     pub warning: Option<String>,
 }
 impl EventEmitter<FilesEvent> for Files {}
@@ -305,6 +305,15 @@ impl Files {
         this
     }
 
+    #[cfg(test)]
+    pub(crate) fn worktree_for_test(target: Target, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::listed_for_test(BTreeMap::new(), HashSet::new(), cx);
+        this.target = Some(target);
+        this.visible = true;
+        this.refresh(cx);
+        this
+    }
+
     /// Whether the navigator is on screen; a visible one keeps its listing fresh, a hidden
     /// one stops polling.
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -382,10 +391,10 @@ impl Files {
 
     fn sync_documents(&mut self, reveal: bool, cx: &mut Context<Self>) {
         let Some(target) = &self.target else { return };
-        let documents = AppState::get(cx)
-            .documents
-            .read(cx)
-            .in_path(target, Path::new(""), cx);
+        let Some(app) = cx.try_global::<AppState>() else {
+            return;
+        };
+        let documents = app.documents.read(cx).in_path(target, Path::new(""), cx);
         self.dirty = documents
             .iter()
             .filter_map(|document| {

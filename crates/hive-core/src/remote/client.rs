@@ -185,6 +185,29 @@ pub(crate) fn mutate(
     }
 }
 
+pub(crate) fn paste(
+    host: &Host,
+    root: &Path,
+    directory: &Path,
+    sources: &[std::path::PathBuf],
+    cancellation: &Cancellation,
+) -> Result<Vec<std::path::PathBuf>, FileError> {
+    match request_with(
+        host,
+        Request::Paste {
+            root: root.into(),
+            directory: directory.into(),
+            sources: sources.to_vec(),
+        },
+        cancellation,
+    )
+    .map_err(|e| file_error(host, directory, e))?
+    {
+        Response::Paths(created) => Ok(created),
+        _ => Err(unexpected(host, directory)),
+    }
+}
+
 /// Resolve a JS/TS import beside its remote files, including unsaved requesting text.
 pub fn definition(
     host: &Host,

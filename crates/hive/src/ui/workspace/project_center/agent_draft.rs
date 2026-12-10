@@ -1,4 +1,4 @@
-//! Reuse the matching agent or open a right-hand pane in the requested worktree.
+//! Reuse the matching agent or open a pane below in the requested worktree.
 use super::*;
 use crate::state::terminal_session::SessionStatus;
 use hive_core::agent::{AgentKind, launch::Launch};
@@ -64,14 +64,7 @@ impl ProjectCenter {
         let session = if let Some((panel, pane)) = recent {
             self.select(&panel, window, cx);
             panel.update(cx, |panel, cx| {
-                panel.split_agent(
-                    pane,
-                    worktree,
-                    Launch::New(agent),
-                    Axis::Horizontal,
-                    window,
-                    cx,
-                )
+                panel.split_agent(pane, worktree, Launch::New(agent), window, cx)
             })
         } else {
             let panel = TerminalPanel::open_with_launch(

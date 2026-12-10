@@ -27,7 +27,7 @@ pub mod open_directories;
 pub mod tree;
 pub use mutations::{
     create_directory, create_file, delete_entry, entry_path, move_entry, name_taken, paste_entries,
-    paste_name, relocated_path,
+    paste_entries_from, paste_name, relocated_path,
 };
 pub mod location;
 pub mod markdown;

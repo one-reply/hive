@@ -1,5 +1,5 @@
 use super::*;
-use hive_core::command::Cancellation;
+use hive_core::{command::Cancellation, host::Host};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -24,9 +24,10 @@ pub(crate) enum FileOperation {
         path: PathBuf,
         directory: PathBuf,
     },
-    /// Copy `sources`, absolute paths on this Mac, into the worktree folder `directory`.
+    /// Copy `sources`, absolute paths on `source_host`, into the worktree folder `directory`.
     Paste {
         directory: PathBuf,
+        source_host: Host,
         sources: Arc<[PathBuf]>,
     },
 }
@@ -89,7 +90,12 @@ impl FileOperation {
                 progress,
             )
             .map(|_| Vec::new()),
-            Self::Paste { directory, sources } => files::paste_entries(
+            Self::Paste {
+                directory,
+                source_host,
+                sources,
+            } => files::paste_entries_from(
+                source_host,
                 &target.host,
                 &target.path,
                 directory,
@@ -166,22 +172,27 @@ impl Files {
         if self.busy {
             return;
         }
-        let registry = AppState::get(cx).documents.clone();
-        let documents = operation
-            .changed_path()
-            .map(|path| registry.read(cx).resident_in_path(&target, path, cx))
+        let registry = cx.try_global::<AppState>().map(|app| app.documents.clone());
+        let documents = registry
+            .as_ref()
+            .and_then(|registry| {
+                operation
+                    .changed_path()
+                    .map(|path| registry.read(cx).resident_in_path(&target, path, cx))
+            })
             .unwrap_or_default();
         let conflict = documents
             .iter()
             .any(|d| d.read(cx).saving || d.read(cx).path_busy);
-        let destination_open = if let FileOperation::Move { to, .. } = &operation {
-            !registry
-                .read(cx)
-                .resident_in_path(&target, to, cx)
-                .is_empty()
-        } else {
-            false
-        };
+        let destination_open =
+            if let (Some(registry), FileOperation::Move { to, .. }) = (&registry, &operation) {
+                !registry
+                    .read(cx)
+                    .resident_in_path(&target, to, cx)
+                    .is_empty()
+            } else {
+                false
+            };
         if conflict || destination_open {
             cx.emit(FilesEvent {
                 target,
@@ -215,9 +226,11 @@ impl Files {
         self.generation += 1;
         self.loading = false;
         self.busy = true;
-        registry.update(cx, |registry, _| {
-            lock_paths(&mut registry.mutating_paths, &target, &operation)
-        });
+        if let Some(registry) = &registry {
+            registry.update(cx, |registry, _| {
+                lock_paths(&mut registry.mutating_paths, &target, &operation)
+            });
+        }
         let cancellation = Arc::new(Cancellation::default());
         let bytes = Arc::new(AtomicU64::default());
         self.track_transfer(&operation, &cancellation, &bytes, cx);
@@ -250,12 +263,14 @@ impl Files {
                 }
                 this.transfer = None;
                 this.busy = false;
-                registry.update(cx, |registry, _| {
-                    unlock_paths(&mut registry.mutating_paths, &target, &operation)
-                });
+                if let Some(registry) = &registry {
+                    registry.update(cx, |registry, _| {
+                        unlock_paths(&mut registry.mutating_paths, &target, &operation)
+                    });
+                }
                 if result.is_ok() {
                     update_saved_paths(&target, &operation, cx);
-                    if let FileOperation::Delete(path) = &operation {
+                    if let (Some(registry), FileOperation::Delete(path)) = (&registry, &operation) {
                         let registry = registry.clone();
                         let (target, path) = (target.clone(), path.clone());
                         cx.defer(move |cx| registry.update(cx, |registry, cx| registry.emit(DocumentEvent::Deleted(target, path), cx)));
@@ -274,6 +289,16 @@ impl Files {
                                 this.expand(directory.clone(), cx);
                             }
                             if let Some(first) = result.as_ref().ok().and_then(|created| created.first()) {
+                                if !this.search.query.is_empty()
+                                    && !files::search::find(
+                                        std::slice::from_ref(first),
+                                        &this.search.query,
+                                        this.settings.show_hidden,
+                                    )
+                                    .contains(first)
+                                {
+                                    this.search.reset();
+                                }
                                 this.reveal(first.clone(), cx);
                             }
                         }
@@ -285,7 +310,6 @@ impl Files {
                 this.refresh_all(cx);
                 // A query typed during the mutation has been waiting for it.
                 this.search(cx);
-                let result = result.map(|_| ());
                 cx.emit(FilesEvent { target, operation, result, warning });
                 cx.notify();
             });
@@ -318,7 +342,9 @@ fn update_saved_paths(target: &Target, operation: &FileOperation, cx: &mut App) 
     ) {
         return;
     }
-    let store = AppState::get(cx).store.clone();
+    let Some(store) = cx.try_global::<AppState>().map(|app| app.store.clone()) else {
+        return;
+    };
     let projects = store.read(cx).state.workspace.projects.clone();
     for mut project in projects.into_iter().filter(|p| p.host == target.host) {
         if let Some(layout) = &project.layout {
@@ -387,6 +413,7 @@ mod tests {
         };
         let paste = FileOperation::Paste {
             directory: "src".into(),
+            source_host: Host::Local,
             sources: Arc::from([temporary.0.join("notes.md")]),
         };
 
@@ -427,6 +454,7 @@ mod tests {
         };
         let paste = FileOperation::Paste {
             directory: PathBuf::new(),
+            source_host: Host::Local,
             sources: Arc::from([first, source]),
         };
         let cancel = Cancellation::default();
@@ -459,6 +487,7 @@ mod tests {
             files.target = Some(worktree("/project"));
             let paste = FileOperation::Paste {
                 directory: PathBuf::new(),
+                source_host: Host::Local,
                 sources: Arc::from([]),
             };
             let cancel = Arc::new(Cancellation::default());

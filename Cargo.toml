@@ -9,7 +9,7 @@ gpui-component = { path = "vendor/gpui-component" }
 core-text = { path = "vendor/core-text" }
 
 [workspace.package]
-version = "1.0.81"
+version = "1.0.82"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/one-reply/hive"
@@ -87,7 +87,7 @@ lsp-types = "0.97"
 markdown = "1.0.0"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Targeted Unicode input for global dictation; GPUI already uses this macOS binding.
-core-graphics = { version = "0.24", default-features = false, features = ["elcapitan", "link"] }
+core-graphics = { version = "0.25", default-features = false, features = ["elcapitan", "link"] }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSData", "NSDictionary", "NSError", "NSGeometry", "NSString", "NSURL", "NSValue"] }
 # Already built for GPUI's notifications; Hive only reads its own permission.

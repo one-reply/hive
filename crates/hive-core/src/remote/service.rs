@@ -109,6 +109,18 @@ fn dispatch(
             }
             Response::Done
         }
+        Request::Paste {
+            root,
+            directory,
+            sources,
+        } => Response::Paths(files::paste_entries(
+            host,
+            &root,
+            &directory,
+            &sources,
+            cancel,
+            |_| {},
+        )?),
         Request::Definition {
             root,
             path,
@@ -264,6 +276,47 @@ mod tests {
             files::read(&Host::Local, &root, &path).unwrap().text(),
             "saved despite lost response"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn remote_paste_duplicates_entry_on_host_and_validates_returned_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "hive-remote-paste-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("existing.toml"), b"keep").unwrap();
+        let paste = Request::Paste {
+            root: root.clone(),
+            directory: PathBuf::new(),
+            sources: vec![root.join("existing.toml")],
+        };
+        let mut pasted = Vec::new();
+        serve(
+            &mut protocol::encode(&paste).unwrap().as_slice(),
+            &mut pasted,
+        )
+        .unwrap();
+        let response = protocol::decode_response::<Result<Response, Failure>>(&pasted)
+            .unwrap()
+            .ok()
+            .unwrap();
+        assert!(protocol::accepts(&paste, &response));
+        assert!(matches!(
+            &response,
+            Response::Paths(created) if created == &[PathBuf::from("existing copy.toml")]
+        ));
+        assert_eq!(fs::read(root.join("existing copy.toml")).unwrap(), b"keep");
+        for rejected in [
+            vec![],
+            vec![PathBuf::from("../outside")],
+            vec![PathBuf::from(".git/config")],
+            vec![PathBuf::from("sub/existing copy.toml")],
+        ] {
+            assert!(!protocol::accepts(&paste, &Response::Paths(rejected)));
+        }
         fs::remove_dir_all(root).unwrap();
     }
 }
