@@ -21,6 +21,10 @@ pub(super) struct Edit {
     _subscription: Subscription,
 }
 impl Edit {
+    #[cfg(test)]
+    pub(super) fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
     /// The entry being renamed in place; `None` while a new entry is named above the tree.
     pub(super) fn renaming(&self) -> Option<&Path> {
         match &self.kind {
@@ -245,6 +249,7 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_rename = None;
         let state = self.files.read(cx);
         let parent = parent.unwrap_or_else(|| {
             self.selected(cx)
@@ -267,6 +272,20 @@ impl FilesPanel {
             cx,
         );
     }
+    pub(super) fn begin_pending_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .pending_rename
+            .as_ref()
+            .filter(|path| self.tree.read(cx).index_of(&tree::key(path)).is_some())
+            .cloned()
+        else {
+            return;
+        };
+        self.pending_rename = None;
+        if self.edit.is_none() && self.files.read(cx).is_visible() {
+            self.start_edit(EditKind::Rename(path), window, cx);
+        }
+    }
     pub(super) fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(path) = self.selected(cx) {
             self.start_edit(EditKind::Rename(path), window, cx);
@@ -278,6 +297,7 @@ impl FilesPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pending_rename = None;
         let state = self.files.read(cx);
         if state.busy {
             return;

@@ -73,6 +73,14 @@ pub(super) enum Request {
         path: PathBuf,
         mutation: Mutation,
     },
+    Paste {
+        #[serde(with = "path")]
+        root: PathBuf,
+        #[serde(with = "path")]
+        directory: PathBuf,
+        #[serde(with = "path::many")]
+        sources: Vec<PathBuf>,
+    },
     Definition {
         #[serde(with = "path")]
         root: PathBuf,
@@ -89,7 +97,10 @@ impl Request {
         if let Self::Pipeline(op) = self {
             return op.mutation();
         }
-        matches!(self, Self::Save { .. } | Self::Mutate { .. })
+        matches!(
+            self,
+            Self::Save { .. } | Self::Mutate { .. } | Self::Paste { .. }
+        )
     }
 }
 
@@ -121,6 +132,7 @@ pub(super) enum Response {
     Snapshot(#[serde(with = "snapshot")] Snapshot),
     Image(String),
     Definition(Option<Definition>),
+    Paths(#[serde(with = "path::many")] Vec<PathBuf>),
     Done,
 }
 
@@ -305,6 +317,12 @@ pub(super) fn accepts(request: &Request, response: &Response) -> bool {
         (Request::Read { .. } | Request::Save { .. }, Response::Snapshot(_)) => true,
         (Request::Image { .. }, Response::Image(_)) | (Request::Mutate { .. }, Response::Done) => {
             true
+        }
+        (Request::Paste { directory, sources, .. }, Response::Paths(created)) => {
+            created.len() == sources.len()
+                && created
+                    .iter()
+                    .all(|p| relative(p) && p.parent() == Some(directory.as_path()))
         }
         (Request::Definition { .. }, Response::Definition(definition)) => definition
             .as_ref()

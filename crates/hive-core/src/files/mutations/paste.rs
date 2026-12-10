@@ -39,6 +39,28 @@ pub fn paste_name(name: &str, directory: bool, attempt: usize) -> String {
     }
 }
 
+/// Copy `sources`, absolute paths on `source_host`, into `directory` of `root` on `host`.
+pub fn paste_entries_from(
+    source_host: &Host,
+    host: &Host,
+    root: &Path,
+    directory: &Path,
+    sources: &[PathBuf],
+    cancellation: &Cancellation,
+    progress: impl FnMut(usize) + Send,
+) -> Result<Vec<PathBuf>, FileError> {
+    if source_host.is_local() {
+        return paste_entries(host, root, directory, sources, cancellation, progress);
+    }
+    if source_host == host {
+        return crate::remote::paste(host, root, directory, sources, cancellation);
+    }
+    Err(unsupported(
+        directory,
+        "files copied on an SSH host can only be pasted on the same host",
+    ))
+}
+
 /// Copy `sources`, absolute paths on this Mac, into `directory` of the selected worktree.
 ///
 /// Returns the created entries relative to `root`, in the order of `sources`. Every entry is

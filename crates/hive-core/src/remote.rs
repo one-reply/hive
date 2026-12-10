@@ -19,7 +19,9 @@ pub(crate) mod search;
 mod service;
 pub use client::definition;
 pub(crate) use client::tree;
-pub(crate) use client::{image, list_directory, list_files, mutate, read, save, search_index};
+pub(crate) use client::{
+    image, list_directory, list_files, mutate, paste, read, save, search_index,
+};
 #[cfg(feature = "desktop")]
 pub(crate) use install::ensure as ensure_helper;
 pub use install::prepare;

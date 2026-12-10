@@ -456,6 +456,44 @@ fn destination_must_be_a_folder_inside_a_local_worktree() {
 }
 
 #[test]
+fn paste_entries_from_refuses_cross_ssh_hosts_and_cancels_same_ssh_host() {
+    let paste = Paste::new();
+    let ssh_a = Host::Ssh {
+        target: "host-a".into(),
+    };
+    let ssh_b = Host::Ssh {
+        target: "host-b".into(),
+    };
+    let sources = [PathBuf::from("/srv/repo/Cargo.toml")];
+    for destination in [Host::Local, ssh_b] {
+        let error = paste_entries_from(
+            &ssh_a,
+            &destination,
+            &paste.root(),
+            Path::new(""),
+            &sources,
+            &Cancellation::default(),
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("same host"), "{error}");
+    }
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    let error = paste_entries_from(
+        &ssh_a,
+        &ssh_a,
+        Path::new("/srv/repo"),
+        Path::new(""),
+        &sources,
+        &cancelled,
+        |_| {},
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("cancelled"), "{error}");
+}
+
+#[test]
 fn streamed_folder_preserves_binary_empty_directories_and_symlinks_without_overwrite() {
     let paste = Paste::new();
     let src = paste.source("folder");

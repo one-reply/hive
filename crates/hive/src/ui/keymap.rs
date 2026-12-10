@@ -19,7 +19,7 @@ use crate::ui::editor_panel::{
     CloseFile, EDITOR_PANEL_CONTEXT, GoToSymbol, OpenFileSearch, SaveFile, SearchInFiles,
 };
 use crate::ui::files_panel::{
-    CancelFileEdit, DeleteSelectedFile, ExtendFileSelectionDown, ExtendFileSelectionUp,
+    CancelFileEdit, CopyFiles, DeleteSelectedFile, ExtendFileSelectionDown, ExtendFileSelectionUp,
     OpenSelectedFile, PasteFiles, RenameSelectedFile,
 };
 use crate::ui::git_panel::CommitChanges;
@@ -554,7 +554,14 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         action: || Box::new(DeleteSelectedFile),
     },
     Shortcut {
-        label: "Paste files copied in Finder",
+        label: "Copy files",
+        default: "cmd-c",
+        category: Category::Files,
+        context: FILES_TREE_CONTEXT,
+        action: || Box::new(CopyFiles),
+    },
+    Shortcut {
+        label: "Paste files",
         default: "cmd-v",
         category: Category::Files,
         context: FILES_TREE_CONTEXT,
@@ -853,7 +860,8 @@ mod tests {
         let tree_shortcuts = [
             "Rename file",
             "Delete file permanently",
-            "Paste files copied in Finder",
+            "Copy files",
+            "Paste files",
         ];
         let matched: Vec<_> = SHORTCUTS
             .iter()

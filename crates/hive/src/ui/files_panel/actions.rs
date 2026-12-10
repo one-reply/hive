@@ -11,6 +11,7 @@ enum EntryAction {
     Download,
     File,
     Folder,
+    Copy,
     Paste,
     Rename,
     Move,
@@ -29,6 +30,7 @@ impl EntryAction {
             EntryAction::Download => "Download to…",
             EntryAction::File => "New File…",
             EntryAction::Folder => "New Folder…",
+            EntryAction::Copy => "Copy",
             EntryAction::Paste => "Paste",
             EntryAction::Rename => "Rename…",
             EntryAction::Move => "Move to Folder…",
@@ -50,7 +52,9 @@ impl EntryAction {
             EntryAction::Paste => Lucide::ClipboardPaste,
             EntryAction::Rename => Lucide::Pencil,
             EntryAction::Move => Lucide::FolderInput,
-            EntryAction::CopyRelative | EntryAction::CopyAbsolute => Lucide::Copy,
+            EntryAction::Copy | EntryAction::CopyRelative | EntryAction::CopyAbsolute => {
+                Lucide::Copy
+            }
             EntryAction::Delete => Lucide::Trash,
         }
     }
@@ -60,6 +64,7 @@ impl EntryAction {
     fn shortcut(self) -> Option<Box<dyn Action>> {
         match self {
             EntryAction::Open => Some(Box::new(OpenSelectedFile)),
+            EntryAction::Copy => Some(Box::new(CopyFiles)),
             EntryAction::Paste => Some(Box::new(PasteFiles)),
             EntryAction::Rename => Some(Box::new(RenameSelectedFile)),
             EntryAction::Delete => Some(Box::new(DeleteSelectedFile)),
@@ -86,7 +91,7 @@ struct MenuFacts {
     changed: bool,
     local: bool,
     busy: bool,
-    copied_in_finder: bool,
+    can_paste: bool,
 }
 
 /// One menu line and whether it can run right now.
@@ -131,12 +136,13 @@ fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
     let mut edit = Vec::new();
     let mut remove = Vec::new();
     if on_disk {
-        add.extend([change(EntryAction::File), change(EntryAction::Folder)]);
-        if facts.copied_in_finder {
-            add.push(Line {
-                action: EntryAction::Paste,
-                enabled: !facts.busy,
-            });
+        add.extend([
+            change(EntryAction::File),
+            change(EntryAction::Folder),
+            ready(EntryAction::Copy),
+        ]);
+        if facts.can_paste {
+            add.push(change(EntryAction::Paste));
         }
         edit.extend([change(EntryAction::Rename), change(EntryAction::Move)]);
         remove.push(change(EntryAction::Delete));
@@ -164,7 +170,8 @@ pub(super) fn menu(
         Some(entry) if entry.directory => Subject::Folder,
         Some(_) => Subject::File,
     };
-    let local = files.target().is_some_and(|target| target.host.is_local());
+    let target = files.target();
+    let local = target.is_some_and(|target| target.host.is_local());
     let facts = MenuFacts {
         subject,
         changed: files
@@ -173,8 +180,8 @@ pub(super) fn menu(
             .is_some_and(|d| d.staged.is_some() || d.unstaged.is_some()),
         local,
         busy: files.busy,
-        copied_in_finder: matches!(subject, Subject::File | Subject::Folder)
-            && !pasting::copied_paths(cx).is_empty(),
+        can_paste: matches!(subject, Subject::File | Subject::Folder)
+            && target.is_some_and(|target| pasting::copied_for(&target.host, cx).is_some()),
     };
     for (ix, group) in lines(facts).into_iter().enumerate() {
         if ix > 0 {
@@ -223,18 +230,18 @@ impl FilesPanel {
             EntryAction::Rename => self.start_edit(editing::EditKind::Rename(path), window, cx),
             EntryAction::Move => self.move_picker(path, window, cx),
             EntryAction::Delete => self.confirm_delete(path, window, cx),
+            EntryAction::Copy => self.copy_paths(vec![path], cx),
             EntryAction::File | EntryAction::Folder | EntryAction::Paste => {
                 let is_folder = self
                     .files
                     .read(cx)
                     .entry(&path)
                     .is_some_and(|e| e.directory);
-                let folder = pasting::folder_for(&path, is_folder);
                 match action {
-                    EntryAction::Paste => self.paste_clipboard(folder, window, cx),
+                    EntryAction::Paste => self.paste_clipboard_at(&path, is_folder, window, cx),
                     action => self.new_entry(
                         matches!(action, EntryAction::Folder),
-                        Some(folder),
+                        Some(pasting::folder_for(&path, is_folder)),
                         window,
                         cx,
                     ),
@@ -383,7 +390,7 @@ mod menu_tests {
             changed: false,
             local: true,
             busy: false,
-            copied_in_finder: false,
+            can_paste: false,
         }
     }
 
@@ -407,7 +414,7 @@ mod menu_tests {
             actions(facts(Subject::Folder)),
             [
                 vec![FindInFolder, Reveal],
-                vec![File, Folder],
+                vec![File, Folder, Copy],
                 vec![Rename, Move],
                 vec![CopyRelative, CopyAbsolute],
                 vec![Delete],
@@ -427,14 +434,14 @@ mod menu_tests {
     }
 
     #[test]
-    fn paste_appears_only_with_files_copied_in_finder() {
+    fn paste_appears_only_with_copied_files() {
         let folder = facts(Subject::Folder);
         assert_eq!(line(folder, Paste), None);
         let copied = MenuFacts {
-            copied_in_finder: true,
+            can_paste: true,
             ..folder
         };
-        assert_eq!(actions(copied)[1], [File, Folder, Paste]);
+        assert_eq!(actions(copied)[1], [File, Folder, Copy, Paste]);
         assert_eq!(
             line(copied, Paste),
             Some(Line {
@@ -448,7 +455,7 @@ mod menu_tests {
     fn ssh_offers_transfer_in_both_directions() {
         let remote = MenuFacts {
             local: false,
-            copied_in_finder: true,
+            can_paste: true,
             ..facts(Subject::Folder)
         };
         assert!(line(remote, FindInFolder).is_some());
@@ -461,7 +468,7 @@ mod menu_tests {
     fn a_running_operation_dims_changes_but_keeps_them() {
         let busy = MenuFacts {
             busy: true,
-            copied_in_finder: true,
+            can_paste: true,
             ..facts(Subject::File)
         };
         for action in [File, Folder, Paste, Rename, Move, Delete] {
@@ -471,7 +478,7 @@ mod menu_tests {
                 "{action:?}"
             );
         }
-        for action in [Open, Reveal, CopyRelative, CopyAbsolute] {
+        for action in [Open, Reveal, Copy, CopyRelative, CopyAbsolute] {
             assert_eq!(
                 line(busy, action).map(|l| l.enabled),
                 Some(true),
@@ -484,7 +491,7 @@ mod menu_tests {
     fn a_deleted_entry_offers_its_changes_and_paths_only() {
         let missing = MenuFacts {
             changed: true,
-            copied_in_finder: true,
+            can_paste: true,
             ..facts(Subject::Missing)
         };
         assert_eq!(
@@ -516,7 +523,7 @@ mod menu_tests {
                     changed: bits & 1 != 0,
                     local: bits & 2 != 0,
                     busy: bits & 4 != 0,
-                    copied_in_finder: bits & 8 != 0,
+                    can_paste: bits & 8 != 0,
                 };
                 let groups = actions(facts);
                 assert!(groups.iter().all(|g| !g.is_empty()), "{facts:?}");
