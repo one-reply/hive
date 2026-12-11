@@ -34,6 +34,16 @@ impl RemoteRun {
     }
 }
 
+/// Outside the final gates a preview reads live files, even if an earlier review pinned trees.
+fn same_immutable_review(before: &Run, after: &Run) -> bool {
+    matches!(before.phase(), Phase::Acceptance | Phase::Accepted)
+        && before.phase() == after.phase()
+        && !before.review_trees().is_empty()
+        && before.review_trees() == after.review_trees()
+        && before.feedback_trees() == after.feedback_trees()
+        && before.lanes() == after.lanes()
+}
+
 impl Pipelines {
     pub(super) fn poll_remote(cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async |this, cx| {
@@ -160,7 +170,9 @@ impl Pipelines {
         if host.is_local() {
             if matches!(
                 decision,
-                Decision::AddComment(..) | Decision::RemoveComment(..)
+                Decision::AddComment(..)
+                    | Decision::RemoveComment(..)
+                    | Decision::SetReviewMinutes(..)
             ) {
                 return self.store.update(cx, |s, cx| {
                     s.try_edit_pipelines(cx, |lib| {
@@ -213,7 +225,12 @@ impl Pipelines {
         .detach();
     }
 
-    fn apply_remote(&mut self, id: u64, result: Result<Snapshot, String>, cx: &mut Context<Self>) {
+    pub(super) fn apply_remote(
+        &mut self,
+        id: u64,
+        result: Result<Snapshot, String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.stopped {
             return;
         }
@@ -231,7 +248,6 @@ impl Pipelines {
                 Err("The SSH checkpoint belongs to a different run.".into())
             }
         });
-        let changed = result.as_ref().is_ok_and(|s| &s.run != current);
         let state = self.remote.entry(id).or_default();
         let snapshot = match result {
             Ok(s) if state.revision.is_some_and(|r| s.revision < r) => return,
@@ -246,6 +262,8 @@ impl Pipelines {
                 return;
             }
         };
+        let changed = &snapshot.run != current;
+        let clear_review = changed && !same_immutable_review(current, &snapshot.run);
         let notify = changed
             || state.revision != Some(snapshot.revision)
             || state.error != snapshot.error
@@ -256,8 +274,10 @@ impl Pipelines {
         state.sessions = snapshot.sessions;
         self.live
             .retain(|t, _| t.run != id || state.sessions.iter().any(|(present, _)| present == t));
-        if changed {
+        if clear_review {
             self.clear_review(id, cx);
+        }
+        if changed {
             self.store.update(cx, |store, cx| {
                 store.edit_pipelines(cx, |lib| {
                     if let Some(run) = lib.runs.iter_mut().find(|r| r.id() == id) {

@@ -105,6 +105,12 @@ pub struct Run {
     /// Observed stage intervals; older runs contain only their handoff history.
     #[serde(default, deserialize_with = "crate::state::lenient::elements")]
     pub(super) timings: Vec<StageTiming>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "timing::read_decisions"
+    )]
+    pub(crate) review_decisions: Vec<ReviewDecision>,
     /// Open findings for the most recent review.
     pub(super) findings: Vec<Finding>,
     /// Most recent QA command results.
@@ -230,6 +236,7 @@ impl Run {
             regression: None,
             history: vec![],
             timings: vec![],
+            review_decisions: vec![],
             reports: vec![],
             findings: vec![],
             commands: vec![],

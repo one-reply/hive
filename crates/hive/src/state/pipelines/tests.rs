@@ -1172,6 +1172,38 @@ fn line_comment(tree: &str) -> hive_core::git::review_notes::Note {
 }
 
 #[gpui::test]
+fn logging_review_minutes_during_rework_preserves_the_pending_repair(cx: &mut TestAppContext) {
+    use hive_core::remote::pipelines::Decision;
+
+    recovering(cx).update(cx, |p, cx| {
+        p.store.update(cx, |s, _| {
+            let run = &mut s.state.pipelines.runs[0];
+            *run = reviewed(run, Phase::Acceptance, &"a".repeat(40));
+            run.record_stage(None, 1);
+            run.request_changes("Restore the draft").unwrap();
+            run.record_stage(Some(Phase::Acceptance), 2);
+        });
+        let run = p.run(42, cx).unwrap();
+        let decision = run.review_decisions()[0].id;
+        let repair = run.pending();
+        p.stop_for(
+            42,
+            super::runtime::Failure::Step("Repair interrupted".into()),
+            cx,
+        );
+        let generation = p.runtime(42).unwrap().generation;
+
+        p.decide(42, Decision::SetReviewMinutes(decision, Some(3)), cx)
+            .unwrap();
+        let run = p.run(42, cx).unwrap();
+        assert_eq!(run.review_decisions()[0].attention_minutes, Some(3));
+        assert_eq!(run.pending(), repair);
+        assert_eq!(p.runtime(42).unwrap().generation, generation);
+        assert_eq!(p.error(42), Some("Repair interrupted"));
+    });
+}
+
+#[gpui::test]
 fn acceptance_waits_until_queued_line_comments_are_sent_or_removed(cx: &mut TestAppContext) {
     let pipelines = recovering(cx);
     pipelines.update(cx, |p, cx| {

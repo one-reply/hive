@@ -141,6 +141,8 @@ pub enum Decision {
     SendComments(usize, String, Vec<Note>),
     /// Accept after verifying the actual worktree revision still matches.
     Accept,
+    /// Set or clear whole minutes of review effort on an already recorded decision.
+    SetReviewMinutes(u64, Option<u32>),
     /// Interrupt the run and its host-owned attempts.
     Cancel,
     /// Restart interrupted work with new attempt tickets.
@@ -176,6 +178,7 @@ impl Decision {
             Self::RemoveComment(lane, tree, note) => run.remove_comment(&(lane, tree, note)),
             Self::SendComments(lane, tree, batch) => run.submit_comments(lane, &tree, &batch)?,
             Self::Accept => run.accept()?,
+            Self::SetReviewMinutes(id, minutes) => run.set_review_minutes(id, minutes)?,
             Self::Cancel => run.cancel()?,
             Self::Publish(..) | Self::Retry => {
                 return Err("This action requires the pipeline executor.".into());

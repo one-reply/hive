@@ -47,7 +47,7 @@ pub use stock::ReviewKind;
 #[cfg(feature = "desktop")]
 pub(crate) use stock::link_stock_prompts;
 pub(crate) use stock::stock_prompts;
-pub use timing::now_ms;
+pub use timing::{ReviewDecision, ReviewOutcome, now_ms};
 
 /// Invalid pipeline input or an operation inconsistent with the current checkpoint.
 #[derive(Debug, thiserror::Error)]

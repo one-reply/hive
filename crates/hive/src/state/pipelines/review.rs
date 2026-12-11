@@ -284,6 +284,63 @@ impl Pipelines {
 mod tests {
     use gpui_kit as gpui;
     use gpui_kit::TestAppContext;
+    use hive_core::{host::Host, pipeline::Run, remote::pipelines::Snapshot};
+
+    #[gpui::test]
+    fn editing_previous_review_effort_preserves_the_current_immutable_remote_diff(
+        cx: &mut TestAppContext,
+    ) {
+        let pipelines = super::super::tests::recovering(cx);
+        pipelines.update(cx, |p, cx| {
+            let ready = |run: &Run, tree: &str| {
+                let mut saved = serde_json::to_value(run).unwrap();
+                saved["phase"] = "acceptance".into();
+                saved["review_trees"] = serde_json::json!([tree.repeat(40)]);
+                serde_json::from_value::<Run>(saved).unwrap()
+            };
+            let mut first = ready(p.run(42, cx).unwrap(), "a").on_host(Host::Ssh {
+                target: "build".into(),
+            });
+            first.request_changes("Restore draft").unwrap();
+            let mut current = ready(&first, "b");
+            p.store
+                .update(cx, |s, _| s.state.pipelines.runs[0] = current.clone());
+            let review = p.open_review(42, cx);
+            review.update(cx, |r, _| {
+                r.repos = Some(Ok(vec![]));
+                r.patch = Some((0, "draft.rs".into(), Ok(vec![])));
+            });
+            let snapshot = |revision, run| {
+                Ok(Snapshot {
+                    revision,
+                    run,
+                    error: None,
+                    sessions: vec![],
+                })
+            };
+            let id = current.review_decisions()[0].id;
+            current.set_review_minutes(id, Some(4)).unwrap();
+            p.apply_remote(42, snapshot(2, current.clone()), cx);
+            assert_eq!(
+                p.run(42, cx).unwrap().review_decisions()[0].attention_minutes,
+                Some(4)
+            );
+            assert!(review.read(cx).repos().is_some_and(Result::is_ok));
+            assert_eq!(review.read(cx).patch().unwrap().1, "draft.rs");
+
+            p.apply_remote(42, snapshot(3, ready(&current, "c")), cx);
+            assert!(review.read(cx).repos().is_none());
+            assert!(review.read(cx).patch().is_none());
+
+            let mut developing = ready(&current, "c");
+            developing.request_changes("Recheck restart").unwrap();
+            p.apply_remote(42, snapshot(4, developing.clone()), cx);
+            review.update(cx, |r, _| r.repos = Some(Ok(vec![])));
+            developing.set_review_minutes(id, Some(5)).unwrap();
+            p.apply_remote(42, snapshot(5, developing), cx);
+            assert!(review.read(cx).repos().is_none());
+        });
+    }
 
     #[gpui::test]
     fn only_the_last_view_releases_the_review_and_late_reads_cannot_restore_it(

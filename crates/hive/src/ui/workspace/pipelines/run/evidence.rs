@@ -326,7 +326,10 @@ impl RunView {
         tab_body(list)
     }
     pub(super) fn activity(&self, r: &Run, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = v_flex().gap(LIST_GAP).child(heading("Activity"));
+        let mut list = v_flex()
+            .gap(LIST_GAP)
+            .children(self.review_decisions(r, w, cx))
+            .child(heading("Activity"));
         if r.history().is_empty() {
             list = list.child(subtle("No handoffs have been recorded yet.", cx).py_3());
         }

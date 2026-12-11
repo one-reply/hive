@@ -55,6 +55,7 @@ impl Run {
             self.lanes[lane].name
         );
         self.history.push(self.feedback.clone());
+        self.record_review_decision(ReviewOutcome::ChangesRequested);
         self.review_brief.clone_from(&self.feedback);
         self.briefs = vec![(lane, self.feedback.clone())];
         self.develop([lane]);
@@ -95,6 +96,7 @@ impl Run {
         self.comments
             .retain(|(lane, tree, _)| reviewed.get(*lane) != Some(tree));
         self.history.push(self.feedback.clone());
+        self.record_review_decision(ReviewOutcome::ChangesRequested);
         // The user read these notes at acceptance and may be referring to them.
         if !self.notes.is_empty() {
             self.feedback.push_str(

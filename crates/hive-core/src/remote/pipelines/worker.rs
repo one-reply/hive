@@ -116,8 +116,11 @@ pub(in crate::remote) fn handle(operation: Operation) -> Result<Reply, String> {
             decision,
         } => {
             let journal = Journal::at(id)?;
+            let metadata_only = matches!(decision, Decision::SetReviewMinutes(..));
             actions::decide(&journal, revision, decision)?;
-            kick(id)?;
+            if !metadata_only {
+                kick(id)?;
+            }
             snapshot(&journal)
         }
         Operation::Publication { id, lane } => {
@@ -209,7 +212,7 @@ fn drive(journal: &Journal) -> Result<(), String> {
 
 fn drive_locked(journal: &Journal) -> Result<(), String> {
     loop {
-        let record = journal.read()?;
+        let mut record = journal.read()?;
         if !record.closing.is_empty() {
             for id in &record.closing {
                 sessions::stop(id)?;
@@ -242,6 +245,11 @@ fn drive_locked(journal: &Journal) -> Result<(), String> {
         }
         let result = advance(journal, &record);
         let dispatch = journal.edit(|r| {
+            // Editing past review effort while a check runs leaves its result valid.
+            record
+                .run
+                .review_decisions
+                .clone_from(&r.run.review_decisions);
             let current = r.run == record.run && r.intent.as_deref() == Some("advance");
             // Worktree registration survives a cancellation that arrives while Git is returning.
             if let Ok(Work::Prepared(members, path)) = &result {

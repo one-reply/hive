@@ -168,18 +168,9 @@ impl DiffPanel {
                         .ok_text(ok_text(local, chosen))
                         .show_cancel(true)
                         .on_ok(move |_, window, cx| {
-                            let prompt = input.read(cx).value().to_string();
-                            let chosen = select.read(cx).selected_value().copied();
-                            if send(prompt, chosen, &target, &agents, window, cx) {
-                                return true;
-                            }
-                            unavailable.set(true);
-                            let choices = recipients(agents.read(cx), &target);
-                            select.update(cx, |select, cx| {
-                                select.set_items(SearchableVec::new(choices), window, cx);
-                                select.set_selected_index(None, window, cx);
-                            });
-                            false
+                            let sent = send(&input, &select, &target, &agents, window, cx);
+                            unavailable.set(!sent);
+                            sent
                         }),
                 )
         });
@@ -197,17 +188,24 @@ fn ok_text(local: bool, chosen: bool) -> &'static str {
 /// A local agent gets the draft pasted, not submitted; an agent on an SSH host cannot be
 /// typed into from here, so the draft is copied and its pane shown.
 fn send(
-    prompt: String,
-    chosen: Option<(EntityId, AgentKind)>,
+    input: &Entity<TextareaState>,
+    select: &Entity<SelectState<SearchableVec<Recipient>>>,
     target: &Target,
     agents: &Entity<Agents>,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {
+    let prompt = input.read(cx).value().to_string();
+    let chosen = select.read(cx).selected_value().copied();
     if let Some((id, kind)) = chosen.filter(|_| target.host.is_local()) {
         if !agents.update(cx, |agents, cx| {
             agents.prepare_review_draft(target, id, kind, prompt, cx)
         }) {
+            let choices = recipients(agents.read(cx), target);
+            select.update(cx, |select, cx| {
+                select.set_items(SearchableVec::new(choices), window, cx);
+                select.set_selected_index(None, window, cx);
+            });
             return false;
         }
     } else {
@@ -224,7 +222,52 @@ fn send(
 
 #[cfg(test)]
 mod tests {
-    use super::ok_text;
+    use super::{
+        Agents, IndexPath, Recipient, SearchableVec, SelectState, TextareaState, ok_text, send,
+    };
+    use crate::ui::destructive::testing::window;
+    use gpui_kit as gpui;
+    use gpui_kit::{AppContext as _, ClipboardItem, TestAppContext};
+    use hive_core::{agent::AgentKind, host::Host, projects::Target};
+
+    #[gpui::test]
+    fn a_closed_recipient_keeps_the_edited_feedback_available_to_copy(cx: &mut TestAppContext) {
+        let cx = window(cx);
+        cx.update(|window, cx| {
+            let target = Target {
+                host: Host::Local,
+                project: "/fixture".into(),
+                path: "/fixture/worktree".into(),
+            };
+            let agents = cx.new(|cx| Agents::new(None, cx));
+            let session = cx.new(|_| ());
+            let choices = SearchableVec::new(vec![Recipient {
+                id: (session.entity_id(), AgentKind::Codex),
+                label: "Codex".into(),
+            }]);
+            let select =
+                cx.new(|cx| SelectState::new(choices, Some(IndexPath::default()), window, cx));
+            let input = cx.new(|cx| TextareaState::new(window, cx).default_value("original note"));
+            let edited = "edited by the reviewer\nwith a second line";
+            input.update(cx, |input, cx| input.set_value(edited, window, cx));
+            drop(session);
+            cx.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
+
+            assert!(!send(&input, &select, &target, &agents, window, cx));
+            assert!(select.read(cx).selected_value().is_none());
+            assert_eq!(input.read(cx).value().as_ref(), edited);
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some("existing clipboard")
+            );
+
+            assert!(send(&input, &select, &target, &agents, window, cx));
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().as_deref(),
+                Some(edited)
+            );
+        });
+    }
 
     #[test]
     fn only_a_chosen_local_agent_gets_the_draft_pasted() {

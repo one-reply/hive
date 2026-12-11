@@ -85,6 +85,7 @@ Open **Pipelines** from the status bar and choose a recipe. A recipe sets the ag
 - Open a live agent session from **Timeline**. In **Checks**, follow a local check’s output or skip a running required check. The run records that it was skipped.
 - New review steps allow one automatic repair round by default. When Hive asks for a decision, choose which findings to fix, add a note for the agent, or dismiss a finding. **Since your feedback** shows what changed in the next review.
 - Review a passing test, manual observation, or recorded exception for each acceptance criterion. After you accept, commit and push in the task worktree. Hive checks that the published commit matches the review before creating a pull or merge request for each branch.
+- Open **Review decisions** to see how long each acceptance round took. Choose **Log review time** to record the minutes you spent reviewing, including checks you performed outside Hive.
 
 **Test a running app.** Use **Test only** with the local **Exploratory test** or **Release QA** recipe and describe the app or URL to test. Release QA includes functional, edge-case, accessibility, and layout checks. Inspect the evidence in **Results**, rerun scenarios, or start a code-change run from a finding. Both recipes collect findings into CSV and Markdown bug reports.
 

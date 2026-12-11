@@ -33,6 +33,9 @@ pub(super) fn decide(journal: &Journal, revision: u64, decision: Decision) -> Re
         if r.revision != revision {
             return Err("The remote run changed. Refresh before deciding.".into());
         }
+        if matches!(decision, Decision::SetReviewMinutes(..)) {
+            return decision.apply_edit(&mut r.run);
+        }
         let before = r.run.phase();
         if checks_revision && actual.as_deref() != r.run.review_revision() {
             r.run.recheck()?;
