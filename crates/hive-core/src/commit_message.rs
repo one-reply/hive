@@ -226,15 +226,19 @@ pub(crate) fn message(text: String) -> Result<String, Error> {
 }
 
 /// Blocking: capture staged context, generate, then reject a stale index/HEAD before returning.
-/// Cancellation is shared with the owning Git entity and checked by the CLI supervisor.
+///
+/// When `previous` is non-empty after trimming, the prompt asks for a fresh commit message that
+/// replaces that draft instead of continuing, appending to, or repeating it. Cancellation is
+/// shared with the owning Git entity and checked by the CLI supervisor.
 pub fn generate(
     host: &Host,
     cwd: &Path,
     recipe: &Recipe,
+    previous: &str,
     cancelled: &cli::Cancellation,
 ) -> Result<String, Error> {
     let context = git::commit_context::Context::read(host, cwd)?;
-    let prompt = prompt::render(recipe.prompt(), &context)?;
+    let prompt = prompt::render(recipe.prompt(), &context, previous)?;
     if cancelled.is_cancelled() {
         return Err(Error::Invalid("Generation cancelled."));
     }

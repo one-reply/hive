@@ -118,10 +118,23 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
+        let (draft_target, initial_draft) = {
+            let state = git.read(cx);
+            let target = state.target.clone();
+            let draft = target
+                .as_ref()
+                .map(|t| state.draft(t).to_string())
+                .unwrap_or_default();
+            (target, draft)
+        };
         let message = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let mut state = TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder("Commit message")
+                .placeholder("Commit message");
+            if !initial_draft.is_empty() {
+                state.set_value(initial_draft, window, cx);
+            }
+            state
         });
         let subscriptions = vec![
             // The store saves on every layout and cursor change; the panel draws one setting.
@@ -174,7 +187,6 @@ impl GitPanel {
                 }
             }),
         ];
-        let draft_target = git.read(cx).target.clone();
         Self {
             git,
             active_file: None,

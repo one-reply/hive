@@ -9,18 +9,20 @@ impl Git {
             return;
         };
         let (host, path) = (target.host.clone(), target.path.clone());
-        self.generate(target, cx, move |cancellation| {
-            commit_message::generate(&host, &path, &recipe, cancellation)
+        self.generate(target, cx, move |previous, cancellation| {
+            commit_message::generate(&host, &path, &recipe, previous, cancellation)
         });
     }
 
     /// Runs `generator` off the foreground thread as the generation of `target`, unless the
     /// worktree is busy. Its message replaces the draft; its error is shown and keeps it.
-    fn generate(
+    pub(crate) fn generate(
         &mut self,
         target: Target,
         cx: &mut Context<Self>,
-        generator: impl FnOnce(&Cancellation) -> Result<String, commit_message::Error> + Send + 'static,
+        generator: impl FnOnce(&str, &Cancellation) -> Result<String, commit_message::Error>
+        + Send
+        + 'static,
     ) {
         if self.is_busy_at(&target) {
             return;
@@ -29,6 +31,7 @@ impl Git {
         self.loading = false;
         self.error = None;
         self.failures.remove(&target);
+        let previous = self.draft(&target).to_owned();
         let cancellation = Arc::new(Cancellation::default());
         self.generations
             .insert(target.clone(), cancellation.clone());
@@ -36,7 +39,7 @@ impl Git {
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { generator(&cancellation) })
+                .spawn(async move { generator(&previous, &cancellation) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.operations.remove(&target);
@@ -126,7 +129,7 @@ mod tests {
             git.target = Some(target.clone());
             git.set_draft(target.clone(), "my own words".into(), cx);
             // What a generator answers when it is asked too late to notice the stop.
-            git.generate(target.clone(), cx, |_| Ok("generated text".into()));
+            git.generate(target.clone(), cx, |_, _| Ok("generated text".into()));
             assert!(git.is_generating() && git.is_busy());
             assert!(git.can_stop(), "a generation offers Stop");
             // The field is locked while the message is being written.
@@ -150,7 +153,10 @@ mod tests {
             assert_eq!(git.draft(&target), "my own words");
             assert!(!git.needs_verification());
             // The worktree takes the next generation at once.
-            git.generate(target.clone(), cx, |_| Ok("second attempt".into()));
+            git.generate(target.clone(), cx, |previous, _| {
+                assert_eq!(previous, "my own words");
+                Ok("second attempt".into())
+            });
             assert!(git.is_generating());
         });
         cx.run_until_parked();
@@ -171,7 +177,7 @@ mod tests {
         git.update(cx, |git, cx| {
             git.target = Some(target.clone());
             git.set_draft(target.clone(), "my own words".into(), cx);
-            git.generate(target.clone(), cx, |_| {
+            git.generate(target.clone(), cx, |_, _| {
                 Err(Error::Invalid("The generator returned nothing."))
             });
         });
