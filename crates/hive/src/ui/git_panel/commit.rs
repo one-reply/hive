@@ -16,16 +16,22 @@ const AI_BUTTON_RIGHT: Pixels = px(14.);
 const MESSAGE_TRAILING_ROOM: Pixels = px(42.);
 
 impl GitPanel {
-    fn generate_message(&self, cx: &mut Context<Self>) {
-        let git = self.git.read(cx);
-        if git.is_busy()
-            || git
-                .status
-                .as_ref()
-                .is_none_or(|s| s.has_conflicts() || staged_count(s) == 0)
-        {
-            return;
-        }
+    pub(super) fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = {
+            let git = self.git.read(cx);
+            if git.is_busy()
+                || git
+                    .status
+                    .as_ref()
+                    .is_none_or(|s| s.has_conflicts() || staged_count(s) == 0)
+            {
+                return;
+            }
+            let Some(target) = git.target.clone() else {
+                return;
+            };
+            target
+        };
         let recipe = AppState::get(cx)
             .store
             .read(cx)
@@ -37,8 +43,25 @@ impl GitPanel {
             crate::ui::settings::open_git(cx);
             return;
         }
+        // Clicking the button leaves focus in the textarea; end any uncommitted IME mark and
+        // capture what is shown so regeneration replaces it cleanly (or restores it on Stop).
+        self.sync_message_draft(target, window, cx);
         self.git
             .update(cx, |git, cx| git.generate_message(recipe, cx));
+    }
+
+    pub(in crate::ui::git_panel) fn sync_message_draft(
+        &self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.message.update(cx, |message, cx| {
+            gpui_kit::EntityInputHandler::unmark_text(message, window, cx);
+            message.value().to_string()
+        });
+        self.git
+            .update(cx, |git, cx| git.set_draft(target, current, cx));
     }
 
     pub(super) fn footer(
@@ -94,7 +117,9 @@ impl GitPanel {
                                 } else {
                                     "Generate a new commit message · configure in Git settings"
                                 })
-                                .on_click(cx.listener(|this, _, _, cx| this.generate_message(cx)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_message(window, cx)
+                                }))
                                 .smooth_hover(ButtonLook::Ghost, &generate_hover, cx),
                         ),
                     ),

@@ -190,3 +190,135 @@ fn the_actions_menu_closes_when_a_mutation_starts(cx: &mut TestAppContext) {
     toggle_menu(&panel, cx);
     assert!(!menu_is_open(&panel, cx));
 }
+
+#[gpui::test]
+fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAppContext) {
+    use gpui_kit::{EntityInputHandler as _, Focusable as _, base::Root};
+    use hive_core::git::status::{Change, FileChange, Status};
+
+    cx.update(gpui_kit::init);
+    let shown = worktree("/unused/project");
+    let store = cx.new(|cx| {
+        Store::new(
+            Err(StateError::Io {
+                operation: "test",
+                path: "/unused".into(),
+                source: std::io::Error::other("persistence disabled for test"),
+            }),
+            hive_core::state::Access::Held,
+            cx,
+        )
+    });
+    let projects = cx.new(|cx| Projects::new(&store, cx));
+    let git = cx.new(|cx| Git::new(projects.clone(), cx));
+    let requests = cx.new(|cx| PullRequests::new(projects, git.clone(), cx));
+    // Let the empty project scan finish before setting the shown worktree.
+    cx.run_until_parked();
+    let mut panel_handle = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        git.update(cx, |git, cx| {
+            git.target = Some(shown.clone());
+            git.status = Some(Status {
+                branch: Some("main".into()),
+                files: vec![FileChange {
+                    path: "src/lib.rs".into(),
+                    old_path: None,
+                    staged: Some(Change::Modified),
+                    unstaged: None,
+                    submodule: false,
+                    conflict: None,
+                    staged_stats: None,
+                    unstaged_stats: None,
+                }],
+                ..Status::default()
+            });
+            git.set_draft(shown.clone(), "initial draft".into(), cx);
+        });
+        let panel = cx.new(|cx| GitPanel::over(git.clone(), store, requests, window, cx));
+        panel_handle = Some(panel.clone());
+        Root::new(panel, window, cx)
+    });
+    let panel = panel_handle.unwrap();
+    let message = panel.read_with(cx, |panel, _| panel.message.clone());
+
+    // A panel opened over an existing draft shows it right away.
+    assert_eq!(
+        message.read_with(cx, |message, _| message.value().to_string()),
+        "initial draft"
+    );
+
+    // Focus the textarea, type text with the caret at the end, and leave an IME mark active.
+    cx.update(|window, cx| {
+        window.activate_window();
+        message.focus_handle(cx).focus(window, cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.update(|window, cx| {
+        message.update(cx, |message, cx| {
+            message.set_value(
+                "perf(checkout): start loading payment form sooner",
+                window,
+                cx,
+            );
+            let end = message.value().len();
+            message.set_selected_range(end..end, cx);
+            message.replace_and_mark_text_in_range(None, "…", None, window, cx);
+        });
+        window.draw(cx).clear(cx);
+    });
+
+    cx.update(|window, cx| {
+        let target = shown.clone();
+        panel.update(cx, |panel, cx| {
+            panel.sync_message_draft(target.clone(), window, cx);
+            panel.git.update(cx, |git, cx| {
+                git.generate(target, cx, move |previous, _| {
+                    assert_eq!(
+                        previous,
+                        "perf(checkout): start loading payment form sooner…"
+                    );
+                    Ok("feat(checkout): preload the payment form on modal open\n\nWarm the SDK connection before checkout.".into())
+                });
+            });
+        });
+        assert!(git.read(cx).is_generating());
+        // Draw while generating (textarea is disabled while focused).
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        message.update(cx, |message, cx| {
+            assert_eq!(
+                message.value().as_ref(),
+                "feat(checkout): preload the payment form on modal open\n\nWarm the SDK connection before checkout."
+            );
+            assert_eq!(message.selected_range(), 0..0);
+            assert!(message.marked_text_range(window, cx).is_none());
+        });
+    });
+
+    // Place the caret in the middle of the first message and regenerate a second time.
+    cx.update(|window, cx| {
+        message.update(cx, |message, cx| {
+            message.set_selected_range(14..14, cx);
+        });
+        let target = shown.clone();
+        panel.update(cx, |panel, cx| {
+            panel.sync_message_draft(target.clone(), window, cx);
+        });
+        git.update(cx, |git, cx| {
+            git.generate(target, cx, |previous, _| {
+                assert!(previous.starts_with("feat(checkout): preload the payment form"));
+                Ok("refactor(checkout): initialize payment form earlier".into())
+            });
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    assert_eq!(
+        message.read_with(cx, |message, _| message.value().to_string()),
+        "refactor(checkout): initialize payment form earlier"
+    );
+}

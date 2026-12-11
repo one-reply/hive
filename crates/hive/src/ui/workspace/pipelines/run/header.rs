@@ -116,6 +116,19 @@ impl RunView {
                 ));
             }
         }
+        if self.tab != RunTab::Activity && !run.review_decisions().is_empty() {
+            meta = meta.child(button(
+                "show-review-decisions",
+                "Review decisions",
+                ButtonLook::Ghost,
+                w,
+                cx,
+                |view, _, cx| {
+                    view.tab = RunTab::Activity;
+                    cx.notify();
+                },
+            ));
+        }
         top = top.child(meta);
         if !stopped {
             top = top.children(self.checkpoint_actions(run, sessions, w, cx));

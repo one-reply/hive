@@ -322,6 +322,7 @@ fn targeted_feedback_preserves_the_base_and_runs_all_required_checks_after_one_r
     report(&mut run, review(vec![]));
     report(&mut run, review(vec![]));
     assert!(run.request_lane_changes(1, &trees[0], "stale").is_err());
+    assert!(run.review_decisions().is_empty());
     use crate::git::{
         diff::DiffSource,
         review_notes::{Line, Note},
@@ -340,6 +341,11 @@ fn targeted_feedback_preserves_the_base_and_runs_all_required_checks_after_one_r
         .unwrap();
     run = serde_json::from_value(serde_json::to_value(&run).unwrap()).unwrap();
     run.submit_comments(1, &trees[1], &notes).unwrap();
+    assert_eq!(run.review_decisions().len(), 1);
+    assert_eq!(
+        run.review_decisions()[0].outcome,
+        ReviewOutcome::ChangesRequested
+    );
     assert_eq!(run.comments().len(), 1);
     assert_eq!(run.comments()[0].0, 0);
     assert_eq!(run.pending().len(), 1);
@@ -1068,6 +1074,9 @@ fn acceptance_distinguishes_claims_named_tests_and_human_decisions_on_the_same_r
         )
         .is_err()
     );
+    assert!(run.accept().is_err());
+    assert!(run.verify_criterion(0, "Restore draft", "old").is_err());
+    assert!(run.review_decisions().is_empty());
     run.verify_criterion(0, "Restore draft", "v1").unwrap();
     let prompt = run.prompt(&run.pending()[0]).unwrap();
     assert!(prompt.contains("Recheck this acceptance criterion in lane 0: Restore draft"));
@@ -1082,8 +1091,65 @@ fn acceptance_distinguishes_claims_named_tests_and_human_decisions_on_the_same_r
     .unwrap();
     assert!(run.can_accept().is_ok());
     run.recheck().unwrap();
+    assert_eq!(run.review_decisions().len(), 1);
+    assert_eq!(
+        run.review_decisions()[0].outcome,
+        ReviewOutcome::ReturnedToQa
+    );
     assert!(!run.criterion_source(0, "Restore draft").closes());
     assert!(!run.criterion_source(0, "Reject expired sessions").closes());
+}
+
+#[test]
+fn reported_effort_survives_reload_and_stays_with_its_original_decision() {
+    let mut run = run_with(&["/api"], 3);
+    run.start_direct("Restore draft").unwrap();
+    for pass in ["first", "second"] {
+        report(&mut run, developed());
+        run.record_review_revision(pass.into()).unwrap();
+        report(&mut run, review(vec![]));
+        report(&mut run, review(vec![]));
+        if pass == "first" {
+            run.request_changes("Restore the draft on restart").unwrap();
+        }
+    }
+    run.decide_criterion(
+        0,
+        "Restore draft",
+        "second",
+        CriterionDecision::Manual("Restarted".into()),
+    )
+    .unwrap();
+    run.accept().unwrap();
+    let [first, second] = run.review_decisions() else {
+        panic!("both review passes have a decision");
+    };
+    assert_eq!(first.outcome, ReviewOutcome::ChangesRequested);
+    assert_eq!(second.outcome, ReviewOutcome::Accepted);
+    assert!(first.id < second.id);
+    assert_eq!(second.elapsed_ms, None);
+    assert_eq!(second.attention_minutes, None);
+    let (first_id, second_id) = (first.id, second.id);
+    run.set_review_minutes(first_id, Some(0)).unwrap();
+    let mut saved = serde_json::to_value(&run).unwrap();
+    assert_eq!(serde_json::from_value::<Run>(saved.clone()).unwrap(), run);
+    run.set_review_minutes(first_id, None).unwrap();
+    assert_eq!(run.review_decisions()[0].attention_minutes, None);
+    saved["review_decisions"][0]["outcome"] = "future_decision".into();
+    let mut recovered: Run = serde_json::from_value(saved.clone()).unwrap();
+    assert!(recovered.set_review_minutes(first_id, Some(2)).is_err());
+    assert_eq!(recovered.review_decisions()[0].id, second_id);
+    saved["review_decisions"] = serde_json::json!({"unexpected": true});
+    let recovered: Run = serde_json::from_value(saved.clone()).unwrap();
+    assert_eq!(recovered.phase(), Phase::Accepted);
+    assert!(recovered.review_decisions().is_empty());
+    saved.as_object_mut().unwrap().remove("review_decisions");
+    assert!(
+        serde_json::from_value::<Run>(saved)
+            .unwrap()
+            .review_decisions()
+            .is_empty()
+    );
 }
 
 #[test]

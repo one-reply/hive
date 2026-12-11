@@ -1,5 +1,6 @@
 //! Observed stage and attempt boundaries; a crash has no trustworthy end timestamp.
-use super::{Phase, Run, StageTiming, Ticket};
+use super::{Error, Phase, Run, StageTiming, Ticket};
+use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Current wall-clock time in Unix milliseconds, the unit [`StageTiming`] stores.
@@ -24,7 +25,80 @@ fn open(row: &StageTiming) -> bool {
     row.end_ms.is_none() && !row.failed
 }
 
+/// How the user concluded one pass of a code change's acceptance review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewOutcome {
+    /// Accepted the checked revision.
+    Accepted,
+    /// Sent the whole change or a lane's line comments back to development.
+    ChangesRequested,
+    /// Sent an acceptance criterion back to QA.
+    ReturnedToQa,
+}
+
+/// Observed wait and optional self-reported effort for a successful acceptance decision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDecision {
+    /// One-based position of the decision in the run's append-only history.
+    pub id: u64,
+    /// Action that ended this pass.
+    pub outcome: ReviewOutcome,
+    /// Wall-clock milliseconds from arrival at acceptance, when the arrival was recorded.
+    pub elapsed_ms: Option<u64>,
+    /// Whole minutes of review work reported by the user. Absence means unreported.
+    pub attention_minutes: Option<u32>,
+}
+
+// Optional measurements must not make an otherwise resumable run unreadable.
+pub(super) fn read_decisions<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ReviewDecision>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(
+        crate::state::lenient::elements(value).unwrap_or_else(|error| {
+            tracing::warn!(%error, "unreadable review decisions ignored");
+            Vec::new()
+        }),
+    )
+}
+
 impl Run {
+    /// Decisions for observed code-change reviews in chronological order.
+    pub fn review_decisions(&self) -> &[ReviewDecision] {
+        &self.review_decisions
+    }
+
+    /// Sets or clears the effort reported for a completed decision, including earlier passes.
+    pub fn set_review_minutes(&mut self, id: u64, minutes: Option<u32>) -> Result<(), Error> {
+        let decision = self
+            .review_decisions
+            .iter_mut()
+            .find(|row| row.id == id)
+            .ok_or(Error::InvalidInput("This review decision is unavailable."))?;
+        decision.attention_minutes = minutes;
+        Ok(())
+    }
+
+    /// Called immediately after appending the successful human decision to history.
+    pub(super) fn record_review_decision(&mut self, outcome: ReviewOutcome) {
+        if self.is_test() {
+            return;
+        }
+        let elapsed_ms = self.acceptance_wait_ms(now_ms());
+        self.review_decisions.push(ReviewDecision {
+            id: self.history.len() as u64,
+            outcome,
+            elapsed_ms,
+            attention_minutes: None,
+        });
+    }
+
+    fn acceptance_wait_ms(&self, at: u64) -> Option<u64> {
+        let gate = self.timings.iter().rfind(|row| row.attempt.is_none())?;
+        (gate.phase == Phase::Acceptance && open(gate)).then(|| at.saturating_sub(gate.start_ms))
+    }
+
     /// Closes the previous stage interval and opens one for the current phase. `previous`
     /// decides whether the closed interval failed (findings or a red check).
     pub fn record_stage(&mut self, previous: Option<Phase>, at: u64) {
@@ -217,6 +291,14 @@ mod tests {
         run.interrupt_timings(Some(95));
         assert_eq!(run.timings[1].end_ms, Some(95));
         assert!(run.timings[1].failed);
+        assert_eq!(run.acceptance_wait_ms(150), None);
+        run.phase = Phase::Acceptance;
+        run.record_stage(Some(Phase::Development), 200);
+        assert_eq!(run.acceptance_wait_ms(210), Some(10));
+        assert_eq!(run.acceptance_wait_ms(180), Some(0));
+        run.phase = Phase::Development;
+        run.record_stage(Some(Phase::Acceptance), 230);
+        assert_eq!(run.acceptance_wait_ms(250), None);
     }
 }
 

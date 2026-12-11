@@ -194,6 +194,25 @@ def exercise(exe, recipe, tmp):
             state=snapshot()
             assert state["error"] is None and state["run"]["phase"]=="acceptance",(seen,state)
             assert seen["dev"]==1 and seen["check"]>=2,seen
+            state = decide(state, {"RequestChanges": "Polish result.txt"})
+            first_decision, = state["run"]["review_decisions"]
+            assert first_decision["outcome"] == "changes_requested", first_decision
+            for _ in range(2):
+                name, dev = event()
+                assert name == "dev", name
+                closed(dev)
+            name, check_in_progress = event()
+            assert name.startswith("check "), name
+            # Editing a previous review during a check must preserve that check's result.
+            state = decide(snapshot(), {"SetReviewMinutes": [first_decision["id"], 4]})
+            assert state["run"]["review_decisions"][0]["attention_minutes"] == 4, state
+            check_in_progress.sendall(b"!")
+            closed(check_in_progress)
+            name, qa = event()
+            assert name == "qa", name
+            closed(qa)
+            drain()
+            state = snapshot()
             files=op({"Review":{"id":RUN,"since_feedback":False}})["Files"]
             assert [f["path"] for repo in files for f in repo["files"]]==["result.txt"]*2,files
             patch=op({"Patch":{"id":RUN,"since_feedback":False,"lane":0,"path":"result.txt"}})["Patch"]
@@ -203,7 +222,9 @@ def exercise(exe, recipe, tmp):
             state=decide(state,{"Criterion":[1,CRITERION,revision,{"Manual":"Opened the remote file."}]})
             accepted=decide(state,"Accept")
             assert accepted["run"]["phase"]=="accepted",accepted
-            assert len(accepted["run"]["reports"])==6,accepted["run"]["reports"]
+            assert len(accepted["run"]["reports"])==9,accepted["run"]["reports"]
+            first, final = accepted["run"]["review_decisions"]
+            assert first["attention_minutes"] == 4 and final["outcome"] == "accepted", (first, final)
             # The user has committed and pushed the exact accepted tree. Losing the hosting
             # response after creation must reconcile its URL without calling create twice.
             for lane in accepted["run"]["lanes"]:

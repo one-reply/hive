@@ -110,6 +110,7 @@ fn test_results_close_whatever_the_scenarios_came_to() {
     run.can_accept().unwrap();
     run.accept().unwrap();
     assert_eq!(run.phase, Phase::Accepted);
+    assert!(run.review_decisions().is_empty());
     assert_eq!(
         run.history().last().unwrap(),
         "User closed the test results"

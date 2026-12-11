@@ -555,6 +555,7 @@ impl Run {
         } else {
             "User accepted the changes".into()
         });
+        self.record_review_decision(ReviewOutcome::Accepted);
         Ok(())
     }
 

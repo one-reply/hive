@@ -176,6 +176,7 @@ impl Run {
         self.check_criterion(lane, line, revision)?;
         self.history
             .push(format!("Requested QA verification · {line}"));
+        self.record_review_decision(super::ReviewOutcome::ReturnedToQa);
         self.qa_focus = Some((lane, line.into()));
         // QA alone, also when it otherwise runs together with other reviews.
         let qa = self.template.qa_index();
