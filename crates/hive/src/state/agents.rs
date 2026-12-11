@@ -359,6 +359,26 @@ impl Agents {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Among the agents running in `worktree`, the one focused last, else the one opened last.
+    pub(crate) fn active_session(
+        &self,
+        host: &Host,
+        worktree: &Path,
+        cx: &App,
+    ) -> Option<EntityId> {
+        let sessions = self.sessions(host, worktree);
+        sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, session)| {
+                let terminal = self.live_session(session.session, cx)?;
+                Some((terminal.read(cx).last_focused, index, session.session))
+            })
+            .max_by_key(|(focused, index, _)| (*focused, *index))
+            .map(|(_, _, id)| id)
+            .or_else(|| sessions.last().map(|session| session.session))
+    }
+
     pub(crate) fn prepare_review_draft(
         &self,
         target: &hive_core::projects::Target,
@@ -1195,6 +1215,17 @@ mod tests {
                 (target.host.clone(), target.path.clone()),
                 sessions.to_vec(),
             );
+            assert_eq!(
+                agents.active_session(&target.host, &target.path, cx),
+                Some(other.entity_id())
+            );
+            pane.session.update(cx, |s, _| {
+                s.last_focused = Some(Instant::now() + Duration::from_secs(1))
+            });
+            assert_eq!(
+                agents.active_session(&target.host, &target.path, cx),
+                Some(chosen)
+            );
             assert!(agents.prepare_review_draft(&target, chosen, kind, "edited review".into(), cx));
             assert_eq!(
                 pane.session.read(cx).agent_draft.as_ref().unwrap().text,
@@ -1202,6 +1233,10 @@ mod tests {
             );
             assert!(other.read(cx).agent_draft.is_none());
             pane.session.update(cx, |s, _| s.exited = true);
+            assert_eq!(
+                agents.active_session(&target.host, &target.path, cx),
+                Some(other.entity_id())
+            );
             assert!(!agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx));
             assert!(other.read(cx).agent_draft.is_none());
         });

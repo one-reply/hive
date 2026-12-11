@@ -165,16 +165,74 @@ impl Git {
         self.review_notes.get(target).map_or(&[], Vec::as_slice)
     }
 
-    pub(crate) fn clear_notes(&mut self, target: &Target, cx: &mut Context<Self>) {
-        self.review_notes.remove(target);
-        cx.notify();
+    pub(crate) fn remove_note(&mut self, target: &Target, index: usize, cx: &mut Context<Self>) {
+        if remove_note_at(&mut self.review_notes, target, index) {
+            cx.notify();
+        }
     }
+
+    pub(crate) fn clear_notes(&mut self, target: &Target, cx: &mut Context<Self>) {
+        if self.review_notes.remove(target).is_some() {
+            cx.notify();
+        }
+    }
+}
+
+fn remove_note_at(
+    notes_by_target: &mut HashMap<Target, Vec<git::review_notes::Note>>,
+    target: &Target,
+    index: usize,
+) -> bool {
+    let Some(notes) = notes_by_target.get_mut(target) else {
+        return false;
+    };
+    if index >= notes.len() {
+        return false;
+    }
+    notes.remove(index);
+    if notes.is_empty() {
+        notes_by_target.remove(target);
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_base;
+    use super::{remove_note_at, resolve_base};
     use hive_core::git::branches::Branch;
+
+    #[test]
+    fn removing_a_note_drops_only_that_entry_and_cleans_up_the_last_one() {
+        use hive_core::{
+            git::{
+                diff::DiffSource,
+                review_notes::{Line, Note},
+            },
+            host::Host,
+            projects::Target,
+        };
+        use std::collections::HashMap;
+
+        let target = Target {
+            host: Host::Local,
+            project: "/p".into(),
+            path: "/p".into(),
+        };
+        let note = |text: &str| Note {
+            path: "a.rs".into(),
+            source: DiffSource::WorkingTree,
+            start: Line::Modified(1),
+            end: Line::Modified(1),
+            text: text.into(),
+        };
+        let mut store = HashMap::from([(target.clone(), vec![note("first"), note("second")])]);
+        assert!(!remove_note_at(&mut store, &target, 5));
+        assert!(remove_note_at(&mut store, &target, 0));
+        assert_eq!(store[&target], [note("second")]);
+        assert!(remove_note_at(&mut store, &target, 0));
+        assert!(!store.contains_key(&target));
+        assert!(!remove_note_at(&mut store, &target, 0));
+    }
 
     fn branch(reference: &str) -> Branch {
         Branch {
