@@ -139,11 +139,14 @@ impl Element for Popover {
         window: &mut Window,
         cx: &mut App,
     ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        // Even a zero-width flex child adds a gap to the input, rewrapping
+        // the document under the pointer every time the popover toggles.
+        let layout_id = div().absolute().into_any_element().request_layout(window, cx);
         let trigger_bounds = match self.trigger_bounds(cx) {
             Some(bounds) => bounds,
             None => {
                 return (
-                    div().into_any_element().request_layout(window, cx),
+                    layout_id,
                     PopoverLayoutState {
                         bounds: Bounds::default(),
                         element: None,
@@ -193,8 +196,6 @@ impl Element for Popover {
             pos.x = trigger_bounds.right() - popover_size.width;
         }
 
-        let mut empty = div().into_any_element();
-        let layout_id = empty.request_layout(window, cx);
         (
             layout_id,
             PopoverLayoutState {
