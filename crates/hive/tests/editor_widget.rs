@@ -137,8 +137,7 @@ impl Render for OverlaidPane {
     }
 }
 
-#[gpui::test]
-fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) {
+fn searchable_editor(cx: &mut TestAppContext) -> (Entity<EditorState>, &mut VisualTestContext) {
     cx.update(gpui::init);
     let mut handle = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -150,7 +149,37 @@ fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) 
         handle = Some(editor.clone());
         OverlaidPane { editor }
     });
-    let editor = handle.unwrap();
+    (handle.unwrap(), cx)
+}
+
+#[gpui::test]
+fn delete_in_find_removes_one_character_after_paste(cx: &mut TestAppContext) {
+    let (editor, cx) = searchable_editor(cx);
+    cx.update(|window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+        window.draw(cx).clear(cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("mainїx".into()));
+    });
+    for (keys, expected) in [
+        ("cmd-f", ""),
+        ("cmd-v", "mainїx"),
+        ("backspace", "mainї"),
+        ("backspace", "main"),
+        ("left delete", "mai"),
+        ("cmd-a backspace", ""),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(editor.read(cx).search_session().query, expected, "{keys}");
+        });
+    }
+}
+
+#[gpui::test]
+fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) {
+    let (editor, cx) = searchable_editor(cx);
     let overlay_top = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.debug_bounds("overlay")

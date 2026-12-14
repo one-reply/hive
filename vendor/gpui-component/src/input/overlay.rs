@@ -32,19 +32,14 @@ struct InputOverlayHost<M: OverlayMode> {
     lsp: Option<LspOverlays>,
 }
 
-/// Identifies one version of the search session, as the search panel shows it.
-///
-/// Everything the panel renders from is here, so an unchanged frame compares
-/// equal and rebuilds nothing. `activation_revision` is what separates "the
-/// session is open" from "the user just asked for search again": re-invoking an
-/// open session leaves every other field alone, and without the revision the
-/// second request would compare equal and be dropped.
+/// Changes that can require showing or hiding the panel. Editing the query
+/// moves the match anchor, so only `activation_revision` signals a repeated
+/// Find that should select the same text again.
 #[derive(PartialEq, Eq, Default)]
 struct SearchSignature {
     open: bool,
     replace_mode: bool,
     query: String,
-    anchor_offset: Option<usize>,
     activation_revision: u64,
 }
 
@@ -346,7 +341,6 @@ impl<M: OverlayMode> InputOverlayHost<M> {
             open: search_open,
             replace_mode,
             query: search_session.query.clone(),
-            anchor_offset: search_session.anchor_offset,
             activation_revision,
         };
         if search_signature != self.search_signature {
@@ -359,7 +353,6 @@ impl<M: OverlayMode> InputOverlayHost<M> {
                 && was.open
                 && (was.replace_mode == search_signature.replace_mode
                     || panel_replace_mode == search_signature.replace_mode)
-                && was.anchor_offset == search_signature.anchor_offset
                 && was.activation_revision == search_signature.activation_revision
                 && self.search.read(cx).query(cx) == search_session.query;
             self.search_signature = search_signature;
