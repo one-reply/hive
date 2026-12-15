@@ -19,6 +19,9 @@ const LEVEL_TICK: Duration = Duration::from_millis(50);
 /// How many readings are kept for the waveform: eight seconds, more bars than the widest
 /// panel has room for, so the waveform fills whatever width it is given.
 pub(crate) const LEVELS: usize = 160;
+/// How long a held key keeps recording once it is let go. The key often comes up while the
+/// last syllable still sounds, and a model given a cut word writes a different one.
+const RELEASE_TAIL: Duration = Duration::from_millis(300);
 
 pub(crate) enum Phase {
     Idle,
@@ -216,11 +219,17 @@ impl Dictation {
         cx.notify();
     }
 
-    /// Ends a dictation held on a key: what was recorded is sent, and a microphone still
-    /// opening is closed, since there is nothing to send yet.
+    /// Ends a dictation held on a key: what was recorded is sent after [`RELEASE_TAIL`], and
+    /// a microphone still opening is closed, since there is nothing to send yet.
     pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
         match self.phase {
-            Phase::Recording { .. } => self.finish(cx),
+            // A tail already running is not restarted by a second release.
+            Phase::Recording { .. } if self.request.is_none() => {
+                self.request = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RELEASE_TAIL).await;
+                    let _ = this.update(cx, |this, cx| this.finish(cx));
+                }));
+            }
             Phase::Starting => self.cancel(cx),
             _ => {}
         }

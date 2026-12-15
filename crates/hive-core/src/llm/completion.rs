@@ -100,19 +100,21 @@ pub fn transcribe(
     prompt: &str,
     wav: &[u8],
 ) -> Result<String, RequestError> {
-    transcribe_in_language(provider, model, prompt, None, wav)
+    transcribe_in_language(provider, model, prompt, &[], wav)
 }
 
+/// `languages` are the display names and ISO 639-1 codes of what the speaker talks; empty
+/// leaves them to the model.
 pub(crate) fn transcribe_in_language(
     provider: Provider,
     model: &str,
     prompt: &str,
-    language: Option<(&str, &str)>,
+    languages: &[(&str, &str)],
     wav: &[u8],
 ) -> Result<String, RequestError> {
     // Built before the key is read: a provider or model that cannot answer costs no Keychain
     // access and no request.
-    let (url, request) = audio_request(provider, model, prompt, language, wav)?;
+    let (url, request) = audio_request(provider, model, prompt, languages, wav)?;
     let client = Client::new(provider, TRANSCRIBE_TIMEOUT)?;
     request.send(&client, &url)
 }
@@ -154,7 +156,7 @@ fn audio_request<'a>(
     provider: Provider,
     model: &'a str,
     prompt: &'a str,
-    language: Option<(&str, &'a str)>,
+    languages: &[(&str, &'a str)],
     wav: &'a [u8],
 ) -> Result<(String, AudioRequest<'a>), RequestError> {
     if !AUDIO_PROVIDERS.contains(&provider) {
@@ -172,7 +174,7 @@ fn audio_request<'a>(
             .part("file", file)
             .text("model", model)
             .text("prompt", prompt);
-        if let Some((_, code)) = language {
+        for (_, code) in languages {
             form = form.text("languages[]", code);
         }
         return Ok((
@@ -181,13 +183,12 @@ fn audio_request<'a>(
         ));
     }
     let instructions;
-    let prompt = if let Some((name, _)) = language {
-        instructions = format!(
-            "{prompt}\n\nThe recording is in {name}. Write the transcription in {name}; keep words of another language, such as English technical terms, as they are said."
-        );
-        &instructions
-    } else {
+    let prompt = if languages.is_empty() {
         prompt
+    } else {
+        let names: Vec<&str> = languages.iter().map(|(name, _)| *name).collect();
+        instructions = format!("{prompt}\n\n{}", language_rule(&names));
+        &instructions
     };
     let audio = STANDARD.encode(wav);
     if provider == Provider::GoogleAi {
@@ -227,6 +228,19 @@ fn audio_request<'a>(
         )
     };
     Ok((url.into(), AudioRequest::Chat(body, Reply::ChatCompletion)))
+}
+
+/// What a chat model is told about the chosen languages. A chat model left to guess writes
+/// a close language (Russian for Ukrainian) or transliterates English terms into Cyrillic.
+fn language_rule(names: &[&str]) -> String {
+    let list = match names {
+        [] => String::new(),
+        [only] => (*only).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    format!(
+        "The speaker talks {list}. Write every word in the language it is spoken in, with that language's own spelling and script, and never in a related language that is not named here. Keep words of any other language, such as English technical terms, in their original spelling and script. Do not translate or transliterate."
+    )
 }
 
 /// The id becomes a path segment, so anything that could alter the path or query is refused.
