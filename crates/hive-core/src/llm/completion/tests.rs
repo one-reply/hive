@@ -102,7 +102,7 @@ fn audio_requests_carry_the_prompt_as_the_system_instruction_and_the_wav_as_base
     let audio = STANDARD.encode(wav);
     for provider in AUDIO_PROVIDERS {
         let (url, request) =
-            audio_request(provider, "fixture-model", "Transcribe.", None, wav).unwrap();
+            audio_request(provider, "fixture-model", "Transcribe.", &[], wav).unwrap();
         let (origin, server) = server(vec![(200, transcript_sample(provider))], Duration::ZERO);
         assert_eq!(
             request.send(&client(provider), &origin).unwrap(),
@@ -167,7 +167,7 @@ fn providers_without_audio_input_are_refused_before_any_request() {
     ));
     for provider in Provider::ALL {
         assert_eq!(
-            audio_request(provider, "fixture-model", "Transcribe.", None, b"wav").is_ok(),
+            audio_request(provider, "fixture-model", "Transcribe.", &[], b"wav").is_ok(),
             AUDIO_PROVIDERS.contains(&provider),
             "{provider}"
         );
@@ -179,9 +179,9 @@ fn file_transcription_posts_the_original_wav_and_uses_the_prompt_as_context() {
     let wav = b"RIFF\x00\x80\xffWAVE\r\n";
     let prompt = "Hive, GPUI.\nПроєкт «Вулик».";
     let provider = Provider::OpenAi;
-    for language in [Some(("Ukrainian", "uk")), None] {
+    for languages in [&[("Ukrainian", "uk"), ("English", "en")][..], &[]] {
         let (url, request) =
-            audio_request(provider, "gpt-transcribe", prompt, language, wav).unwrap();
+            audio_request(provider, "gpt-transcribe", prompt, languages, wav).unwrap();
         let path = url.strip_prefix("https://api.openai.com").unwrap();
         let (origin, server) = crate::llm::test_server::capture_requests(
             vec![(
@@ -217,9 +217,8 @@ fn file_transcription_posts_the_original_wav_and_uses_the_prompt_as_context() {
         let mut expected = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n").into_bytes();
         expected.extend_from_slice(wav);
         let mut fields = vec![("model", "gpt-transcribe"), ("prompt", prompt)];
-        if language.is_some() {
-            fields.push(("languages[]", "uk"));
-        }
+        // Every chosen language is one entry of the array, so mixed speech keeps both.
+        fields.extend(languages.iter().map(|(_, code)| ("languages[]", *code)));
         for (field, value) in fields {
             expected.extend(format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}").bytes());
         }
@@ -229,14 +228,14 @@ fn file_transcription_posts_the_original_wav_and_uses_the_prompt_as_context() {
 }
 
 #[test]
-fn chat_models_keep_the_language_in_the_system_instructions() {
-    let language = Some(("Ukrainian", "uk"));
+fn chat_models_keep_the_languages_in_the_system_instructions() {
+    let languages = [("English", "en"), ("Ukrainian", "uk")];
     for (provider, model) in [
         (Provider::OpenAi, "gpt-audio"),
         (Provider::GoogleAi, "gemini-flash"),
         (Provider::OpenRouter, "openai/gpt-transcribe"),
     ] {
-        let (_, request) = audio_request(provider, model, "Terms.", language, b"wav").unwrap();
+        let (_, request) = audio_request(provider, model, "Terms.", &languages, b"wav").unwrap();
         let AudioRequest::Chat(body, _) = request else {
             panic!("expected a chat request")
         };
@@ -246,9 +245,28 @@ fn chat_models_keep_the_language_in_the_system_instructions() {
             &body["messages"][0]["content"]
         };
         let instructions = instructions.as_str().unwrap();
-        assert!(instructions.starts_with("Terms.\n\nThe recording is in Ukrainian."));
-        assert!(instructions.contains("Write the transcription in Ukrainian;"));
+        assert!(instructions.starts_with("Terms.\n\nThe speaker talks English and Ukrainian."));
+        assert!(instructions.contains("never in a related language"));
+        assert!(instructions.contains("Do not translate or transliterate."));
     }
+}
+
+#[test]
+fn the_language_rule_names_one_two_or_more_languages_naturally() {
+    assert!(super::language_rule(&["Ukrainian"]).starts_with("The speaker talks Ukrainian. "));
+    assert!(
+        super::language_rule(&["English", "Polish", "Ukrainian"])
+            .starts_with("The speaker talks English, Polish and Ukrainian. ")
+    );
+}
+
+#[test]
+fn chat_models_without_chosen_languages_get_the_prompt_alone() {
+    let (_, request) = audio_request(Provider::OpenAi, "gpt-audio", "Terms.", &[], b"wav").unwrap();
+    let AudioRequest::Chat(body, _) = request else {
+        panic!("expected a chat request")
+    };
+    assert_eq!(body["messages"][0]["content"], "Terms.");
 }
 
 #[test]
@@ -266,7 +284,7 @@ fn file_transcription_rejects_empty_replies_and_reports_http_failures_safely() {
     );
     let client = client(provider);
     let send = || {
-        audio_request(provider, "gpt-transcribe", "Terms.", None, b"wav")
+        audio_request(provider, "gpt-transcribe", "Terms.", &[], b"wav")
             .unwrap()
             .1
             .send(&client, &origin)
@@ -305,7 +323,7 @@ fn an_unfinished_or_empty_transcription_is_an_error_about_the_recording() {
         let silent = sample.replace("open `main.rs`", r" \n");
         for body in [cut_off, silent, "{}".to_owned()] {
             let (_, request) =
-                audio_request(provider, "fixture-model", "Transcribe.", None, b"wav").unwrap();
+                audio_request(provider, "fixture-model", "Transcribe.", &[], b"wav").unwrap();
             let (origin, server) = server(vec![(200, body)], Duration::ZERO);
             let error = request.send(&client(provider), &origin).unwrap_err();
             assert!(
@@ -323,7 +341,7 @@ fn a_rejected_audio_request_reports_the_status_without_the_remote_body() {
         Provider::OpenAi,
         "fixture-model",
         "Transcribe.",
-        None,
+        &[],
         b"wav",
     )
     .unwrap();

@@ -17,6 +17,8 @@ pub const MAX_RECORDING: Duration = Duration::from_secs(300);
 const RECORDING_LIMIT: usize = 12 * 1024 * 1024;
 /// Largest instructions accepted; they travel with every recording.
 const PROMPT_LIMIT: usize = 16 * 1024;
+/// Largest vocabulary accepted, counted as the terms joined; it travels with every recording.
+const VOCABULARY_LIMIT: usize = 4 * 1024;
 
 /// Default prompt accompanying a recording until the user edits it.
 pub const DEFAULT_PROMPT: &str = "Transcribe the recording as lightly edited speech. Return only the transcript, ready to paste.
@@ -93,8 +95,11 @@ pub struct Recipe {
     provider: Option<Provider>,
     model: Option<String>,
     prompt: String,
-    /// One of [`LANGUAGES`]; `None` leaves the language to the model.
-    language: Option<String>,
+    /// Languages the speaker talks, a subset of [`LANGUAGES`] in picker order; empty leaves
+    /// the language to the model.
+    languages: Vec<String>,
+    /// Names and terms to spell exactly as written, in the order the user gave them.
+    vocabulary: Vec<String>,
 }
 
 /// A recipe as it is on disk, before the provider is known to be one this build can use.
@@ -107,7 +112,12 @@ struct Saved {
     #[serde(default = "default_prompt")]
     prompt: String,
     #[serde(default)]
+    languages: serde_json::Value,
+    /// The single language releases up to 1.0.84 saved.
+    #[serde(default)]
     language: serde_json::Value,
+    #[serde(default)]
+    vocabulary: serde_json::Value,
 }
 
 fn default_prompt() -> String {
@@ -124,12 +134,12 @@ impl From<Saved> for Recipe {
             } else {
                 saved.prompt
             },
-            // A language this build does not list is left to the model, like no choice.
-            language: saved
-                .language
-                .as_str()
-                .filter(|language| LANGUAGES.contains(language))
-                .map(str::to_owned),
+            // A language this build does not list is left out, as if it had not been chosen.
+            languages: listed_languages(match saved.languages {
+                serde_json::Value::Array(languages) => languages,
+                _ => vec![saved.language],
+            }),
+            vocabulary: saved_vocabulary(&saved.vocabulary),
         };
         if saved.provider.is_null() {
             return recipe;
@@ -153,9 +163,49 @@ impl Default for Recipe {
             provider: None,
             model: None,
             prompt: default_prompt(),
-            language: None,
+            languages: Vec::new(),
+            vocabulary: Vec::new(),
         }
     }
+}
+
+/// The listed languages among `values`, once each, in picker order.
+fn listed_languages(values: Vec<serde_json::Value>) -> Vec<String> {
+    LANGUAGES
+        .into_iter()
+        .filter(|name| values.iter().any(|value| value.as_str() == Some(name)))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The saved terms that are strings, held to the same rules as terms the user types.
+fn saved_vocabulary(saved: &serde_json::Value) -> Vec<String> {
+    let Some(terms) = saved.as_array() else {
+        return Vec::new();
+    };
+    let text = terms
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    parse_vocabulary(&text).unwrap_or_else(|_| {
+        tracing::warn!("oversized dictation vocabulary in settings; cleared");
+        Vec::new()
+    })
+}
+
+/// Terms separated by commas or new lines, trimmed and once each, in the order given.
+fn parse_vocabulary(text: &str) -> Result<Vec<String>, Error> {
+    let mut terms: Vec<String> = Vec::new();
+    for term in text.split([',', '\n']).map(str::trim) {
+        if !term.is_empty() && !terms.iter().any(|known| known == term) {
+            terms.push(term.to_owned());
+        }
+    }
+    if terms.iter().map(|term| term.len() + 2).sum::<usize>() > VOCABULARY_LIMIT {
+        return Err(Error::Invalid("The vocabulary exceeds 4 KiB."));
+    }
+    Ok(terms)
 }
 
 impl Recipe {
@@ -174,30 +224,55 @@ impl Recipe {
         &self.prompt
     }
 
-    /// Language the speaker talks in, or `None` when the model detects it.
-    pub fn language(&self) -> Option<&str> {
-        self.language.as_deref()
+    /// Languages the speaker talks, in picker order; empty when the model detects them.
+    pub fn languages(&self) -> &[String] {
+        &self.languages
     }
 
-    /// Names the language of the recordings, or leaves it to the model.
-    pub fn set_language(&mut self, language: Option<String>) -> Result<(), Error> {
-        if language
-            .as_deref()
-            .is_some_and(|language| !LANGUAGES.contains(&language))
+    /// Names the languages of the recordings, or leaves them to the model when empty.
+    pub fn set_languages(&mut self, languages: Vec<String>) -> Result<(), Error> {
+        if languages
+            .iter()
+            .any(|language| !LANGUAGES.contains(&language.as_str()))
         {
             return Err(Error::Invalid(
                 "This language is not offered for dictation.",
             ));
         }
-        self.language = language;
+        self.languages = listed_languages(languages.into_iter().map(Into::into).collect());
         Ok(())
     }
 
-    fn language_hint(&self) -> Option<(&'static str, &'static str)> {
-        let language = self.language()?;
+    /// Names and terms the model spells exactly as written.
+    pub fn vocabulary(&self) -> &[String] {
+        &self.vocabulary
+    }
+
+    /// Saves the terms of `text`, separated by commas or new lines; empty clears them.
+    pub fn set_vocabulary(&mut self, text: &str) -> Result<(), Error> {
+        self.vocabulary = parse_vocabulary(text)?;
+        Ok(())
+    }
+
+    /// Display name and ISO 639-1 code of each chosen language.
+    fn language_hints(&self) -> Vec<(&'static str, &'static str)> {
         LANGUAGE_HINTS
             .into_iter()
-            .find(|(name, _)| *name == language)
+            .filter(|(name, _)| self.languages.iter().any(|language| language == name))
+            .collect()
+    }
+
+    /// The prompt, followed by the vocabulary: last, because a transcription model that
+    /// shortens a long prompt keeps its end.
+    fn instructions(&self) -> String {
+        if self.vocabulary.is_empty() {
+            return self.prompt.clone();
+        }
+        format!(
+            "{}\n\nVocabulary: when the speaker says one of these names or terms, spell it exactly as written here. Do not use them otherwise: {}",
+            self.prompt,
+            self.vocabulary.join(", ")
+        )
     }
 
     /// Selects a provider that accepts audio. A different provider clears the model, because
@@ -253,7 +328,7 @@ impl Recipe {
             Provider,
             &str,
             &str,
-            Option<(&str, &str)>,
+            &[(&str, &str)],
             &[u8],
         ) -> Result<String, llm::RequestError>,
     ) -> Result<String, Error> {
@@ -280,9 +355,10 @@ impl Recipe {
             speech_seconds = audio.speech_seconds,
             "transcribing a dictation"
         );
-        let language = self.language_hint();
+        let languages = self.language_hints();
+        let instructions = self.instructions();
         let mut send = |model| {
-            let text = request(provider, model, &self.prompt, language, wav)?;
+            let text = request(provider, model, &instructions, &languages, wav)?;
             let text = text.trim();
             if audio.holds(text) {
                 return Ok(text.to_owned());
@@ -445,7 +521,7 @@ mod tests {
         let mut recipe = configured();
         recipe.set_provider(Some(Provider::OpenAi)).unwrap();
         recipe.set_model(Some("gpt-audio".into()));
-        recipe.set_language(Some("Ukrainian".into())).unwrap();
+        recipe.set_languages(vec!["Ukrainian".into()]).unwrap();
         recipe.set_prompt("Keep technical terms.".into()).unwrap();
         let audio = speech();
         let invented = "Продовження, якого немає в записі. ".repeat(12);
@@ -453,10 +529,10 @@ mod tests {
         for fallback in [" Привіт! ", invented.as_str()] {
             let mut models = Vec::new();
             let result =
-                recipe.transcribe_with(&audio, |provider, model, prompt, language, wav| {
+                recipe.transcribe_with(&audio, |provider, model, prompt, languages, wav| {
                     assert_eq!(provider, Provider::OpenAi);
                     assert_eq!(prompt, "Keep technical terms.");
-                    assert_eq!(language, Some(("Ukrainian", "uk")));
+                    assert_eq!(languages, [("Ukrainian", "uk")]);
                     assert_eq!(wav, audio);
                     models.push(model.to_owned());
                     Ok(match model {
@@ -526,51 +602,146 @@ mod tests {
         // 16 kHz mono 16-bit behind the 4 KiB header Apple's recorder writes.
         let bytes = MAX_RECORDING.as_secs() as usize * 16_000 * 2 + 4096;
         assert!(bytes <= RECORDING_LIMIT);
-        // Google's inline limit covers the whole request: base64 audio plus the prompt.
-        assert!(RECORDING_LIMIT.div_ceil(3) * 4 + PROMPT_LIMIT < 20_000_000);
+        // Google's inline limit covers the whole request: base64 audio plus the instructions.
+        assert!(
+            RECORDING_LIMIT.div_ceil(3) * 4 + PROMPT_LIMIT + VOCABULARY_LIMIT + 1024 < 20_000_000
+        );
     }
 
     #[test]
-    fn a_saved_language_supplies_its_name_and_iso_code_for_dictation() {
-        let mut recipe: Recipe = serde_json::from_str(
+    fn a_saved_single_language_becomes_the_only_chosen_one() {
+        let recipe: Recipe = serde_json::from_str(
             r#"{"provider":"open-ai","model":"gpt-transcribe","language":"Ukrainian","prompt":"Hive and GPUI."}"#,
         ).unwrap();
-        assert_eq!(recipe.language_hint(), Some(("Ukrainian", "uk")));
+        assert_eq!(recipe.languages(), ["Ukrainian"]);
+        assert_eq!(recipe.language_hints(), [("Ukrainian", "uk")]);
         assert_eq!(recipe.prompt(), "Hive and GPUI.");
         assert_eq!(recipe.model(), Some("gpt-transcribe"));
-        assert_eq!(
-            serde_json::from_str::<Recipe>(&serde_json::to_string(&recipe).unwrap()).unwrap(),
-            recipe
-        );
+        let saved = serde_json::to_value(&recipe).unwrap();
+        assert_eq!(saved["languages"], serde_json::json!(["Ukrainian"]));
+        assert_eq!(serde_json::from_value::<Recipe>(saved).unwrap(), recipe);
+    }
+
+    #[test]
+    fn every_language_has_an_iso_code_and_several_can_be_chosen_at_once() {
+        let mut recipe = configured();
         for name in LANGUAGES {
-            recipe.set_language(Some(name.into())).unwrap();
-            let (label, code) = recipe.language_hint().unwrap();
+            recipe.set_languages(vec![name.into()]).unwrap();
+            let [(label, code)] = recipe.language_hints()[..] else {
+                panic!("one hint for {name}");
+            };
             assert_eq!(label, name);
             assert!(code.len() == 2 && code.bytes().all(|b| b.is_ascii_lowercase()));
         }
-        recipe.set_language(None).unwrap();
-        assert_eq!(recipe.language_hint(), None);
+        // Picker order and once each, however they were picked.
+        recipe
+            .set_languages(vec![
+                "Ukrainian".into(),
+                "English".into(),
+                "Ukrainian".into(),
+            ])
+            .unwrap();
+        assert_eq!(recipe.languages(), ["English", "Ukrainian"]);
+        assert_eq!(
+            recipe.language_hints(),
+            [("English", "en"), ("Ukrainian", "uk")]
+        );
+        recipe.set_languages(Vec::new()).unwrap();
+        assert!(recipe.language_hints().is_empty());
     }
 
     #[test]
-    fn only_a_listed_language_is_accepted_and_an_unknown_saved_one_is_dropped() {
+    fn only_listed_languages_are_accepted_and_unknown_saved_ones_are_dropped() {
         let mut recipe = configured();
-        recipe.set_language(Some("Ukrainian".into())).unwrap();
+        recipe.set_languages(vec!["Ukrainian".into()]).unwrap();
         assert!(matches!(
-            recipe.set_language(Some("Klingon".into())),
+            recipe.set_languages(vec!["English".into(), "Klingon".into()]),
             Err(Error::Invalid(_))
         ));
-        assert_eq!(recipe.language(), Some("Ukrainian"));
+        assert_eq!(recipe.languages(), ["Ukrainian"]);
         let saved = serde_json::to_string(&recipe).unwrap();
         assert_eq!(serde_json::from_str::<Recipe>(&saved).unwrap(), recipe);
-        for unknown in [r#""Klingon""#, "7", "null", r#"["Ukrainian"]"#] {
-            let saved = format!(r#"{{"provider":"google-ai","model":"m","language":{unknown}}}"#);
+        for (field, unknown) in [
+            ("language", r#""Klingon""#),
+            ("language", "7"),
+            ("language", "null"),
+            ("languages", r#""Ukrainian""#),
+            ("languages", r#"["Klingon", 7, null]"#),
+        ] {
+            let saved = format!(r#"{{"provider":"google-ai","model":"m","{field}":{unknown}}}"#);
             let loaded: Recipe = serde_json::from_str(&saved).unwrap();
-            assert_eq!(loaded.language(), None, "{unknown}");
+            assert!(loaded.languages().is_empty(), "{field}: {unknown}");
             assert_eq!(loaded.model(), Some("m"), "the rest of the recipe is kept");
         }
+        let mixed: Recipe =
+            serde_json::from_str(r#"{"languages":["Klingon","Ukrainian","English"]}"#).unwrap();
+        assert_eq!(mixed.languages(), ["English", "Ukrainian"]);
         let mut sorted = LANGUAGES;
         sorted.sort_unstable();
         assert_eq!(sorted, LANGUAGES, "the picker lists them in this order");
+    }
+
+    #[test]
+    fn vocabulary_is_split_on_commas_and_lines_trimmed_and_kept_once() {
+        let mut recipe = configured();
+        recipe
+            .set_vocabulary(" Claude Code, GPUI\n\nHive ,GPUI,\n  ")
+            .unwrap();
+        assert_eq!(recipe.vocabulary(), ["Claude Code", "GPUI", "Hive"]);
+        let saved = serde_json::to_value(&recipe).unwrap();
+        assert_eq!(
+            saved["vocabulary"],
+            serde_json::json!(["Claude Code", "GPUI", "Hive"])
+        );
+        assert_eq!(serde_json::from_value::<Recipe>(saved).unwrap(), recipe);
+        recipe.set_vocabulary(" \n, ").unwrap();
+        assert!(recipe.vocabulary().is_empty());
+    }
+
+    #[test]
+    fn an_oversized_vocabulary_is_refused_and_the_previous_one_kept() {
+        let mut recipe = configured();
+        recipe.set_vocabulary("Hive").unwrap();
+        let oversized = (0..VOCABULARY_LIMIT)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>();
+        assert!(matches!(
+            recipe.set_vocabulary(&oversized.join(",")),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(recipe.vocabulary(), ["Hive"]);
+        // A hand-edited state file loses only its oversized or malformed vocabulary.
+        for saved in [
+            serde_json::json!({"model": "m", "vocabulary": oversized}),
+            serde_json::json!({"model": "m", "vocabulary": "Hive"}),
+        ] {
+            let loaded: Recipe = serde_json::from_value(saved).unwrap();
+            assert!(loaded.vocabulary().is_empty());
+            assert_eq!(loaded.model(), Some("m"));
+        }
+        let loaded: Recipe =
+            serde_json::from_str(r#"{"vocabulary":["Hive", 7, null, " GPUI "]}"#).unwrap();
+        assert_eq!(loaded.vocabulary(), ["Hive", "GPUI"]);
+    }
+
+    #[test]
+    fn the_vocabulary_follows_the_prompt_in_every_request() {
+        let mut recipe = configured();
+        recipe.set_prompt("Transcribe.".into()).unwrap();
+        let mut sent = Vec::new();
+        let mut send = |recipe: &Recipe| {
+            recipe
+                .transcribe_with(&speech(), |_, _, prompt, _, _| {
+                    sent.push(prompt.to_owned());
+                    Ok("Hi.".into())
+                })
+                .unwrap();
+        };
+        send(&recipe);
+        recipe.set_vocabulary("Claude Code, GPUI").unwrap();
+        send(&recipe);
+        assert_eq!(sent[0], "Transcribe.");
+        assert!(sent[1].starts_with("Transcribe.\n\nVocabulary: "));
+        assert!(sent[1].ends_with(": Claude Code, GPUI"));
     }
 }

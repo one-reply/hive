@@ -14,6 +14,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::Button,
+        combobox::{Combobox, ComboboxEvent, ComboboxState},
         h_flex,
         input::{InputEvent, Textarea, TextareaState},
         searchable_list::{SearchableListItem, SearchableVec},
@@ -35,10 +36,20 @@ pub(super) const TRANSCRIPTION: Item = Item::new(
     "The model that turns a recording into text. Dictate a task in New run: hold Space in \
      the Task field or click the microphone.",
 )
-.keywords(&["microphone", "voice", "speech", "transcription"]);
+.keywords(&[
+    "microphone",
+    "voice",
+    "speech",
+    "transcription",
+    "language",
+    "vocabulary",
+    "dictionary",
+]);
 
 /// Tint behind the Ready / Needs setup label.
 const STATE_TINT: f32 = 0.15;
+/// Rows of the vocabulary field: a few lines of terms before it scrolls.
+const VOCABULARY_ROWS: usize = 3;
 
 /// A provider that takes audio, as the picker lists it.
 #[derive(Clone, IntoElement)]
@@ -144,7 +155,8 @@ pub(in crate::ui::settings) struct TranscriptionCard {
     providers: Entity<AiProviders>,
     provider: Entity<SelectState<SearchableVec<ProviderItem>>>,
     model: Entity<SelectState<SearchableVec<String>>>,
-    language: Entity<SelectState<SearchableVec<String>>>,
+    languages: Entity<ComboboxState<SearchableVec<String>>>,
+    vocabulary: Entity<TextareaState>,
     prompt: Entity<TextareaState>,
     /// Whether the prompt shows as its field rather than as a preview of its first lines.
     editing_prompt: bool,
@@ -173,15 +185,22 @@ impl TranscriptionCard {
             SelectState::new(SearchableVec::<String>::new(vec![]), None, window, cx)
                 .searchable(true)
         });
-        let language = cx.new(|cx| {
-            let languages = LANGUAGES.map(str::to_owned).to_vec();
-            let mut select =
-                SelectState::new(SearchableVec::new(languages), None, window, cx).searchable(true);
-            if let Some(language) = recipe(cx).language() {
-                select.set_selected_value(&language.to_owned(), window, cx);
-            }
-            select
+        let languages = cx.new(|cx| {
+            let names = LANGUAGES.map(str::to_owned).to_vec();
+            let mut combobox = ComboboxState::new(SearchableVec::new(names), vec![], window, cx)
+                .multiple(true)
+                .searchable(true);
+            let saved = recipe(cx).languages().to_vec();
+            combobox.set_selected_values(&saved, window, cx);
+            combobox
         });
+        let vocabulary = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(VOCABULARY_ROWS)
+                .placeholder("Claude Code, GPUI, pull request")
+        });
+        let terms = recipe(cx).vocabulary().join(", ");
+        vocabulary.update(cx, |input, cx| input.set_value(terms, window, cx));
         let prompt = cx.new(|cx| TextareaState::new(window, cx).rows(prompt::EDIT_ROWS));
         let saved = recipe(cx).prompt().to_owned();
         prompt.update(cx, |input, cx| input.set_value(saved, window, cx));
@@ -203,12 +222,20 @@ impl TranscriptionCard {
                 edit(cx, |recipe| recipe.set_model(model.clone()));
                 cx.notify();
             }),
-            cx.subscribe(&language, |card, _, event, cx| {
-                let SelectEvent::Confirm(language) = event;
-                card.error = edit(cx, |recipe| recipe.set_language(language.clone()))
+            cx.subscribe(&languages, |card, _, event, cx| {
+                let ComboboxEvent::Change(languages) = event else {
+                    return;
+                };
+                card.error = edit(cx, |recipe| recipe.set_languages(languages.clone()))
                     .err()
                     .map(|error| error.to_string().into());
                 cx.notify();
+            }),
+            cx.subscribe(&vocabulary, |card, _, event, cx| {
+                if matches!(event, InputEvent::Blur) {
+                    card.save_vocabulary(cx);
+                    cx.notify();
+                }
             }),
             cx.subscribe(&prompt, |card, _, event, cx| {
                 if matches!(event, InputEvent::Blur) {
@@ -216,13 +243,17 @@ impl TranscriptionCard {
                     cx.notify();
                 }
             }),
-            cx.on_release(|card, cx| card.save_prompt(cx)),
+            cx.on_release(|card, cx| {
+                card.save_prompt(cx);
+                card.save_vocabulary(cx);
+            }),
         ];
         let mut card = Self {
             providers,
             provider,
             model,
-            language,
+            languages,
+            vocabulary,
             prompt,
             editing_prompt: false,
             error: None,
@@ -244,6 +275,13 @@ impl TranscriptionCard {
     fn save_prompt(&mut self, cx: &mut App) {
         let prompt = self.prompt.read(cx).value().to_string();
         self.error = edit(cx, |recipe| recipe.set_prompt(prompt))
+            .err()
+            .map(|error| error.to_string().into());
+    }
+
+    fn save_vocabulary(&mut self, cx: &mut App) {
+        let text = self.vocabulary.read(cx).value().to_string();
+        self.error = edit(cx, |recipe| recipe.set_vocabulary(&text))
             .err()
             .map(|error| error.to_string().into());
     }
@@ -423,17 +461,31 @@ impl Render for TranscriptionCard {
             .gap_2()
             .px_4()
             .py_3()
-            .child(label("Language"))
+            .child(label("Languages"))
             .child(
-                Select::new(&self.language)
+                Combobox::new(&self.languages)
                     .placeholder("Detect automatically")
                     .search_placeholder("Search languages…")
-                    .accessibility_label("Dictation language")
                     .cleanable(true),
             )
             .child(div().text_xs().text_color(muted).child(
-                "Name the language you dictate in: a model left to detect it mistakes close \
+                "Choose every language you dictate in, such as Ukrainian and English when you \
+                 mix English terms into Ukrainian. A model left to detect them mistakes close \
                  languages for each other.",
+            ));
+        let vocabulary = v_flex()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .child(label("Vocabulary"))
+            .child(TextField::textarea(
+                Textarea::new(&self.vocabulary).aria_label("Dictation vocabulary"),
+                &self.vocabulary,
+                cx,
+            ))
+            .child(div().text_xs().text_color(muted).child(
+                "Names and terms to spell exactly as written, separated by commas or new \
+                 lines. Saves when you leave the field.",
             ));
         let error = self.error.clone().map(|error| {
             div()
@@ -448,6 +500,7 @@ impl Render for TranscriptionCard {
             .action(state)
             .row(source)
             .row(language)
+            .row(vocabulary)
             .row(div().px_4().py_3().child(prompt))
             .rows(error)
     }
