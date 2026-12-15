@@ -4,7 +4,7 @@ use gpui_kit::{
     AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
     Window,
-    base::Root,
+    base::{Root, input::Diagnostic},
     component::{
         WindowExt as _,
         input::{Editor, EditorState, Position},
@@ -124,7 +124,7 @@ struct OverlaidPane {
 impl Render for OverlaidPane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(
-            Editor::new(&self.editor).text_overlay(
+            Editor::new(&self.editor).size_full().text_overlay(
                 div()
                     .debug_selector(|| "overlay".into())
                     .absolute()
@@ -137,8 +137,7 @@ impl Render for OverlaidPane {
     }
 }
 
-#[gpui::test]
-fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) {
+fn searchable_editor(cx: &mut TestAppContext) -> (Entity<EditorState>, &mut VisualTestContext) {
     cx.update(gpui::init);
     let mut handle = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -150,7 +149,89 @@ fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) 
         handle = Some(editor.clone());
         OverlaidPane { editor }
     });
-    let editor = handle.unwrap();
+    (handle.unwrap(), cx)
+}
+
+#[gpui::test]
+fn delete_in_find_removes_one_character_after_paste(cx: &mut TestAppContext) {
+    let (editor, cx) = searchable_editor(cx);
+    cx.update(|window, cx| {
+        editor.focus_handle(cx).focus(window, cx);
+        window.draw(cx).clear(cx);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("mainїx".into()));
+    });
+    for (keys, expected) in [
+        ("cmd-f", ""),
+        ("cmd-v", "mainїx"),
+        ("backspace", "mainї"),
+        ("backspace", "main"),
+        ("left delete", "mai"),
+        ("cmd-a backspace", ""),
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(editor.read(cx).search_session().query, expected, "{keys}");
+        });
+    }
+}
+
+#[gpui::test]
+fn hovering_a_diagnostic_keeps_the_find_result_in_place(cx: &mut TestAppContext) {
+    let (editor, cx) = searchable_editor(cx);
+    let mut source = String::from("target\n");
+    // Include lines near the wrap boundary so a narrower editor moves the match.
+    for len in 180..300 {
+        source.push_str(&"a".repeat(len));
+        source.push('\n');
+    }
+    let start = source.len();
+    let row = source.lines().count() as u32;
+    source.push_str("target\n");
+    source.push_str(&"tail\n".repeat(100));
+    let target = start..start + "target".len();
+    cx.update(|window, cx| {
+        editor.update(cx, |state, cx| {
+            state.set_value(source, window, cx);
+            state.diagnostics_mut().unwrap().push(Diagnostic::new(
+                Position::new(row, 0)..Position::new(row, 6),
+                "message",
+            ));
+            state.open_search(false, cx);
+            state.set_search_query("target", true, cx);
+        });
+        window.draw(cx).clear(cx);
+        editor.update(cx, |state, cx| {
+            assert_eq!(state.next_search_match(cx), Some(target.clone()));
+        });
+        window.draw(cx).clear(cx);
+    });
+    let geometry = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let state = editor.read(cx);
+            (
+                state.input_bounds(),
+                state.range_to_bounds(&target),
+                state.scroll_offset(),
+            )
+        })
+    };
+    let before = geometry(cx);
+    cx.simulate_mouse_move(before.1.unwrap().center(), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.read(|cx| assert!(editor.read(cx).diagnostic_popover().is_some()));
+    assert_eq!(geometry(cx), before);
+    cx.simulate_mouse_move(before.0.center(), None, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.read(|cx| assert!(editor.read(cx).diagnostic_popover().is_none()));
+    assert_eq!(geometry(cx), before);
+}
+
+#[gpui::test]
+fn the_text_overlay_starts_below_the_open_search_panel(cx: &mut TestAppContext) {
+    let (editor, cx) = searchable_editor(cx);
     let overlay_top = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.debug_bounds("overlay")

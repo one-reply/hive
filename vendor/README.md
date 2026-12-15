@@ -8,7 +8,11 @@ The diff changes are confined to `src/diff/{document,mod,state}.rs`. The review 
 
 `src/input/{input,editor}.rs` also add `text_overlay`: an element laid over a multi-line input's text area, inside the box below the search panel rather than over the whole input. Hive's sticky scroll header sits there, so an open Find bar no longer hides under it.
 
+`src/input/overlay.rs` keeps the match anchor out of `SearchSignature`. The anchor can move on a keystroke or paste. Showing Find again on that change selected the whole query, so the next Delete cleared it. Explicit Find requests still use `activation_revision`. Covered by `crates/hive/tests/editor_widget.rs`.
+
 `src/input/popovers/{mod,hover_popover}.rs` keep the editor's hover, diagnostic and completion-doc popovers readable. Their compact code blocks get no border and no language label (empty `code_block_actions` suppress it; the label needs the block's top padding the popover removes), and the surfaces drop `.shadow_md()`, which replaced the ring `popover_style` draws as their only edge.
+
+The shared hover and diagnostic popover in `src/input/popovers/hover_popover.rs` uses an absolutely positioned placeholder. A normal flex child adds a gap even at zero width, changing line wrapping as the pointer moves. `crates/hive/tests/editor_widget.rs` checks the position of a Find match as the popover opens and closes.
 
 `src/native_menu/macos.rs` asks AppKit to keep each menu item's image (`preferredImageVisibility = .visible`). From macOS 27 `NSMenu` hides item images unless the item opts in, so the icons passed to `NativeMenu::menu_with_icon*` never appeared. The property is set only where the system has it.
 
