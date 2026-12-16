@@ -192,6 +192,7 @@ impl DiffAnnotation {
 }
 
 type FileRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> AnyElement>;
+type NoticeRenderer = Rc<dyn Fn(&DiffFile, &mut Window, &mut App) -> Option<AnyElement>>;
 type AnnotationRenderer = Rc<dyn Fn(&DiffAnnotation, &mut Window, &mut App) -> AnyElement>;
 type MarkerRenderer = Rc<dyn Fn(&DiffGutterMarker, &mut Window, &mut App) -> AnyElement>;
 type RangeHandler = Rc<dyn Fn(&DiffLineRange, &mut Window, &mut App)>;
@@ -233,6 +234,7 @@ pub struct Diff {
     change_background: bool,
     soft_wrap: bool,
     header: HeaderSlots,
+    notice_content: Option<NoticeRenderer>,
     annotations: Rc<Annotations>,
     annotation_content: Option<AnnotationRenderer>,
     decorations: Rc<Decorations>,
@@ -265,6 +267,7 @@ impl Diff {
             change_background: true,
             soft_wrap: false,
             header: HeaderSlots::default(),
+            notice_content: None,
             annotations: Rc::default(),
             annotation_content: None,
             decorations: Rc::default(),
@@ -377,6 +380,15 @@ impl Diff {
         self.gutter_marker_content = Some(Rc::new(move |marker, window, cx| {
             render(marker, window, cx).into_any_element()
         }));
+        self
+    }
+    /// Replaces the notice or preview row of a file when returning `Some`,
+    /// falling back to the built-in summary when returning `None`.
+    pub fn render_notice<F>(mut self, render: F) -> Self
+    where
+        F: Fn(&DiffFile, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    {
+        self.notice_content = Some(Rc::new(render));
         self
     }
     /// Replaces the content of each file header, keeping its shell, separator
@@ -582,6 +594,7 @@ fn render_diff(
         change_background: props.change_background,
         soft_wrap,
         header: props.header,
+        notice_content: props.notice_content,
         annotations: props.annotations.clone(),
         annotation_content: props.annotation_content,
         decorations: props.decorations,
@@ -829,6 +842,7 @@ struct CodePresentation {
     change_background: bool,
     soft_wrap: bool,
     header: HeaderSlots,
+    notice_content: Option<NoticeRenderer>,
     annotations: Rc<Annotations>,
     annotation_content: Option<AnnotationRenderer>,
     decorations: Rc<Decorations>,
@@ -948,7 +962,11 @@ fn render_row(
 ) -> AnyElement {
     match row {
         DisplayRow::File(file) => render_file_header(*file, &code, window, cx),
-        DisplayRow::Notice(file) => render_notice(&code.files[*file], cx),
+        DisplayRow::Notice(file) => code
+            .notice_content
+            .as_ref()
+            .and_then(|render| render(&code.files[*file], window, cx))
+            .unwrap_or_else(|| render_notice(&code.files[*file], cx)),
         DisplayRow::Hunk { file, hunk } => render_hunk_separator(*file, *hunk, &code, cx),
         DisplayRow::Fold { file, pairs } => render_fold(*file, pairs.clone(), &code, cx),
         DisplayRow::Conflict {

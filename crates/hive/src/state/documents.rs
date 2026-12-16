@@ -25,6 +25,7 @@ mod workspace_symbols;
 pub(crate) use document::FormatterSetup;
 pub(crate) use document::{
     Changes, Content, Document, Indentation, PackageRow, PreviewMode, PreviewState, SaveBlocker,
+    render_image,
 };
 pub(crate) use document::{STICKY_BORDER_WIDTH, sticky_row_limit};
 pub(crate) use gutter::{Change, Gutter};

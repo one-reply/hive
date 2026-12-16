@@ -132,8 +132,8 @@ fn local_sections_keep_both_patches_and_historical_reviews_use_their_own_invento
             .unwrap()
             .unwrap()
     };
-    let (index, staged, staged_revision) = load(&entries[0].request);
-    let (work, disk, disk_revision) = load(&entries[1].request);
+    let (index, staged, staged_revision, _) = load(&entries[0].request);
+    let (work, disk, disk_revision, _) = load(&entries[1].request);
     assert_ne!(index.path(), work.path());
     assert_ne!(staged_revision.unwrap(), disk_revision.unwrap());
     assert!(staged.patch().contains("-committed\n+index"));
@@ -145,7 +145,7 @@ fn local_sections_keep_both_patches_and_historical_reviews_use_their_own_invento
         request.source = source;
         let entries = catalog::read(&request).unwrap();
         assert_eq!(entries.len(), 1);
-        let (_, patch, _) = load(&entries[0].request);
+        let (_, patch, _, _) = load(&entries[0].request);
         assert!(patch.patch().contains("-original\n+committed"));
     }
     hive_core::git::diff::apply_hunk(
@@ -196,10 +196,89 @@ fn an_oversized_file_keeps_its_header_and_can_recover_with_a_binary_patch() {
     let entry = catalog::read(&request).unwrap().remove(0);
     let key = request.block_key();
     let mut block = Block::new(entry, &key);
-    assert!(block.install(&key, read_block(&request, &key, None)));
+    assert!(block.install(&key, read_block(&request, &key, None)).0);
     assert_eq!(block.file.path(), &key);
     assert!(block.error.is_some() && block.patch.is_none());
     fs::write(path, [0, 1, 2]).unwrap();
-    assert!(block.install(&key, read_block(&request, &key, None)));
+    assert!(block.install(&key, read_block(&request, &key, None)).0);
     assert!(block.error.is_none() && block.file.is_binary());
+}
+
+#[test]
+fn image_blocks_attach_previews_skip_unchanged_polls_and_return_replaced_textures() {
+    use super::{Block, catalog, read_block};
+    use crate::state::git::DiffRequest;
+    use hive_core::{git::testing, projects::Target};
+
+    let fixture =
+        Fixture(std::env::temp_dir().join(format!("hive-review-images-{}", std::process::id())));
+    testing::init(&fixture.0);
+    let write_png = |path: &std::path::Path, width, height| {
+        let img = ::image::RgbaImage::from_pixel(width, height, ::image::Rgba([40, 140, 240, 255]));
+        img.save(path).unwrap();
+    };
+    let file_path = fixture.0.join("supplement.png");
+    write_png(&file_path, 16, 12);
+
+    let request = DiffRequest {
+        target: Target {
+            host: Host::Local,
+            project: fixture.0.clone(),
+            path: fixture.0.clone(),
+        },
+        path: "supplement.png".into(),
+        old_path: None,
+        source: DiffSource::Untracked,
+        whole_file_only: false,
+    };
+    let entry = catalog::read(&request).unwrap().remove(0);
+    let key = request.block_key();
+    let mut block = Block::new(entry, &key);
+
+    let first = read_block(&request, &key, None);
+    let (updated, replaced) = block.install(&key, first);
+    assert!(updated && replaced.is_none());
+    assert!(block.file.has_preview());
+    let initial_images = std::sync::Arc::downgrade(block.images.as_ref().unwrap());
+    assert_eq!(
+        block
+            .images
+            .as_ref()
+            .unwrap()
+            .modified
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .dimensions,
+        (16, 12)
+    );
+    assert!(block.cached_bytes() >= 16 * 12 * 4);
+
+    // An unchanged poll returns Ok(None) without re-reading or replacing the retained image.
+    let unchanged = read_block(&request, &key, block.patch.as_deref());
+    let (updated, replaced) = block.install(&key, unchanged);
+    assert!(!updated && replaced.is_none());
+    assert!(initial_images.upgrade().is_some());
+
+    // Replacing the file on disk changes the --full-index hash and returns the old texture set.
+    write_png(&file_path, 32, 24);
+    let refreshed = read_block(&request, &key, block.patch.as_deref());
+    let (updated, replaced) = block.install(&key, refreshed);
+    assert!(updated);
+    drop(replaced);
+    assert!(initial_images.upgrade().is_none());
+    assert_eq!(
+        block
+            .images
+            .as_ref()
+            .unwrap()
+            .modified
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .dimensions,
+        (32, 24)
+    );
 }

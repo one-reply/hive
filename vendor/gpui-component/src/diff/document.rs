@@ -398,6 +398,7 @@ pub struct DiffFile {
     inner: Arc<DocumentInner>,
     review_key: Option<SharedString>,
     pub(super) notice: Option<SharedString>,
+    pub(super) preview: bool,
     language: Option<SharedString>,
 }
 
@@ -471,11 +472,25 @@ impl DiffFile {
             language: None,
             review_key: None,
             notice: None,
+            preview: false,
         }
     }
 
     pub(super) fn same_document(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner) && self.language == other.language
+        Arc::ptr_eq(&self.inner, &other.inner)
+            && self.language == other.language
+            && self.preview == other.preview
+    }
+
+    /// Marks this file as carrying a collapsible body preview row above any hunks.
+    pub fn with_preview(mut self, preview: bool) -> Self {
+        self.preview = preview;
+        self
+    }
+
+    /// Whether this file carries an application-rendered preview row.
+    pub fn has_preview(&self) -> bool {
+        self.preview
     }
 
     /// Identifies this document separately from another version of the same path.

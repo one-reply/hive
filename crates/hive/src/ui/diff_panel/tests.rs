@@ -161,3 +161,128 @@ fn the_shared_view_loads_visible_files_and_a_manual_scroll_cancels_the_sidebar_t
         assert!(r.listed && r.order.is_empty() && r.error.is_none())
     });
 }
+
+#[gpui::test]
+fn image_changes_render_in_split_and_unified_modes_and_collapse_cleanly(cx: &mut TestAppContext) {
+    let fixture =
+        Fixture(std::env::temp_dir().join(format!("hive-review-img-ui-{}", std::process::id())));
+    testing::init(&fixture.0);
+    ::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([10, 20, 30, 255]))
+        .save(fixture.0.join("edited.png"))
+        .unwrap();
+    fs::write(
+        fixture.0.join("badge.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10" fill="blue"/></svg>"#,
+    )
+    .unwrap();
+    testing::run(&fixture.0, &["add", "edited.png", "badge.svg"]);
+    testing::run(&fixture.0, &["commit", "-qm", "base"]);
+
+    ::image::RgbaImage::from_pixel(32, 20, ::image::Rgba([200, 100, 50, 255]))
+        .save(fixture.0.join("edited.png"))
+        .unwrap();
+    ::image::RgbaImage::from_pixel(20, 20, ::image::Rgba([50, 220, 100, 255]))
+        .save(fixture.0.join("supplement.png"))
+        .unwrap();
+    fs::write(
+        fixture.0.join("badge.svg"),
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="10" fill="green"/></svg>"#,
+    )
+    .unwrap();
+
+    let target = Target {
+        host: Host::Local,
+        project: fixture.0.clone(),
+        path: fixture.0.clone(),
+    };
+    let request = DiffRequest {
+        target: target.clone(),
+        path: "badge.svg".into(),
+        old_path: None,
+        source: DiffSource::WorkingTree,
+        whole_file_only: false,
+    };
+
+    cx.update(gpui_kit::init);
+    let store = cx.new(|cx| {
+        Store::new(
+            Err(StateError::Io {
+                operation: "test",
+                path: fixture.0.clone(),
+                source: std::io::Error::other("read only"),
+            }),
+            Access::Held,
+            cx,
+        )
+    });
+    let projects = cx.new(|cx| Projects::new(&store, cx));
+    let git = cx.new(|cx| Git::new(projects, cx));
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let dock = cx.new(|cx| DockArea::new("test-img-review", None, window, cx));
+        WindowHost(
+            cx.new(|cx| DiffPanel::over(request, dock.downgrade(), git, store.clone(), window, cx)),
+        )
+    });
+    let panel = host.read_with(cx, |w, _| w.0.clone());
+    let review = panel.read_with(cx, |p, _| p.review.clone());
+    review.update(cx, |r, cx| r.set_active(true, cx));
+    draw(cx);
+    draw(cx);
+
+    // Reveal each changed image so the 280px viewport visits and loads all three blocks.
+    for (path, source) in [
+        ("edited.png", DiffSource::WorkingTree),
+        ("supplement.png", DiffSource::Untracked),
+    ] {
+        panel.update(cx, |p, cx| {
+            p.reveal(
+                DiffRequest {
+                    target: target.clone(),
+                    path: path.into(),
+                    old_path: None,
+                    source,
+                    whole_file_only: false,
+                },
+                cx,
+            )
+        });
+        cx.executor().advance_clock(Duration::from_millis(300));
+        draw(cx);
+        draw(cx);
+    }
+
+    review.read_with(cx, |r, _| {
+        assert_eq!(r.order.len(), 3);
+        let untracked = &r.blocks["untracked/supplement.png"];
+        assert!(untracked.file.has_preview());
+        assert!(untracked.images.as_ref().unwrap().modified.is_some());
+        let edited = &r.blocks["changes/edited.png"];
+        assert!(edited.file.has_preview());
+        assert!(edited.images.as_ref().unwrap().original.is_some());
+        assert!(edited.images.as_ref().unwrap().modified.is_some());
+        let svg = &r.blocks["changes/badge.svg"];
+        assert!(svg.file.has_preview());
+        assert!(svg.patch.as_ref().unwrap().hunks().len() == 1);
+    });
+
+    // Switch to Split mode and collapse the SVG file; both preview and code hunks fold away.
+    store.update(cx, |s, cx| s.set_diff_split(true, cx));
+    draw(cx);
+    panel.update(cx, |p, cx| {
+        let before = p.display.read(cx).list().item_count();
+        p.display.update(cx, |d, cx| {
+            d.set_file_collapsed("changes/badge.svg", true, cx)
+        });
+        let after = p.display.read(cx).list().item_count();
+        assert!(
+            after + 2 <= before,
+            "collapsing hides both preview and hunks"
+        );
+    });
+    draw(cx);
+
+    // Closing the review releases all retained block previews.
+    review.update(cx, |r, cx| r.close(cx));
+    draw(cx);
+    review.read_with(cx, |r, _| assert!(r.blocks.is_empty()));
+}

@@ -37,6 +37,9 @@ impl DiffPanel {
         }
         let model = self.review.clone();
         let headers = model.clone();
+        let previews = model.clone();
+        let display = self.display.clone();
+        let notice_pan = pan.clone();
         let store = self.store.clone();
         let git = self.git.clone();
         let panel = cx.entity().downgrade();
@@ -49,6 +52,24 @@ impl DiffPanel {
                 let header = header(file, block.clone(), &store, window, cx);
                 // The widget reserves a disclosure button and horizontal padding outside the slot.
                 in_viewport(header, &pan, window.rem_size() * 2.75).into_any_element()
+            })
+            .render_notice(move |file, _, cx| {
+                let block = previews.read(cx).blocks.get(file.path())?;
+                let images = block.images.as_ref()?;
+                let has_hunks = block
+                    .patch
+                    .as_ref()
+                    .is_some_and(|patch| !patch.hunks().is_empty());
+                let mode = display.read(cx).mode();
+                let card = super::image_diff::render(
+                    file,
+                    &block.entry.request.path,
+                    images,
+                    has_hunks,
+                    mode,
+                    cx,
+                );
+                Some(in_viewport(card, &notice_pan, px(0.)).into_any_element())
             })
             .on_line_click(move |position, event, _, cx| {
                 if event.click_count() < 2 || position.side() != DiffSide::Modified {

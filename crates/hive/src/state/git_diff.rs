@@ -9,7 +9,9 @@ use hive_core::git::{
 use std::{collections::HashMap, sync::Arc};
 
 pub(crate) mod catalog;
+mod images;
 use catalog::Entry;
+pub(crate) use images::{RenderedImageDiff, RenderedImageSide};
 
 const PARALLEL_READS: usize = 2;
 const PATCH_CACHE_BYTES: usize = 24 * 1024 * 1024;
@@ -19,6 +21,7 @@ pub(crate) struct Block {
     pub entry: Entry,
     pub file: DiffFile,
     pub patch: Option<Arc<FileDiff>>,
+    pub images: Option<Arc<RenderedImageDiff>>,
     pub revision: Option<Revision>,
     error: Option<String>,
     checked: Option<u64>,
@@ -30,19 +33,36 @@ impl Block {
             file: DiffFile::notice(key.clone(), "Loading changes…"),
             entry,
             patch: None,
+            images: None,
             revision: None,
             error: None,
             checked: None,
         }
     }
 
-    fn install(&mut self, key: &SharedString, result: Result<Option<Loaded>, String>) -> bool {
-        match result {
-            Ok(Some((file, patch, revision))) => {
+    fn cached_bytes(&self) -> usize {
+        self.patch
+            .as_ref()
+            .map_or(0, |patch| patch.patch().len())
+            .saturating_add(
+                self.images
+                    .as_ref()
+                    .map_or(0, |images| images.pixel_bytes()),
+            )
+    }
+
+    fn install(
+        &mut self,
+        key: &SharedString,
+        result: Result<Option<Loaded>, String>,
+    ) -> (bool, Option<Arc<RenderedImageDiff>>) {
+        let replaced = match result {
+            Ok(Some((file, patch, revision, images))) => {
                 self.file = file;
                 self.patch = Some(patch);
                 self.revision = revision;
                 self.error = None;
+                std::mem::replace(&mut self.images, images)
             }
             Err(error) if self.error.as_ref() != Some(&error) => {
                 tracing::warn!(path = %self.entry.request.path, %error, "diff preview failed");
@@ -50,10 +70,11 @@ impl Block {
                 self.patch = None;
                 self.revision = None;
                 self.error = Some(error);
+                self.images.take()
             }
-            _ => return false,
-        }
-        true
+            _ => return (false, None),
+        };
+        (true, replaced)
     }
 }
 
@@ -119,7 +140,9 @@ impl GitDiff {
         if !self.request.same_review(&request) {
             self.inventory = None;
             self.patches.clear();
-            self.blocks.clear();
+            for (_, mut block) in self.blocks.drain() {
+                RenderedImageDiff::drop_textures(block.images.take(), cx);
+            }
             self.order.clear();
             self.visible.clear();
             self.generation += 1;
@@ -153,6 +176,17 @@ impl GitDiff {
             self.inventory = None;
             self.pending = false;
         }
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.set_active(false, cx);
+        for (_, mut block) in self.blocks.drain() {
+            RenderedImageDiff::drop_textures(block.images.take(), cx);
+        }
+        self.order.clear();
+        self.visible.clear();
+        self.listed = false;
+        self.generation += 1;
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -215,23 +249,30 @@ impl GitDiff {
         };
         let mut changed = self.error.take().is_some() || first_result;
         self.epoch += 1;
+        let mut previous = std::mem::take(&mut self.blocks);
         let mut blocks = HashMap::with_capacity(entries.len());
         let mut order = Vec::with_capacity(entries.len());
         for entry in entries {
             let key = entry.request.block_key();
-            let block = match self.blocks.remove(&key) {
+            let block = match previous.remove(&key) {
                 Some(mut block) if block.entry.request == entry.request => {
                     changed |= block.entry != entry;
                     block.entry = entry;
                     block
                 }
-                _ => {
+                other => {
+                    if let Some(mut stale) = other {
+                        RenderedImageDiff::drop_textures(stale.images.take(), cx);
+                    }
                     changed = true;
                     Block::new(entry, &key)
                 }
             };
             blocks.insert(key.clone(), block);
             order.push(key);
+        }
+        for (_, mut removed) in previous {
+            RenderedImageDiff::drop_textures(removed.images.take(), cx);
         }
         changed |= self.order != order;
         self.order = order;
@@ -282,11 +323,15 @@ impl GitDiff {
                         && block.entry.request == request
                     {
                         block.checked = Some(epoch);
-                        if block.install(&key, result) {
-                            this.trim_cache();
+                        let (updated, replaced) = block.install(&key, result);
+                        RenderedImageDiff::drop_textures(replaced, cx);
+                        if updated {
+                            this.trim_cache(cx);
                             this.generation += 1;
                             cx.notify();
                         }
+                    } else if let Ok(Some((_, _, _, images))) = result {
+                        RenderedImageDiff::drop_textures(images, cx);
                     }
                     this.load_visible(cx);
                 });
@@ -295,13 +340,8 @@ impl GitDiff {
         }
     }
 
-    fn trim_cache(&mut self) {
-        let mut bytes: usize = self
-            .blocks
-            .values()
-            .filter_map(|b| b.patch.as_ref())
-            .map(|p| p.patch().len())
-            .sum();
+    fn trim_cache(&mut self, cx: &mut App) {
+        let mut bytes: usize = self.blocks.values().map(Block::cached_bytes).sum();
         if bytes <= PATCH_CACHE_BYTES {
             return;
         }
@@ -310,7 +350,9 @@ impl GitDiff {
             .blocks
             .iter()
             .filter(|(key, block)| {
-                block.patch.is_some() && *key != &selected && !self.visible.contains(key)
+                (block.patch.is_some() || block.images.is_some())
+                    && *key != &selected
+                    && !self.visible.contains(key)
             })
             .map(|(key, block)| (block.checked, key.clone()))
             .collect::<Vec<_>>();
@@ -320,9 +362,8 @@ impl GitDiff {
                 .blocks
                 .get_mut(&key)
                 .expect("cache candidate still belongs to the review");
-            if let Some(patch) = block.patch.take() {
-                bytes -= patch.patch().len();
-            }
+            bytes = bytes.saturating_sub(block.cached_bytes());
+            RenderedImageDiff::drop_textures(block.images.take(), cx);
             *block = Block::new(block.entry.clone(), &key);
             if bytes <= PATCH_CACHE_BYTES {
                 break;
@@ -331,7 +372,12 @@ impl GitDiff {
     }
 }
 
-type Loaded = (DiffFile, Arc<FileDiff>, Option<Revision>);
+type Loaded = (
+    DiffFile,
+    Arc<FileDiff>,
+    Option<Revision>,
+    Option<Arc<RenderedImageDiff>>,
+);
 
 fn read_block(
     request: &DiffRequest,
@@ -350,11 +396,17 @@ fn read_block(
     let Some(files) = changed_display(&patch, previous)? else {
         return Ok(None);
     };
+    let images = (files.len() == 1)
+        .then(|| RenderedImageDiff::read(request, &patch))
+        .flatten();
     // A rename with further edits can match both literal pathspecs. Never apply an
     // ambiguous patch or attach its selection to an unrelated path.
     let file = match files.as_slice() {
         [] => DiffFile::notice(key.clone(), "No changes in this file."),
-        [file] => file.clone().with_review_key(key.clone()),
+        [file] => file
+            .clone()
+            .with_review_key(key.clone())
+            .with_preview(images.is_some()),
         _ => return Err("This patch contains multiple files. Review it in the terminal.".into()),
     };
     let revision = Revision::from_diff(
@@ -364,7 +416,7 @@ fn read_block(
         &request.source,
         &patch,
     );
-    Ok(Some((file, Arc::new(patch), revision)))
+    Ok(Some((file, Arc::new(patch), revision, images)))
 }
 
 fn changed_display(
