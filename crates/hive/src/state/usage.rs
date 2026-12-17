@@ -108,10 +108,9 @@ mod tests {
         move |ask| {
             asked.lock().unwrap().push(ask.clone());
             let answer = |vendor| Answer {
-                provider: Provider {
-                    vendor,
-                    windows: vec![],
-                    error: error_of(vendor),
+                provider: match error_of(vendor) {
+                    Some(error) => Provider::failed(vendor, error),
+                    None => Provider::single(vendor, vec![]),
                 },
                 received: Instant::now(),
             };

@@ -105,10 +105,9 @@ mod tests {
         after: Duration,
     ) -> Answer {
         Answer {
-            provider: Provider {
-                vendor,
-                windows: vec![],
-                error,
+            provider: match error {
+                Some(error) => Provider::failed(vendor, error),
+                None => Provider::single(vendor, vec![]),
             },
             received: polled + after,
         }
