@@ -340,15 +340,8 @@ impl Document {
                 .spawn(async move {
                     let decoded = images::decode(&path, format, &source, viewport)
                         .map_err(|e| e.to_string())?;
-                    let (width, height) = decoded.dimensions();
                     let omitted_resources = decoded.omitted_resources();
-                    let mut pixels = decoded.into_pixels();
-                    for pixel in pixels.as_chunks_mut::<4>().0 {
-                        pixel.swap(0, 2);
-                    }
-                    let buffer = ::image::RgbaImage::from_raw(width, height, pixels)
-                        .expect("decoded image guarantees exactly width * height RGBA pixels");
-                    let image = Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)]));
+                    let image = render_image(decoded);
                     Ok::<_, String>((image, omitted_resources))
                 })
                 .await;
@@ -363,6 +356,17 @@ impl Document {
         }));
         cx.notify();
     }
+}
+
+pub(crate) fn render_image(decoded: images::Decoded) -> Arc<RenderImage> {
+    let (width, height) = decoded.dimensions();
+    let mut pixels = decoded.into_pixels();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    let buffer = ::image::RgbaImage::from_raw(width, height, pixels)
+        .expect("decoded image guarantees exactly width * height RGBA pixels");
+    Arc::new(RenderImage::new(vec![::image::Frame::new(buffer)]))
 }
 
 fn device_viewport(size: Size<Pixels>, scale: f32) -> (u32, u32) {

@@ -4,6 +4,9 @@ use crate::host::Host;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path};
 
+mod images;
+pub use images::{ImageDiff, ImageSide, read_images};
+
 /// Maximum textual patch retained for a single file.
 pub const PREVIEW_LIMIT: usize = 1024 * 1024;
 

@@ -1423,8 +1423,13 @@ impl DiffState {
             if self.collapsed.contains(file.path()) {
                 continue;
             }
-            if file.pairs().is_empty() {
+            if file.has_preview() {
                 rows.push(DisplayRow::Notice(ix));
+            }
+            if file.pairs().is_empty() {
+                if !file.has_preview() {
+                    rows.push(DisplayRow::Notice(ix));
+                }
             } else if file.status() == DiffFileStatus::Unchanged {
                 rows.extend((0..file.pairs().len()).map(|line| DisplayRow::Code {
                     file: ix,
@@ -1626,9 +1631,10 @@ fn changed_groups(rows: &[DisplayRow], files: &[DiffFile]) -> Vec<usize> {
     rows.iter()
         .enumerate()
         .filter_map(|(ix, row)| {
-            // Navigation must reach lazy review blocks before their hunks are available.
+            // Navigation must reach lazy review blocks and standalone previews without hunks.
             if let DisplayRow::Notice(file) = row
-                && files[*file].notice.is_some()
+                && (files[*file].notice.is_some()
+                    || (files[*file].has_preview() && files[*file].pairs().is_empty()))
             {
                 return Some(ix);
             }

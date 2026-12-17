@@ -31,6 +31,7 @@ use hive_core::git::review_notes::Line;
 
 mod blocks;
 mod comments;
+mod image_diff;
 mod viewport;
 use viewport::Reveal;
 
@@ -251,7 +252,7 @@ impl BasePanel for DiffPanel {
     fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let id = cx.entity_id();
         self.git.update(cx, |g, _| g.set_diff_visible(id, None));
-        self.review.update(cx, |r, cx| r.set_active(false, cx));
+        self.review.update(cx, |r, cx| r.close(cx));
     }
 }
 impl Panel for DiffPanel {

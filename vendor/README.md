@@ -2,7 +2,7 @@
 
 Hive builds the published gpui-component 0.9.0 source with a local Cargo patch. The original crate checksum is `45bbfdba0efa392190f2fd446ec311325302eb047d5ce45dc1bcf189cb18f5eb`. Its license is in the package directory. [Upstream source](https://github.com/longbridge/gpui-kit/tree/7591a35eced761e3613c01e71ff04c10129dae1a/crates/component)
 
-The diff changes are confined to `src/diff/{document,mod,state}.rs`. The review needs the widget's measured list for smooth scrolling, stable keys for two versions of the same path, per-file loading/error notices, and the identity of the document containing a text selection. Previously highlighted documents retain their syntax presentation when another patch arrives.
+The diff changes are confined to `src/diff/{document,mod,state}.rs`. The review needs the widget's measured list for smooth scrolling, stable keys for two versions of the same path, per-file loading/error notices and collapsible file previews (`DiffFile::with_preview`, `Diff::render_notice`), and the identity of the document containing a text selection. Previously highlighted documents retain their syntax presentation when another patch arrives.
 
 `src/input/{input,editor}.rs` add `capable_context_menu`: like `context_menu`, it replaces the built-in right-click menu, but its builder also gets the `InputContextMenuCapabilities` (selection, read-only, definition, code actions), so Hive's editor menu keeps the built-in availability rules while adding its own item and Lucide icons the crate's reduced `IconName` lacks. The built-in menu itself is unchanged.
 
