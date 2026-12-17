@@ -216,7 +216,7 @@ fn level_ramp(position: f32, [ok, warning, critical]: [Hsla; 3]) -> Hsla {
 /// Logo and a bar of what is left of the limit that will stop work first; the provider's name
 /// and every window show on hover.
 fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut App) -> AnyElement {
-    let binding = available_window(provider);
+    let binding = provider.binding_window();
     let summary = if let Some(binding) = binding {
         Progress::new(("usage-bar", ix))
             .with_size(BAR_HEIGHT)
@@ -278,13 +278,6 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
     )
 }
 
-fn available_window(provider: &Provider) -> Option<&UsageWindow> {
-    if provider.error.is_some() {
-        return None;
-    }
-    usage::binding_window(&provider.windows)
-}
-
 fn usage_card(provider: &Provider, window: &mut Window, cx: &mut App) -> Div {
     let card = v_flex()
         .w(CARD_WIDTH)
@@ -293,16 +286,50 @@ fn usage_card(provider: &Provider, window: &mut Window, cx: &mut App) -> Div {
     if let Some(error) = &provider.error {
         return card.child(error.to_string());
     }
-    if provider.windows.is_empty() {
+    if provider.groups().is_empty() {
         return card.child("no data");
     }
+    let mut bar_ix = 0;
     card.children(
         provider
-            .windows
+            .groups()
             .iter()
             .enumerate()
-            .map(|(ix, limit)| window_details(ix, limit, window, cx)),
+            .map(|(group_ix, group)| {
+                let windows: Vec<Div> = group
+                    .windows
+                    .iter()
+                    .map(|limit| {
+                        let ix = bar_ix;
+                        bar_ix += 1;
+                        window_details(ix, limit, window, cx)
+                    })
+                    .collect();
+                group_details(group_ix > 0, group.name.as_deref(), windows, cx)
+            }),
     )
+}
+
+fn group_details(divided: bool, name: Option<&str>, windows: Vec<Div>, cx: &App) -> Div {
+    v_flex()
+        .gap_3()
+        .when(divided, |section| {
+            section.child(div().w_full().h_px().bg(cx.theme().border))
+        })
+        .child(
+            v_flex()
+                .gap_2()
+                .when_some(name, |section, name| {
+                    section.child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(SharedString::from(name.to_owned())),
+                    )
+                })
+                .child(v_flex().gap_3().children(windows)),
+        )
 }
 
 fn window_details(ix: usize, limit: &UsageWindow, window: &mut Window, cx: &mut App) -> Div {
@@ -413,7 +440,7 @@ impl Render for StatusBarView {
 
 #[cfg(test)]
 mod tests {
-    use super::{available_window, keep_awake_tooltip, level_position, level_ramp};
+    use super::{keep_awake_tooltip, level_position, level_ramp};
     use crate::ui::hover::mix_colors;
     use gpui_kit::hsla;
     use hive_core::usage::UsageLevel;
@@ -455,26 +482,72 @@ mod tests {
 
     #[test]
     fn unavailable_limits_never_show_cached_usage() {
-        let mut provider = Provider {
-            vendor: Vendor::Antigravity,
-            windows: vec![UsageWindow {
+        let mut provider = Provider::single(
+            Vendor::Antigravity,
+            vec![UsageWindow {
                 label: "5h",
                 percent: 40.,
                 resets_at: None,
             }],
-            error: None,
-        };
-        assert!(available_window(&provider).is_some());
+        );
+        assert!(provider.binding_window().is_some());
         for error in [
             UsageError::Credentials(CredentialError::Expired("agy")),
             UsageError::Http("offline".into()),
         ] {
             provider.error = Some(error);
-            assert!(available_window(&provider).is_none());
+            assert!(provider.binding_window().is_none());
         }
         provider.error = None;
-        assert!(available_window(&provider).is_some());
-        provider.windows.clear();
-        assert!(available_window(&provider).is_none());
+        assert!(provider.binding_window().is_some());
+        assert!(
+            Provider::single(Vendor::Antigravity, vec![])
+                .binding_window()
+                .is_none()
+        );
+    }
+
+    use gpui_kit as gpui;
+
+    #[gpui::test]
+    fn grouped_usage_card_renders_each_pool_within_card_width(cx: &mut gpui::TestAppContext) {
+        use super::{CARD_WIDTH, usage_card};
+        use gpui_kit::{
+            Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Window, div,
+        };
+        use hive_core::usage::UsageGroup;
+
+        struct CardView(Provider);
+        impl Render for CardView {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().child(usage_card(&self.0, window, cx).debug_selector(|| "usage-card".into()))
+            }
+        }
+
+        let window_of = |label, percent| UsageWindow {
+            label,
+            percent,
+            resets_at: None,
+        };
+        let provider = Provider::grouped(
+            Vendor::Antigravity,
+            vec![
+                UsageGroup {
+                    name: Some("Gemini Models".into()),
+                    windows: vec![window_of("5h", 65.), window_of("7d", 7.)],
+                },
+                UsageGroup {
+                    name: Some("Claude and GPT models".into()),
+                    windows: vec![window_of("5h", 0.), window_of("7d", 98.)],
+                },
+            ],
+            0,
+        );
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| CardView(provider));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds("usage-card").unwrap();
+        assert_eq!(bounds.size.width, CARD_WIDTH);
+        assert!(bounds.size.height > gpui_kit::px(180.));
     }
 }

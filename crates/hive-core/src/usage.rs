@@ -13,11 +13,25 @@ use crate::keychain::{self, CredentialError};
 use serde_json::Value;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// One rate-limit window (`5h`, `7d`, `Plan`) of a quota pool.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UsageWindow {
+    /// Short window label shown in the details card.
     pub label: &'static str,
+    /// Share of the window already consumed, `0.0..=100.0`.
     pub percent: f64,
+    /// When the window refreshes, if known.
     pub resets_at: Option<SystemTime>,
+}
+
+/// One independent quota pool of a vendor: unnamed when a vendor has one account-wide quota,
+/// or named by model family when a vendor splits limits into separate pools.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageGroup {
+    /// Display name of the model pool when the vendor reports separate families.
+    pub name: Option<String>,
+    /// Rate-limit windows shared within this pool.
+    pub windows: Vec<UsageWindow>,
 }
 
 #[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
@@ -74,12 +88,34 @@ impl Vendor {
         }
     }
 
-    fn fetch(self) -> Result<Vec<UsageWindow>, UsageError> {
+    fn fetch(self) -> Result<Fetched, UsageError> {
         match self {
-            Self::Claude => claude(),
-            Self::Codex => codex(),
-            Self::Cursor => cursor::fetch(),
+            Self::Claude => claude().map(Fetched::single),
+            Self::Codex => codex().map(Fetched::single),
+            Self::Cursor => cursor::fetch().map(Fetched::single),
             Self::Antigravity => antigravity::fetch(),
+        }
+    }
+}
+
+struct Fetched {
+    groups: Vec<UsageGroup>,
+    active_group: usize,
+}
+
+impl Fetched {
+    fn single(windows: Vec<UsageWindow>) -> Self {
+        let groups = if windows.is_empty() {
+            vec![]
+        } else {
+            vec![UsageGroup {
+                name: None,
+                windows,
+            }]
+        };
+        Self {
+            groups,
+            active_group: 0,
         }
     }
 }
@@ -87,9 +123,73 @@ impl Vendor {
 /// The limits of one vendor, or why they could not be read.
 #[derive(Clone, Debug)]
 pub struct Provider {
+    /// The vendor these limits belong to.
     pub vendor: Vendor,
-    pub windows: Vec<UsageWindow>,
+    groups: Vec<UsageGroup>,
+    active_group: usize,
+    /// Why the limits could not be read, if the last poll failed.
     pub error: Option<UsageError>,
+}
+
+impl Provider {
+    /// Limits of a vendor with a single account-wide quota pool.
+    pub fn single(vendor: Vendor, windows: Vec<UsageWindow>) -> Self {
+        Self::from_fetched(vendor, Fetched::single(windows))
+    }
+
+    /// Limits of a vendor with separate model-family quota pools; `active_group` selects the
+    /// pool shown in the compact status-bar bar.
+    pub fn grouped(vendor: Vendor, groups: Vec<UsageGroup>, active_group: usize) -> Self {
+        let mut non_empty = Vec::with_capacity(groups.len());
+        let mut active = 0;
+        for (ix, group) in groups.into_iter().enumerate() {
+            if group.windows.is_empty() {
+                continue;
+            }
+            if ix == active_group {
+                active = non_empty.len();
+            }
+            non_empty.push(group);
+        }
+        Self {
+            vendor,
+            groups: non_empty,
+            active_group: active,
+            error: None,
+        }
+    }
+
+    /// A vendor whose limits could not be read on the last poll.
+    pub fn failed(vendor: Vendor, error: UsageError) -> Self {
+        Self {
+            vendor,
+            groups: vec![],
+            active_group: 0,
+            error: Some(error),
+        }
+    }
+
+    fn from_fetched(vendor: Vendor, fetched: Fetched) -> Self {
+        Self::grouped(vendor, fetched.groups, fetched.active_group)
+    }
+
+    /// Independent quota pools reported by the vendor, in display order.
+    pub fn groups(&self) -> &[UsageGroup] {
+        &self.groups
+    }
+
+    /// The window that stops work first in the vendor's active quota pool, or `None` when the
+    /// last poll failed or returned no windows.
+    pub fn binding_window(&self) -> Option<&UsageWindow> {
+        if self.error.is_some() {
+            return None;
+        }
+        let group = self
+            .groups
+            .get(self.active_group)
+            .or_else(|| self.groups.first())?;
+        binding_window(&group.windows)
+    }
 }
 
 /// What one vendor answered in a poll, and when its answer came.
@@ -115,7 +215,7 @@ pub fn poll(ask: &[Vendor]) -> Vec<(Vendor, Option<Answer>)> {
 fn answers(
     vendors: impl Iterator<Item = Vendor>,
     ask: &[Vendor],
-    fetch: impl Fn(Vendor) -> Result<Vec<UsageWindow>, UsageError>,
+    fetch: impl Fn(Vendor) -> Result<Fetched, UsageError>,
     now: impl Fn() -> Instant,
 ) -> Vec<(Vendor, Option<Answer>)> {
     vendors
@@ -144,20 +244,12 @@ pub fn merge(previous: &[Provider], polled: Vec<(Vendor, Option<Answer>)>) -> Ve
         .collect()
 }
 
-fn provider(vendor: Vendor, result: Result<Vec<UsageWindow>, UsageError>) -> Provider {
+fn provider(vendor: Vendor, result: Result<Fetched, UsageError>) -> Provider {
     match result {
-        Ok(windows) => Provider {
-            vendor,
-            windows,
-            error: None,
-        },
+        Ok(fetched) => Provider::from_fetched(vendor, fetched),
         Err(error) => {
             tracing::warn!(provider = vendor.name(), %error, "usage fetch failed");
-            Provider {
-                vendor,
-                windows: vec![],
-                error: Some(error),
-            }
+            Provider::failed(vendor, error)
         }
     }
 }
@@ -459,6 +551,33 @@ mod tests {
     fn binding_window_tolerates_nan_percent() {
         let windows = [window(f64::NAN, None), window(5.0, None)];
         assert_eq!(binding_window(&windows), Some(&windows[1]));
+    }
+
+    #[test]
+    fn grouped_provider_drops_empty_groups_and_binds_to_the_active_one() {
+        let groups = vec![
+            UsageGroup {
+                name: Some("Empty".into()),
+                windows: vec![],
+            },
+            UsageGroup {
+                name: Some("Gemini Models".into()),
+                windows: vec![window(30.0, None)],
+            },
+            UsageGroup {
+                name: Some("Claude and GPT models".into()),
+                windows: vec![window(95.0, None)],
+            },
+        ];
+        let gemini = Provider::grouped(Vendor::Antigravity, groups.clone(), 1);
+        assert_eq!(gemini.groups().len(), 2);
+        assert_eq!(gemini.binding_window().unwrap().percent, 30.0);
+
+        let third_party = Provider::grouped(Vendor::Antigravity, groups.clone(), 2);
+        assert_eq!(third_party.binding_window().unwrap().percent, 95.0);
+
+        let out_of_bounds = Provider::grouped(Vendor::Antigravity, groups, 99);
+        assert_eq!(out_of_bounds.binding_window().unwrap().percent, 30.0);
     }
 
     #[test]
@@ -779,15 +898,11 @@ mod tests {
 
     #[test]
     fn a_vendor_that_was_not_asked_keeps_what_was_last_known_of_it() {
-        let shown = |vendor, percent| Provider {
-            vendor,
-            windows: vec![window(percent, None)],
-            error: None,
-        };
+        let shown = |vendor, percent| Provider::single(vendor, vec![window(percent, None)]);
         let percents = |providers: &[Provider]| -> Vec<_> {
             providers
                 .iter()
-                .map(|p| (p.vendor, p.windows[0].percent))
+                .map(|p| (p.vendor, p.binding_window().unwrap().percent))
                 .collect()
         };
         let previous = [
@@ -826,7 +941,7 @@ mod tests {
             asked.set(asked.get() + 1);
             match vendor {
                 Vendor::Cursor => Err(UsageError::RateLimited { retry_after: None }),
-                _ => Ok(vec![]),
+                _ => Ok(Fetched::single(vec![])),
             }
         };
         let now = || start + Duration::from_secs(30) * asked.get();
