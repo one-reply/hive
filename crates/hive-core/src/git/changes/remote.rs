@@ -1,4 +1,4 @@
-//! Operations that talk to a remote: fetch, fast-forward pull, push, sync and force push.
+//! Operations that talk to a remote: fetch, pull, push, sync and force push.
 //!
 //! A push always names its source branch and its destination, and only ever updates the
 //! remote branch of the same name, as Git's own `push.default=simple` does. Nothing here
@@ -6,7 +6,7 @@
 //! confirmed: the remote one it replaces and the local one it sends.
 use super::Synced;
 use crate::command::Cancellation;
-use crate::git::{GitError, branches, history, rebase, run, run_stoppable, status};
+use crate::git::{GitError, branches, conflicts, history, rebase, run, run_stoppable, status};
 use crate::host::Host;
 use std::path::Path;
 
@@ -78,7 +78,17 @@ pub(super) fn fetch(
     })
 }
 
-pub(super) fn pull(host: &Host, cwd: &Path, stop: &Cancellation) -> Result<Synced, GitError> {
+/// Brings the upstream's commits in as `git pull` with `pull.rebase=false` does: a
+/// fast-forward when the branch has nothing of its own, otherwise a merge commit with Git's
+/// standard message. The flags pin that whatever `pull.*` and `merge.*` say.
+///
+/// `None` when the merge stopped on a conflict: it is left for [`crate::git::conflicts`] to
+/// continue or abort.
+pub(super) fn pull(
+    host: &Host,
+    cwd: &Path,
+    stop: &Cancellation,
+) -> Result<Option<Synced>, GitError> {
     branches::require_clean(host, cwd)?;
     let before = status::read(host, cwd)?;
     if before.upstream.is_none() {
@@ -89,7 +99,12 @@ pub(super) fn pull(host: &Host, cwd: &Path, stop: &Cancellation) -> Result<Synce
     if before.upstream_gone {
         return Err(unpublished(&before));
     }
-    run_stoppable(
+    // Checked against the last fetch: a branch rewritten after its push still shows the
+    // commit it pushed as the upstream until the next fetch.
+    if before.ahead > 0 && before.behind > 0 {
+        refuse_rewritten(host, cwd, &before, &upstream_commit(host, cwd)?)?;
+    }
+    let pulled = run_stoppable(
         host,
         cwd,
         &[
@@ -97,18 +112,25 @@ pub(super) fn pull(host: &Host, cwd: &Path, stop: &Cancellation) -> Result<Synce
             "credential.interactive=false",
             "pull",
             "--no-rebase",
-            "--ff-only",
+            "--ff",
+            "--commit",
+            "--no-squash",
+            "--no-edit",
+            "--no-autostash",
         ],
         stop,
-    )?;
-    // Fast-forward only, so the new commits are exactly those between the old and new HEAD.
+    );
+    if conflicts::paused(host, cwd, pulled)? {
+        return Ok(None);
+    }
+    // The upstream is now part of HEAD, so this counts what came in, merge or fast-forward.
     let range = match before.oid {
-        Some(oid) => format!("{oid}..HEAD"),
-        None => "HEAD".into(),
+        Some(oid) => format!("{oid}..@{{upstream}}"),
+        None => "@{upstream}".into(),
     };
-    Ok(Synced::Pulled {
+    Ok(Some(Synced::Pulled {
         commits: history::count(host, cwd, &[&range])?,
-    })
+    }))
 }
 
 pub(super) fn push_branch(

@@ -45,6 +45,12 @@ const COMMIT_MESSAGE: Item = Item::new(
     "Generate a commit message from staged changes.",
 )
 .keywords(&["generator", "prompt"]);
+const BACKGROUND_FETCH: Item = Item::new(
+    "Fetch in the background",
+    "Every 5 minutes, fetch the remote of the worktree on screen so ahead and behind counts \
+     stay current. Worktrees on SSH hosts are only fetched when you ask.",
+)
+.keywords(&["auto fetch", "autofetch", "remote"]);
 
 /// The Git settings for the settings search: the sections, and each hosting account.
 pub(super) fn findables() -> Vec<Findable> {
@@ -59,6 +65,7 @@ pub(super) fn findables() -> Vec<Findable> {
     });
     [
         Findable::setting(page, &HOSTING),
+        Findable::setting(page, &BACKGROUND_FETCH),
         Findable::setting(page, &COMMIT_MESSAGE),
     ]
     .into_iter()
@@ -130,6 +137,7 @@ impl GitPage {
             input.set_value(recipe.prompt().to_owned(), window, cx)
         });
         let subscriptions = vec![
+            cx.observe(&AppState::get(cx).store.clone(), |_, _, cx| cx.notify()),
             cx.observe_in(&providers, window, |this, _, window, cx| {
                 this.sync(window, cx);
                 cx.notify();

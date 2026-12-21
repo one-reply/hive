@@ -9,7 +9,7 @@ fn committed_message<'a>(
 ) -> Option<&'a str> {
     use git::GitError::{PushAfterCommit, SyncAfterCommit};
     match action? {
-        Action::Commit(message) if result.is_ok() => Some(message),
+        Action::Commit(message) | Action::Amend { message, .. } if result.is_ok() => Some(message),
         Action::CommitAndPush { message, .. }
             if result.is_ok() || matches!(result, Err(PushAfterCommit { .. })) =>
         {
@@ -19,6 +19,34 @@ fn committed_message<'a>(
             if result.is_ok() || matches!(result, Err(SyncAfterCommit { .. })) =>
         {
             Some(message)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `action` brings the remote's branches up to date, as a background fetch would.
+fn fetches(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Fetch(_) | Action::Pull | Action::Sync { .. } | Action::CommitAndSync { .. }
+    )
+}
+
+/// What a hunk's button does to it.
+#[derive(Clone, Copy, Debug)]
+enum HunkEdit {
+    /// Stage it from the working tree or unstage it from the index, by its diff's source.
+    Toggle,
+    /// Undo it in the file.
+    Discard,
+}
+
+/// The draft an undone commit leaves: its message, for the user to fix and commit again,
+/// unless they had already started writing another one.
+fn uncommitted_draft(synced: Option<&git::changes::Synced>, draft: &str) -> Option<String> {
+    match synced? {
+        git::changes::Synced::Uncommitted { message } if draft.trim().is_empty() => {
+            Some(message.clone())
         }
         _ => None,
     }
@@ -80,10 +108,28 @@ impl Git {
         hunk: usize,
         cx: &mut Context<Self>,
     ) {
+        let target = request.target.clone();
         self.mutate(
-            request.target.clone(),
+            target,
             None,
-            Some((request, diff, hunk)),
+            Some((request, diff, hunk, HunkEdit::Toggle)),
+            cx,
+        );
+    }
+
+    /// Undoes one unstaged hunk in its file; the caller has asked the user first.
+    pub fn discard_hunk(
+        &mut self,
+        request: DiffRequest,
+        diff: std::sync::Arc<FileDiff>,
+        hunk: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let target = request.target.clone();
+        self.mutate(
+            target,
+            None,
+            Some((request, diff, hunk, HunkEdit::Discard)),
             cx,
         );
     }
@@ -94,7 +140,7 @@ impl Git {
         &mut self,
         target: Target,
         action: Option<Action>,
-        hunk: Option<(DiffRequest, std::sync::Arc<FileDiff>, usize)>,
+        hunk: Option<(DiffRequest, std::sync::Arc<FileDiff>, usize, HunkEdit)>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.unverified.contains(&target) || self.operations.contains_key(&target) {
@@ -113,9 +159,13 @@ impl Git {
         }
         self.start_remote_operation(&target, action.as_ref());
         tracing::info!(path = ?target.path, ?action, hunk = hunk.is_some(), "source control mutation");
+        let background_fetch = self.stop_background_fetch(&target);
         cx.notify();
         let key = target.clone();
         let task = cx.spawn(async move |this, cx| {
+            if let Some(fetch) = background_fetch {
+                fetch.await;
+            }
             let t = target.clone();
             let operation = action.clone();
             let result = cx
@@ -123,15 +173,24 @@ impl Git {
                 .spawn(async move {
                     if let Some(action) = operation {
                         git::changes::execute(&t.host, &t.path, &action, &stop)
-                    } else if let Some((request, diff, index)) = hunk {
-                        git::diff::apply_hunk(
-                            &t.host,
-                            &t.path,
-                            &request.path,
-                            &request.source,
-                            &diff,
-                            index,
-                        )
+                    } else if let Some((request, diff, index, edit)) = hunk {
+                        match edit {
+                            HunkEdit::Toggle => git::diff::apply_hunk(
+                                &t.host,
+                                &t.path,
+                                &request.path,
+                                &request.source,
+                                &diff,
+                                index,
+                            ),
+                            HunkEdit::Discard => git::diff::discard_hunk(
+                                &t.host,
+                                &t.path,
+                                &request.path,
+                                &diff,
+                                index,
+                            ),
+                        }
                         .map(|()| None)
                     } else {
                         Ok(None)
@@ -141,6 +200,9 @@ impl Git {
             let _ = this.update(cx, |this, cx| {
                 this.operations.remove(&target);
                 this.stops.remove(&target);
+                if result.is_ok() && action.as_ref().is_some_and(fetches) {
+                    this.record_fetch(&target);
+                }
                 let (result, synced) = match result {
                     Ok(synced) => (Ok(()), synced),
                     Err(error) => (Err(error), None),
@@ -148,6 +210,9 @@ impl Git {
                 if let Some(done) = this.outcomes.remove(&target) {
                     // The waiting side may have gone away; then nobody needs the answer.
                     let _ = done.try_send(result.is_ok());
+                }
+                if let Some(message) = uncommitted_draft(synced.as_ref(), this.draft(&target)) {
+                    this.drafts.insert(target.clone(), message);
                 }
                 this.finish_remote_operation(&target, synced, cx);
                 let message = committed_message(action.as_ref(), &result);
@@ -193,7 +258,7 @@ impl Git {
 
 #[cfg(test)]
 mod tests {
-    use super::committed_message;
+    use super::{committed_message, uncommitted_draft};
     use crate::state::git::tests::{repository, source_control};
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, Task, TestAppContext};
@@ -327,6 +392,26 @@ mod tests {
     }
 
     #[test]
+    fn an_undone_commit_returns_its_message_to_an_empty_draft_only() {
+        use hive_core::git::changes::Synced;
+        let undone = Synced::Uncommitted {
+            message: "feat: x\n\nbody".into(),
+        };
+        assert_eq!(
+            uncommitted_draft(Some(&undone), ""),
+            Some("feat: x\n\nbody".into())
+        );
+        assert_eq!(
+            uncommitted_draft(Some(&undone), " \n"),
+            Some("feat: x\n\nbody".into())
+        );
+        // What the user is writing stays theirs.
+        assert_eq!(uncommitted_draft(Some(&undone), "my words"), None);
+        assert_eq!(uncommitted_draft(Some(&Synced::Committed), ""), None);
+        assert_eq!(uncommitted_draft(None, ""), None);
+    }
+
+    #[test]
     fn a_draft_is_spent_once_its_commit_exists_whatever_followed_it() {
         let commit = Action::Commit("message".into());
         let push = Action::CommitAndPush {
@@ -338,7 +423,11 @@ mod tests {
             message: "message".into(),
             remote: "origin".into(),
         };
-        for action in [&commit, &push, &sync] {
+        let amend = Action::Amend {
+            message: "message".into(),
+            head: "0123abcd".into(),
+        };
+        for action in [&commit, &push, &sync, &amend] {
             assert_eq!(committed_message(Some(action), &Ok(())), Some("message"));
             // The commit itself failed: the text is still the user's draft.
             assert_eq!(committed_message(Some(action), &Err(failed())), None);

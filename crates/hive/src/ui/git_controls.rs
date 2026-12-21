@@ -98,7 +98,7 @@ impl BranchPicker {
             create_branch(
                 self.git.clone(),
                 self.target.clone(),
-                Some(branch.clone()),
+                Start::Track(branch.clone()),
                 window,
                 cx,
             );
@@ -179,7 +179,7 @@ impl Render for BranchPicker {
                                 create_branch(
                                     this.git.clone(),
                                     this.target.clone(),
-                                    None,
+                                    Start::Default,
                                     window,
                                     cx,
                                 );
@@ -301,15 +301,25 @@ fn section_title(title: &'static str, cx: &App) -> impl IntoElement {
 /// The start point that is always offered: the commit checked out now.
 const HEAD: &str = "HEAD";
 
-fn create_branch(
+/// Where the branch the dialog creates starts out.
+pub(super) enum Start {
+    /// `branches::default_start`, or whatever branch the user picks instead.
+    Default,
+    /// The remote branch the new one tracks.
+    Track(Branch),
+    /// A commit picked in History, offered first; `label` names it in the list.
+    Commit { oid: String, label: String },
+}
+
+pub(super) fn create_branch(
     git: Entity<Git>,
     target: Target,
-    remote: Option<Branch>,
+    start: Start,
     window: &mut Window,
     cx: &mut App,
 ) {
     let name = cx.new(|cx| InputState::new(window, cx).placeholder("feature/name"));
-    if let Some(remote) = &remote {
+    if let Start::Track(remote) = &start {
         let suggested = remote
             .name
             .split_once('/')
@@ -320,14 +330,14 @@ fn create_branch(
             input.select_all(window, cx);
         });
     }
-    let base = start_points(&git, &target, remote.as_ref(), window, cx);
+    let base = start_points(&git, &target, &start, window, cx);
     let focus_name = initial_focus(name.focus_handle(cx));
     window.open_alert_dialog(cx, move |dialog, window, cx| {
         focus_name(window, cx);
         let (git, target, name) = (git.clone(), target.clone(), name.clone());
         let (base, references) = base.clone();
         let busy = git.read(cx).is_busy_at(&target);
-        let track = remote.is_some();
+        let track = matches!(start, Start::Track(_));
         dialog
             .icon(Icon::new(Lucide::GitBranch))
             .title(if track {
@@ -378,12 +388,12 @@ fn create_branch(
     });
 }
 
-/// A searchable list of HEAD and every known branch, preselecting the tracked remote or
-/// `default_start`; the parallel references are what Git resolves.
+/// A searchable list of the start points `start_list` gives; the parallel references are
+/// what Git resolves.
 fn start_points(
     git: &Entity<Git>,
     target: &Target,
-    remote: Option<&Branch>,
+    start: &Start,
     window: &mut Window,
     cx: &mut App,
 ) -> (Entity<SelectState<SearchableVec<String>>>, Arc<[String]>) {
@@ -393,16 +403,9 @@ fn start_points(
     } else {
         &[]
     };
-    let start = remote.or_else(|| branches::default_start(branches, git.base.as_deref()));
-    let selected = start
-        .and_then(|start| branches.iter().position(|b| b.reference == start.reference))
-        .map_or(0, |ix| ix + 1);
-    let names: Vec<String> = std::iter::once(HEAD.to_owned())
-        .chain(branches.iter().map(|b| b.name.clone()))
-        .collect();
-    let references: Arc<[String]> = std::iter::once(HEAD.to_owned())
-        .chain(branches.iter().map(|b| b.reference.clone()))
-        .collect();
+    let (points, selected) = start_list(branches, start, git.base.as_deref());
+    let (names, references): (Vec<String>, Vec<String>) = points.into_iter().unzip();
+    let references: Arc<[String]> = references.into();
     let select = cx.new(|cx| {
         SelectState::new(
             SearchableVec::new(names),
@@ -415,13 +418,58 @@ fn start_points(
     (select, references)
 }
 
+/// The start points as (shown name, reference Git resolves): HEAD, then a commit picked in
+/// History, then every branch. The selected one is that commit, else the tracked remote
+/// branch, else `branches::default_start`, else HEAD.
+fn start_list(
+    branches: &[Branch],
+    start: &Start,
+    base: Option<&str>,
+) -> (Vec<(String, String)>, usize) {
+    let mut points = vec![(HEAD.to_owned(), HEAD.to_owned())];
+    let preferred = match start {
+        Start::Commit { oid, label } => {
+            points.push((label.clone(), oid.clone()));
+            None
+        }
+        Start::Track(remote) => Some(remote),
+        Start::Default => branches::default_start(branches, base),
+    };
+    let first_branch = points.len();
+    let selected = match (start, preferred) {
+        (Start::Commit { .. }, _) => 1,
+        (_, Some(preferred)) => branches
+            .iter()
+            .position(|b| b.reference == preferred.reference)
+            .map_or(0, |ix| ix + first_branch),
+        (_, None) => 0,
+    };
+    points.extend(
+        branches
+            .iter()
+            .map(|b| (b.name.clone(), b.reference.clone())),
+    );
+    (points, selected)
+}
+
 /// What a confirmation modal says: the title, what will happen, and the button that does it.
 pub(super) struct Confirmation {
     pub title: &'static str,
     pub description: String,
     pub ok_text: &'static str,
-    /// Destructive actions get a red button that Enter does not press (`ui::destructive`).
-    pub danger: bool,
+    pub risk: Risk,
+}
+
+/// How a confirmation guards its action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Risk {
+    /// The ordinary OK button, which Enter presses.
+    Reversible,
+    /// A red button that Enter presses (`ui::destructive::confirmation`).
+    Destructive,
+    /// A red button that Enter does not press: the question opens after a read, when the
+    /// user may be typing again (`ui::destructive::confirmation_without_enter`).
+    DestructiveAfterRead,
 }
 
 /// Modal confirmation of a worktree mutation: what will happen, where, then Cancel or act.
@@ -447,16 +495,32 @@ pub(super) fn confirm_at(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let run = move |git: &Entity<Git>, target: &Target, cx: &mut App| {
+        git.update(cx, |g, cx| g.perform_at(target.clone(), action.clone(), cx));
+    };
+    confirm_then(git, target, confirmation, run, window, cx);
+}
+
+/// Asks with `confirmation`, then calls `run` on the press unless `target` became busy while
+/// the dialog was open.
+pub(super) fn confirm_then(
+    git: Entity<Git>,
+    target: Target,
+    confirmation: Confirmation,
+    run: impl Fn(&Entity<Git>, &Target, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Confirmation {
         title,
         description,
         ok_text,
-        danger,
+        risk,
     } = confirmation;
     let description: SharedString =
         format!("{description}\n\nWorktree: {}", target.path.display()).into();
     window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (git, target, action) = (git.clone(), target.clone(), action.clone());
+        let (git, target, run) = (git.clone(), target.clone(), run.clone());
         let busy = git.read(cx).is_busy_at(&target);
         let alert = alert
             .confirm()
@@ -467,13 +531,20 @@ pub(super) fn confirm_at(
             if git.read(cx).is_busy_at(&target) {
                 return false;
             }
-            git.update(cx, |g, cx| g.perform_at(target.clone(), action.clone(), cx));
+            run(&git, &target, cx);
             true
         };
-        match (danger, busy) {
-            (true, true) => destructive::unavailable(alert, ok_text, BUSY),
-            (true, false) => destructive::confirmation(alert, ok_text, move |_, cx| perform(cx)),
-            (false, _) => alert
+        match (risk, busy) {
+            (Risk::Destructive | Risk::DestructiveAfterRead, true) => {
+                destructive::unavailable(alert, ok_text, BUSY)
+            }
+            (Risk::Destructive, false) => {
+                destructive::confirmation(alert, ok_text, move |_, cx| perform(cx))
+            }
+            (Risk::DestructiveAfterRead, false) => {
+                destructive::confirmation_without_enter(alert, ok_text, move |_, cx| perform(cx))
+            }
+            (Risk::Reversible, _) => alert
                 .ok_text(ok_text)
                 .when(busy, |alert| alert.footer(busy_footer(ok_text)))
                 .on_ok(move |_, _, cx| perform(cx)),
@@ -502,12 +573,59 @@ fn busy_footer(label: &'static str) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Branch, Git, Target, create_branch};
+    use super::{Branch, Git, Start, Target, create_branch, start_list};
     use crate::state::{projects::Projects, store::Store};
     use crate::ui::destructive::testing::{is_open, press, settle, window};
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, TestAppContext};
     use hive_core::host::Host;
+
+    fn branch(name: &str, reference: &str) -> Branch {
+        Branch {
+            name: name.into(),
+            reference: reference.into(),
+            remote: reference.starts_with("refs/remotes/"),
+            worktree: None,
+        }
+    }
+
+    #[test]
+    fn a_commit_from_history_is_offered_first_and_selected() {
+        let branches = [
+            branch("main", "refs/heads/main"),
+            branch("develop", "refs/heads/develop"),
+            branch("origin/topic", "refs/remotes/origin/topic"),
+        ];
+        let names = |points: &[(String, String)]| -> Vec<String> {
+            points.iter().map(|(name, _)| name.clone()).collect()
+        };
+
+        let (points, selected) = start_list(&branches, &Start::Default, None);
+        assert_eq!(names(&points), ["HEAD", "main", "develop", "origin/topic"]);
+        // `develop` is where a branch starts unless the user picks otherwise.
+        assert_eq!(selected, 2);
+
+        let (_, selected) = start_list(&branches, &Start::Track(branches[2].clone()), None);
+        assert_eq!(selected, 3);
+
+        let commit = Start::Commit {
+            oid: "0123456789abcdef0123456789abcdef01234567".into(),
+            label: "0123456 Fix the parser".into(),
+        };
+        let (points, selected) = start_list(&branches, &commit, None);
+        assert_eq!(selected, 1);
+        assert_eq!(
+            points[1],
+            (
+                "0123456 Fix the parser".into(),
+                "0123456789abcdef0123456789abcdef01234567".into()
+            )
+        );
+        assert_eq!(points.len(), 5);
+
+        let (points, selected) = start_list(&[], &Start::Default, None);
+        assert_eq!((names(&points), selected), (vec!["HEAD".to_owned()], 0));
+    }
 
     #[gpui::test]
     fn an_empty_branch_name_stays_open_for_editing(cx: &mut TestAppContext) {
@@ -529,7 +647,7 @@ mod tests {
             remote: true,
             worktree: None,
         };
-        for start in [None, Some(remote)] {
+        for start in [Start::Default, Start::Track(remote)] {
             cx.update(|window, cx| create_branch(git.clone(), target.clone(), start, window, cx));
             settle(cx);
             // Typing replaces the selected suggestion when tracking a remote branch.

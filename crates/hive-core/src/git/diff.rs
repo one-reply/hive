@@ -278,6 +278,43 @@ pub fn apply_hunk(
     if !matches!(source, DiffSource::WorkingTree | DiffSource::Staged) {
         return Err(GitError::Invalid("This comparison is read-only.".into()));
     }
+    let hunk = reviewed_hunk(host, cwd, path, source, reviewed, index)?;
+    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
+    if *source == DiffSource::Staged {
+        args.push("--reverse");
+    }
+    args.push("-");
+    apply(host, cwd, &args, hunk)
+}
+
+/// Undo one exact unstaged hunk in the file, back to the index version, only if the reviewed
+/// patch is still current. Git keeps no copy of what it removes.
+pub fn discard_hunk(
+    host: &Host,
+    cwd: &Path,
+    path: &str,
+    reviewed: &FileDiff,
+    index: usize,
+) -> Result<(), GitError> {
+    let hunk = reviewed_hunk(host, cwd, path, &DiffSource::WorkingTree, reviewed, index)?;
+    apply(
+        host,
+        cwd,
+        &["apply", "--reverse", "--whitespace=nowarn", "-"],
+        hunk,
+    )
+}
+
+/// The hunk at `index` of `reviewed`, once the file still reads the same from `source` and
+/// its hunks can be applied one by one.
+fn reviewed_hunk<'a>(
+    host: &Host,
+    cwd: &Path,
+    path: &str,
+    source: &DiffSource,
+    reviewed: &'a FileDiff,
+    index: usize,
+) -> Result<&'a Hunk, GitError> {
     if read(host, cwd, path, source, None)? != *reviewed {
         return Err(GitError::Invalid(
             "This file changed since review. Refresh and review the updated hunk.".into(),
@@ -288,19 +325,17 @@ pub fn apply_hunk(
             "Stage metadata and non-regular files as a whole file.".into(),
         ));
     }
-    let hunk = reviewed
+    reviewed
         .hunks
         .get(index)
-        .ok_or_else(|| GitError::Invalid("This hunk is no longer available.".into()))?;
-    let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
-    if *source == DiffSource::Staged {
-        args.push("--reverse");
-    }
-    args.push("-");
+        .ok_or_else(|| GitError::Invalid("This hunk is no longer available.".into()))
+}
+
+fn apply(host: &Host, cwd: &Path, args: &[&str], hunk: &Hunk) -> Result<(), GitError> {
     super::bytes_mutation(
         host,
         cwd,
-        &args,
+        args,
         Some(hunk.patch.as_bytes()),
         PREVIEW_LIMIT,
         false,

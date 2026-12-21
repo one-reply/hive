@@ -77,7 +77,7 @@ fn abort_confirmation(operation: Operation) -> git_controls::Confirmation {
             name(operation).to_lowercase()
         ),
         ok_text,
-        danger: true,
+        risk: git_controls::Risk::Destructive,
     }
 }
 
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn abort_is_confirmed_as_destructive_by_name() {
         let confirmation = abort_confirmation(Operation::CherryPick);
-        assert!(confirmation.danger);
+        assert!(confirmation.risk == crate::ui::git_controls::Risk::Destructive);
         assert_eq!(confirmation.title, "Abort Cherry-pick");
         assert!(
             confirmation

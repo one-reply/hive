@@ -157,6 +157,9 @@ pub struct Settings {
     /// Hold an idle-sleep assertion while any agent is working, so a long turn is not cut off
     /// by the Mac going to sleep. The display can still sleep.
     pub keep_awake_while_agents_work: bool,
+    /// Fetch the shown local worktree's remote every few minutes, so behind counts and pull
+    /// requests stay current.
+    pub background_fetch: bool,
     ui_font_size: f32,
     terminal_font_size: f32,
     /// Shortcuts the user reassigned: action name (`"workspace::NewTerminal"`) → keystrokes
@@ -190,6 +193,7 @@ impl Default for Settings {
             option_as_meta: false,
             agent_notifications: true,
             keep_awake_while_agents_work: true,
+            background_fetch: true,
             ui_font_size: UI_FONT_SIZE_DEFAULT,
             terminal_font_size: TERMINAL_FONT_SIZE_DEFAULT,
             keybindings: BTreeMap::new(),
@@ -509,6 +513,17 @@ mod tests {
         let saved = serde_json::to_string(&settings).expect("serializable");
         let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
         assert!(!reloaded.agent_notifications);
+    }
+
+    #[test]
+    fn background_fetch_defaults_on_for_older_state_and_round_trips() {
+        let settings: Settings = serde_json::from_str("{}").expect("valid json");
+        assert!(settings.background_fetch);
+        let settings: Settings =
+            serde_json::from_str(r#"{"background_fetch":false}"#).expect("valid json");
+        let saved = serde_json::to_string(&settings).expect("serializable");
+        let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
+        assert!(!reloaded.background_fetch);
     }
 
     #[test]

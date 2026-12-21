@@ -298,11 +298,11 @@ fn sync_refuses_before_fetching_what_it_cannot_reconcile() {
     let (repo, remote) = published();
     push_from(&colleague(&remote), "theirs", "theirs\n");
     let known = repo.git(&["rev-parse", "origin/main"]);
-    repo.write("untracked", "untracked\n");
-    refused(&repo, "Commit your staged, unstaged and untracked changes");
+    repo.write("base", "edited\n");
+    refused(&repo, "Commit or stash your changes");
     // Refused before the fetch: the remote-tracking branch still points where it did.
     assert_eq!(repo.git(&["rev-parse", "origin/main"]), known);
-    std::fs::remove_file(repo.0.join("untracked")).unwrap();
+    repo.git(&["checkout", "--", "base"]);
 
     repo.git(&["switch", "-c", "unpublished"]);
     refused(&repo, "Publish this branch first");
@@ -549,7 +549,7 @@ fn commit_and_sync_refuses_before_committing_what_the_sync_would_refuse() {
     let before = head(&repo);
     repo.write("staged", "staged\n");
     repo.git(&["add", "staged"]);
-    repo.write("left", "left\n");
+    repo.write("base", "left\n");
 
     let error = repo.action(commit_and_sync()).unwrap_err().to_string();
     assert!(
@@ -559,7 +559,7 @@ fn commit_and_sync_refuses_before_committing_what_the_sync_would_refuse() {
     assert_eq!(head(&repo), before);
     assert!(repo.git(&["status", "--porcelain"]).contains("A  staged"));
 
-    std::fs::remove_file(repo.0.join("left")).unwrap();
+    repo.git(&["checkout", "--", "base"]);
     repo.git(&["switch", "-c", "unpublished"]);
     let error = repo.action(commit_and_sync()).unwrap_err().to_string();
     assert!(error.contains("Publish this branch first"), "{error}");

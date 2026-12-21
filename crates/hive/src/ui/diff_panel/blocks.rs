@@ -1,8 +1,10 @@
 //! Every action captures the request and patch of the block that rendered it.
 use super::*;
 use crate::state::{documents::OpenFile, git_diff::Block};
+use crate::ui::git_controls;
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::prelude::FluentBuilder as _;
+use hive_core::projects::Target;
 use std::collections::HashMap;
 
 impl DiffPanel {
@@ -103,8 +105,47 @@ impl DiffPanel {
                 };
                 let git = git.clone();
                 let hover = Hover::new(annotation.id().clone(), window, cx).enabled(!busy);
+                let discard = (request.source == DiffSource::WorkingTree).then(|| {
+                    let id = ElementId::from((annotation.id().clone(), "discard"));
+                    let hover = Hover::new(id.clone(), window, cx).enabled(!busy);
+                    let (git, request, patch) = (git.clone(), request.clone(), patch.clone());
+                    Button::new(id)
+                        .cursor_pointer()
+                        .small()
+                        .label("Discard hunk")
+                        .disabled(busy)
+                        .on_click(move |_, window, cx| {
+                            let (request, patch) = (request.clone(), patch.clone());
+                            let confirmation = git_controls::Confirmation {
+                                title: "Discard Hunk",
+                                description: format!(
+                                    "This change to {} will be undone in the file. It cannot be recovered.",
+                                    request.path
+                                ),
+                                ok_text: "Discard",
+                                risk: git_controls::Risk::Destructive,
+                            };
+                            let target = request.target.clone();
+                            let run = move |git: &Entity<Git>, _: &Target, cx: &mut App| {
+                                git.update(cx, |git, cx| {
+                                    git.discard_hunk(request.clone(), patch.clone(), index, cx)
+                                });
+                            };
+                            git_controls::confirm_then(
+                                git.clone(),
+                                target,
+                                confirmation,
+                                run,
+                                window,
+                                cx,
+                            );
+                        })
+                        .smooth_hover(ButtonLook::Outline, &hover, cx)
+                });
                 h_flex()
                     .justify_end()
+                    .gap_1()
+                    .children(discard)
                     .child(
                         Button::new(annotation.id().clone())
                             .cursor_pointer()

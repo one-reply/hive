@@ -72,6 +72,17 @@ pub(super) fn count(host: &Host, cwd: &Path, revisions: &[&str]) -> Result<usize
         .map_err(|_| GitError::Invalid(format!("Unexpected `git rev-list --count` output: {raw}")))
 }
 
+/// Blocking: the parents of `commit`, which must be a full object ID.
+pub(super) fn parents(host: &Host, cwd: &Path, commit: &str) -> Result<Vec<String>, GitError> {
+    let line = run(
+        host,
+        cwd,
+        &["rev-list", "--parents", "-n", "1", commit, "--"],
+    )?;
+    // The commit itself comes first.
+    Ok(line.split_whitespace().skip(1).map(str::to_owned).collect())
+}
+
 pub(super) fn commit_args(host: &Host, cwd: &Path, commit: &str) -> Result<Vec<String>, GitError> {
     let oid = branches::resolve(host, cwd, commit)?;
     Ok(vec![

@@ -222,7 +222,7 @@ pub(super) fn render(
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
             if !renaming && !disabled {
                 context_panel.update(cx, |panel, cx| {
-                    panel.select_row(&context_path, selection::Gesture::Replace, window, cx);
+                    panel.select_for_menu(&context_path, window, cx);
                 });
             }
         })

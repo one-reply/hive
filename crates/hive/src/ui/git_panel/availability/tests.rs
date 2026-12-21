@@ -1,5 +1,6 @@
 use super::{
-    Blocker, Entry, Facts, PushTarget, Request, RequestStatus, blocker, commit_entry, push_entry,
+    Blocker, Entry, Facts, PushTarget, Request, RequestStatus, blocker, commit_entry,
+    pop_stash_label, push_entry,
 };
 use hive_core::git::status::{Change, FileChange, Status};
 
@@ -173,7 +174,7 @@ fn commit_and_push_adds_the_push_destination_to_the_commit_rules() {
 }
 
 #[test]
-fn pull_fast_forwards_a_clean_tracked_branch_only() {
+fn pull_needs_a_tracked_branch_without_tracked_changes_even_when_history_diverged() {
     let mut status = published();
     let pull = |status: &Status| blocker(Entry::Pull, &facts(status, ""));
     // The remote may have commits the last fetch did not see.
@@ -181,11 +182,14 @@ fn pull_fast_forwards_a_clean_tracked_branch_only() {
     status.behind = 3;
     assert_eq!(pull(&status), None);
     status.ahead = 1;
-    assert_eq!(pull(&status), Some(Blocker::Diverged));
+    assert_eq!(pull(&status), None);
     status.ahead = 0;
+    // Git itself refuses an untracked file that the pull would overwrite.
     status
         .files
         .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(pull(&status), None);
+    status.files[0] = file("file.rs", None, Some(Change::Modified));
     assert_eq!(pull(&status), Some(Blocker::DirtyTree));
     status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
     assert_eq!(pull(&status), Some(Blocker::Conflicts));
@@ -194,7 +198,7 @@ fn pull_fast_forwards_a_clean_tracked_branch_only() {
 }
 
 #[test]
-fn sync_needs_a_published_branch_and_a_clean_worktree_but_no_known_difference() {
+fn sync_needs_a_published_branch_without_tracked_changes_but_no_known_difference() {
     let mut status = published();
     let sync = |status: &Status| blocker(Entry::Sync, &facts(status, ""));
     // In step as far as the last fetch knows; the sync fetches again.
@@ -214,6 +218,8 @@ fn sync_needs_a_published_branch_and_a_clean_worktree_but_no_known_difference() 
     status
         .files
         .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(sync(&status), None);
+    status.files[0] = file("file.rs", Some(Change::Modified), None);
     assert_eq!(sync(&status), Some(Blocker::DirtyTree));
     status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
     assert_eq!(sync(&status), Some(Blocker::Conflicts));
@@ -238,10 +244,11 @@ fn commit_and_sync_needs_everything_staged_and_a_published_branch() {
     status.files[0].unstaged = Some(Change::Modified);
     assert_eq!(both(&status, "message"), Some(Blocker::UnstagedChanges));
     status.files[0].unstaged = None;
+    // An untracked file stays out of the commit and does not stop the sync.
     status
         .files
         .push(file("new.rs", None, Some(Change::Untracked)));
-    assert_eq!(both(&status, "message"), Some(Blocker::UnstagedChanges));
+    assert_eq!(both(&status, "message"), None);
     status.files.pop();
     status.upstream = None;
     assert_eq!(both(&status, "message"), Some(Blocker::NotPublished));
@@ -278,7 +285,7 @@ fn force_push_is_offered_only_when_a_push_would_be_refused() {
 }
 
 #[test]
-fn rebase_needs_a_base_other_than_the_branch_and_a_clean_worktree() {
+fn rebase_needs_a_base_other_than_the_branch_and_no_tracked_changes() {
     let mut status = published();
     let rebase = |facts: &Facts| blocker(Entry::Rebase, facts);
     assert_eq!(rebase(&facts(&status, "")), None);
@@ -298,6 +305,10 @@ fn rebase_needs_a_base_other_than_the_branch_and_a_clean_worktree() {
     merging.operation_unfinished = true;
     assert_eq!(rebase(&merging), Some(Blocker::InProgress));
 
+    status
+        .files
+        .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(rebase(&facts(&status, "")), None);
     status
         .files
         .push(file("file.rs", Some(Change::Modified), None));
@@ -455,7 +466,6 @@ fn every_blocker_has_a_short_note_and_a_longer_explanation() {
         Blocker::PushIsEnough,
         Blocker::DirtyTree,
         Blocker::UnstagedChanges,
-        Blocker::Diverged,
         Blocker::InProgress,
         Blocker::NoBase,
         Blocker::OnBase,
@@ -464,6 +474,10 @@ fn every_blocker_has_a_short_note_and_a_longer_explanation() {
         Blocker::RequestUnavailable,
         Blocker::RequestOpening,
         Blocker::PushFirst,
+        Blocker::NothingToStash,
+        Blocker::NoStash,
+        Blocker::AlreadyPushed,
+        Blocker::NothingToAmend,
     ];
     for blocker in blockers {
         // The note has to fit beside the label in a menu as narrow as the panel.
@@ -562,11 +576,105 @@ fn merge_needs_no_base_only_a_clean_branch_with_commits() {
 
     status
         .files
-        .push(file("file.rs", Some(Change::Modified), None));
+        .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(merge(&facts(&status, "")), None);
+    status
+        .files
+        .push(file("file.rs", None, Some(Change::Modified)));
     assert_eq!(merge(&facts(&status, "")), Some(Blocker::DirtyTree));
     status.files.clear();
     status.oid = None;
     assert_eq!(merge(&facts(&status, "")), Some(Blocker::NoCommits));
     status.branch = None;
     assert_eq!(merge(&facts(&status, "")), Some(Blocker::Detached));
+}
+
+#[test]
+fn stash_needs_changes_a_commit_and_no_conflict_or_operation() {
+    let mut status = published();
+    let stash = |status: &Status| blocker(Entry::Stash, &facts(status, ""));
+    assert_eq!(stash(&status), Some(Blocker::NothingToStash));
+    // Untracked files alone are worth stashing: the stash takes them too.
+    status
+        .files
+        .push(file("notes.txt", None, Some(Change::Untracked)));
+    assert_eq!(stash(&status), None);
+    let mut merging = facts(&status, "");
+    merging.operation_unfinished = true;
+    assert_eq!(blocker(Entry::Stash, &merging), Some(Blocker::InProgress));
+    status.oid = None;
+    assert_eq!(stash(&status), Some(Blocker::NoCommits));
+    status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
+    assert_eq!(stash(&status), Some(Blocker::Conflicts));
+}
+
+#[test]
+fn pop_needs_a_stash_from_this_worktree_and_no_conflict_or_operation() {
+    let mut status = published();
+    let pop = |status: &Status| blocker(Entry::PopStash, &facts(status, ""));
+    assert_eq!(pop(&status), Some(Blocker::NoStash));
+    status.stashes = 2;
+    // Git merges stashed changes into edited files and refuses only where they overlap.
+    status
+        .files
+        .push(file("file.rs", None, Some(Change::Modified)));
+    assert_eq!(pop(&status), None);
+    let mut rebasing = facts(&status, "");
+    rebasing.operation_unfinished = true;
+    assert_eq!(
+        blocker(Entry::PopStash, &rebasing),
+        Some(Blocker::InProgress)
+    );
+    status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
+    assert_eq!(pop(&status), Some(Blocker::Conflicts));
+}
+
+#[test]
+fn the_pop_row_says_how_many_entries_there_are_once_there_are_several() {
+    assert_eq!(pop_stash_label(0), "Pop Stash");
+    assert_eq!(pop_stash_label(1), "Pop Stash");
+    assert_eq!(pop_stash_label(3), "Pop Stash (newest of 3)");
+}
+
+#[test]
+fn the_last_commit_changes_only_while_it_is_not_on_the_upstream() {
+    let mut status = published();
+    let undo = |status: &Status| blocker(Entry::UndoCommit, &facts(status, ""));
+    assert_eq!(undo(&status), Some(Blocker::AlreadyPushed));
+    status.ahead = 1;
+    assert_eq!(undo(&status), None);
+    // A branch that was never published has nothing on a remote to disagree with.
+    status.ahead = 0;
+    status.upstream = None;
+    assert_eq!(undo(&status), None);
+    let mut merging = facts(&status, "");
+    merging.operation_unfinished = true;
+    assert_eq!(
+        blocker(Entry::UndoCommit, &merging),
+        Some(Blocker::InProgress)
+    );
+    status
+        .files
+        .push(file("conflict.rs", Some(Change::Conflicted), None));
+    assert_eq!(undo(&status), Some(Blocker::Conflicts));
+    status.files.clear();
+    status.oid = None;
+    assert_eq!(undo(&status), Some(Blocker::NoCommits));
+    status.branch = None;
+    assert_eq!(undo(&status), Some(Blocker::Detached));
+}
+
+#[test]
+fn amend_needs_something_staged_or_a_new_message() {
+    let mut status = published();
+    status.ahead = 1;
+    let amend = |status: &Status, message: &str| blocker(Entry::Amend, &facts(status, message));
+    assert_eq!(amend(&status, " \n"), Some(Blocker::NothingToAmend));
+    assert_eq!(amend(&status, "better message"), None);
+    status
+        .files
+        .push(file("forgotten.rs", Some(Change::Added), None));
+    assert_eq!(amend(&status, ""), None);
+    status.ahead = 0;
+    assert_eq!(amend(&status, ""), Some(Blocker::AlreadyPushed));
 }

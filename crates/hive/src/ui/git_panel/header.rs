@@ -288,10 +288,8 @@ fn describe(entry: Entry, status: Option<&Status>, remote: Option<&str>) -> Shar
     };
     match (entry, upstream) {
         (Entry::Fetch, _) => format!("Fetch from {}", remote.unwrap_or("remote")).into(),
-        (Entry::Pull, Some(upstream)) => {
-            format!("Pull{commits} from {upstream}, fast-forward only").into()
-        }
-        (Entry::Pull, None) => "Pull fast-forward only".into(),
+        (Entry::Pull, Some(upstream)) => format!("Pull{commits} from {upstream}").into(),
+        (Entry::Pull, None) => "Pull from upstream".into(),
         (Entry::Push, Some(upstream)) => format!("Push{commits} to {upstream}").into(),
         _ => "Push and set upstream".into(),
     }
@@ -403,11 +401,11 @@ mod tests {
     fn tooltips_name_the_commits_and_where_they_go() {
         assert_eq!(
             describe(Entry::Pull, Some(&tracking(0, 1)), Some("origin")),
-            "Pull 1 commit from origin/feature, fast-forward only"
+            "Pull 1 commit from origin/feature"
         );
         assert_eq!(
             describe(Entry::Pull, Some(&tracking(0, 0)), Some("origin")),
-            "Pull from origin/feature, fast-forward only"
+            "Pull from origin/feature"
         );
         assert_eq!(
             describe(Entry::Push, Some(&tracking(4, 0)), Some("origin")),
@@ -422,7 +420,7 @@ mod tests {
             describe(Entry::Publish, None, Some("origin")),
             "Push and set upstream"
         );
-        assert_eq!(describe(Entry::Pull, None, None), "Pull fast-forward only");
+        assert_eq!(describe(Entry::Pull, None, None), "Pull from upstream");
     }
 
     #[test]

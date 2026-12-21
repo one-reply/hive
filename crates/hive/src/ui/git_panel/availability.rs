@@ -4,7 +4,7 @@ use crate::state::pull_requests::Status as RequestStatus;
 use gpui_kit::assets::IconName as Lucide;
 use hive_core::git::changes::Action;
 use hive_core::git::pull_request::PullRequest;
-use hive_core::git::status::{Change, Status};
+use hive_core::git::status::{Change, FileChange, Status};
 
 /// An action the Git panel offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,12 +23,22 @@ pub(super) enum Entry {
     Merge,
     Fetch,
     Publish,
+    Stash,
+    PopStash,
+    Amend,
+    UndoCommit,
 }
 
 impl Entry {
     /// The rows of the footer's menu, top to bottom; a separator goes between the groups.
-    pub(super) const MENU: [&'static [Entry]; 2] = [
-        &[Entry::Commit, Entry::CommitAndPush, Entry::CommitAndSync],
+    pub(super) const MENU: [&'static [Entry]; 3] = [
+        &[
+            Entry::Commit,
+            Entry::CommitAndPush,
+            Entry::CommitAndSync,
+            Entry::Amend,
+            Entry::UndoCommit,
+        ],
         &[
             Entry::Push,
             Entry::ForcePush,
@@ -41,6 +51,7 @@ impl Entry {
             Entry::Fetch,
             Entry::Publish,
         ],
+        &[Entry::Stash, Entry::PopStash],
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -59,6 +70,10 @@ impl Entry {
             Self::Merge => "Merge…",
             Self::Fetch => "Fetch",
             Self::Publish => "Publish Branch",
+            Self::Stash => "Stash Changes",
+            Self::PopStash => "Pop Stash",
+            Self::Amend => "Amend Last Commit",
+            Self::UndoCommit => "Undo Last Commit",
         }
     }
 
@@ -79,6 +94,10 @@ impl Entry {
             Self::Merge => Lucide::GitMerge,
             Self::Fetch => Lucide::CloudDownload,
             Self::Publish => Lucide::CloudUpload,
+            Self::Stash => Lucide::Archive,
+            Self::PopStash => Lucide::ArchiveRestore,
+            Self::Amend => Lucide::PencilLine,
+            Self::UndoCommit => Lucide::Undo2,
         }
     }
 }
@@ -192,7 +211,6 @@ pub(super) enum Blocker {
     PushIsEnough,
     DirtyTree,
     UnstagedChanges,
-    Diverged,
     InProgress,
     NoBase,
     OnBase,
@@ -201,6 +219,10 @@ pub(super) enum Blocker {
     RequestUnavailable,
     RequestOpening,
     PushFirst,
+    NothingToStash,
+    NoStash,
+    AlreadyPushed,
+    NothingToAmend,
 }
 
 impl Blocker {
@@ -221,9 +243,8 @@ impl Blocker {
             Self::NoCommits => "No commits",
             Self::UpToDate => "Up to date",
             Self::PushIsEnough => "Push is enough",
-            Self::DirtyTree => "Commit changes first",
+            Self::DirtyTree => "Commit or stash",
             Self::UnstagedChanges => "Stage everything",
-            Self::Diverged => "Diverged",
             Self::InProgress => "Finish operation",
             Self::NoBase => "No base branch",
             Self::OnBase => "On the base branch",
@@ -232,6 +253,10 @@ impl Blocker {
             Self::RequestUnavailable => "Unavailable",
             Self::RequestOpening => "Opening…",
             Self::PushFirst => "Push first",
+            Self::NothingToStash => "No changes",
+            Self::NoStash => "Nothing stashed",
+            Self::AlreadyPushed => "Already pushed",
+            Self::NothingToAmend => "Nothing to change",
         }
     }
 
@@ -254,11 +279,10 @@ impl Blocker {
             Self::NoCommits => "Create the first commit first",
             Self::UpToDate => "Nothing to push",
             Self::PushIsEnough => "The remote has nothing to replace; Push is enough",
-            Self::DirtyTree => "Commit or discard your changes first",
+            Self::DirtyTree => "Commit or stash your changes first",
             Self::UnstagedChanges => {
                 "Stage or discard the remaining changes: Sync needs a clean worktree"
             }
-            Self::Diverged => "Local and remote history have diverged; Pull only fast-forwards",
             Self::InProgress => "Finish or abort the current merge, rebase or cherry-pick first",
             Self::NoBase => "Pick a base branch in Compare first",
             Self::OnBase => "This is the base branch itself",
@@ -269,6 +293,12 @@ impl Blocker {
             }
             Self::RequestOpening => "The request is being opened",
             Self::PushFirst => "Push the latest commits before opening the request",
+            Self::NothingToStash => "There are no changes to stash",
+            Self::NoStash => "This worktree has no stashed changes",
+            Self::AlreadyPushed => {
+                "The last commit is already on the remote; changing it would need a force push"
+            }
+            Self::NothingToAmend => "Stage changes or write a new message first",
         }
     }
 }
@@ -294,11 +324,11 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
         Entry::CommitAndSync => commit(status, facts.message)
             .or_else(|| upstream(status, facts).err())
             .or_else(|| {
-                // The sync rebases, so the commit has to leave nothing behind.
+                // The sync rebases, so the commit has to leave no tracked change behind.
                 status
                     .files
                     .iter()
-                    .any(|file| file.unstaged.is_some())
+                    .any(FileChange::has_unstaged_edit)
                     .then_some(Blocker::UnstagedChanges)
             }),
         Entry::Push => match push_target(status, facts) {
@@ -344,6 +374,31 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
         Entry::Rebase => rebase(status, facts),
         Entry::Merge => merge(status, facts),
         Entry::Fetch => (!facts.has_remote).then_some(Blocker::NoRemote),
+        Entry::Stash => stash(status, facts),
+        Entry::PopStash => pop_stash(status, facts),
+        Entry::UndoCommit => last_commit(status, facts),
+        Entry::Amend => last_commit(status, facts).or_else(|| {
+            (staged_count(status) == 0 && facts.message.trim().is_empty())
+                .then_some(Blocker::NothingToAmend)
+        }),
+    }
+}
+
+/// Why the commit open in History cannot be reverted now: a revert commits on top of the
+/// branch, so it needs what moving the branch needs.
+pub(super) fn revert(facts: &Facts) -> Option<Blocker> {
+    match facts.status {
+        None => Some(Blocker::Loading),
+        Some(status) => replay(status, facts),
+    }
+}
+
+/// The label of the menu row that pops a stash: it says how many there are once there are
+/// several, since it brings back only the newest.
+pub(super) fn pop_stash_label(stashes: usize) -> String {
+    match stashes {
+        0 | 1 => Entry::PopStash.label().to_owned(),
+        count => format!("{} (newest of {count})", Entry::PopStash.label()),
     }
 }
 
@@ -426,20 +481,19 @@ fn replay(status: &Status, facts: &Facts) -> Option<Blocker> {
         Some(Blocker::InProgress)
     } else if status.has_conflicts() {
         Some(Blocker::Conflicts)
-    } else if !status.is_clean() {
+    } else if status.has_tracked_changes() {
         Some(Blocker::DirtyTree)
     } else {
         None
     }
 }
 
-/// Pull only fast-forwards a clean worktree.
+/// Pull may merge, so it needs an upstream and a worktree a merge can start in.
 fn pull(status: &Status, facts: &Facts) -> Option<Blocker> {
     if status.tracked_upstream().is_none() {
         return Some(Blocker::NoUpstream);
     }
     replay(status, facts)
-        .or_else(|| (status.ahead > 0 && status.behind > 0).then_some(Blocker::Diverged))
 }
 
 /// A branch may get a request while it has no open one and somewhere to be pushed; `pushed`
@@ -463,6 +517,53 @@ fn request(
         Err(blocker) => Some(blocker),
         Ok(target) => pushed(target),
     })
+}
+
+/// What `hive_core::git::stash` needs to set changes aside: some, and a commit to save them
+/// against, outside a conflict or an unfinished operation.
+fn stash(status: &Status, facts: &Facts) -> Option<Blocker> {
+    if facts.operation_unfinished {
+        Some(Blocker::InProgress)
+    } else if status.has_conflicts() {
+        Some(Blocker::Conflicts)
+    } else if status.is_clean() {
+        Some(Blocker::NothingToStash)
+    } else if status.oid.is_none() {
+        Some(Blocker::NoCommits)
+    } else {
+        None
+    }
+}
+
+fn pop_stash(status: &Status, facts: &Facts) -> Option<Blocker> {
+    if facts.operation_unfinished {
+        Some(Blocker::InProgress)
+    } else if status.has_conflicts() {
+        Some(Blocker::Conflicts)
+    } else if status.stashes == 0 {
+        Some(Blocker::NoStash)
+    } else {
+        None
+    }
+}
+
+/// What `hive_core::git::last_commit` needs to change the last commit: a branch whose tip is
+/// not on its upstream yet, outside a conflict or an unfinished operation. Git refuses the rest,
+/// such as a commit pushed to another remote branch.
+fn last_commit(status: &Status, facts: &Facts) -> Option<Blocker> {
+    if status.branch.is_none() {
+        Some(Blocker::Detached)
+    } else if status.oid.is_none() {
+        Some(Blocker::NoCommits)
+    } else if facts.operation_unfinished {
+        Some(Blocker::InProgress)
+    } else if status.has_conflicts() {
+        Some(Blocker::Conflicts)
+    } else if status.tracked_upstream().is_some() && status.ahead == 0 {
+        Some(Blocker::AlreadyPushed)
+    } else {
+        None
+    }
 }
 
 fn rebase(status: &Status, facts: &Facts) -> Option<Blocker> {

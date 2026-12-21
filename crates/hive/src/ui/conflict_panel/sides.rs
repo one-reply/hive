@@ -72,7 +72,7 @@ fn confirmation(path: &str, kind: Option<Conflict>, side: Side) -> Confirmation 
                 "{path} will be replaced with its {side_name} version and staged. Changes from the other side and edits made to the working file are lost and cannot be recovered."
             ),
             ok_text: label(kind, side),
-            danger: true,
+            risk: git_controls::Risk::Destructive,
         }
     } else {
         Confirmation {
@@ -81,7 +81,7 @@ fn confirmation(path: &str, kind: Option<Conflict>, side: Side) -> Confirmation 
                 "{path} was deleted on the {side_name} side. It will be deleted here too, and the other side's version is lost."
             ),
             ok_text: "Delete File",
-            danger: true,
+            risk: git_controls::Risk::Destructive,
         }
     }
 }
@@ -153,10 +153,16 @@ mod tests {
     #[test]
     fn confirmation_names_the_file_and_what_is_lost() {
         let keep = confirmation("src/a.rs", Some(Conflict::BothModified), Side::Theirs);
-        assert!(keep.danger && keep.ok_text == "Use Incoming File");
+        assert!(
+            keep.risk == crate::ui::git_controls::Risk::Destructive
+                && keep.ok_text == "Use Incoming File"
+        );
         assert!(keep.description.contains("src/a.rs") && keep.description.contains("incoming"));
         let delete = confirmation("src/a.rs", Some(Conflict::DeletedByUs), Side::Ours);
-        assert!(delete.danger && delete.ok_text == "Delete File");
+        assert!(
+            delete.risk == crate::ui::git_controls::Risk::Destructive
+                && delete.ok_text == "Delete File"
+        );
         assert!(delete.description.contains("deleted on the current side"));
     }
 }

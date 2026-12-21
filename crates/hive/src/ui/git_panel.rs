@@ -33,6 +33,7 @@ use hive_core::projects::Target;
 use std::collections::HashSet;
 
 mod availability;
+mod commands;
 mod commit;
 mod dispatch;
 mod error;
@@ -41,6 +42,7 @@ pub(super) use file_row::ActiveGitFile;
 pub(super) use file_row::status_badge;
 mod files;
 mod header;
+mod keyboard;
 mod operation;
 mod pull_request;
 mod review;
@@ -50,6 +52,11 @@ mod tests;
 use availability::{Blocker, Entry, Facts, PushTarget, Request, staged_count};
 
 actions!(source_control, [CommitChanges]);
+pub(crate) use commands::{
+    Command, CreatePullRequest, Fetch, PopStash, Pull, Push, StageAll, StashChanges, SwitchBranch,
+    WriteCommitMessage, bind as bind_commands,
+};
+pub(crate) use keyboard::bindings as changes_bindings;
 
 const TITLE_TEXT: Pixels = px(13.);
 const META_TEXT: Pixels = px(11.);
@@ -74,6 +81,8 @@ pub(crate) struct GitPanel {
     /// The agent the error card offers; the only setting this panel draws.
     default_agent: hive_core::agent::AgentKind,
     filter: Entity<InputState>,
+    /// Narrows the loaded History commits; the files of an open commit use `filter`.
+    commit_filter: Entity<InputState>,
     message: Entity<TextareaState>,
     draft_target: Option<Target>,
     /// File groups the user folded; everything else is expanded.
@@ -86,6 +95,10 @@ pub(crate) struct GitPanel {
     change_rows: Vec<(usize, Option<usize>)>,
     /// The status files `change_rows` was built from.
     change_files: std::rc::Rc<[FileChange]>,
+    /// Holds the keyboard for the Changes list.
+    changes_focus: FocusHandle,
+    /// The file the arrow keys stand on, drawn while the list has the focus.
+    selected_change: Option<keyboard::Selection>,
     /// Session-only height of the commit message box.
     message_size: commit::MessageSize,
     /// The footer's menu of Git actions.
@@ -118,6 +131,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
+        let commit_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits…"));
         let (draft_target, initial_draft) = {
             let state = git.read(cx);
             let target = state.target.clone();
@@ -136,7 +150,12 @@ impl GitPanel {
             }
             state
         });
+        let changes_focus = cx.focus_handle();
         let subscriptions = vec![
+            // The workspace caches this view, so the selection shows and hides with the focus
+            // only if the panel redraws for it.
+            cx.on_focus_in(&changes_focus, window, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&changes_focus, window, |_, _, _, cx| cx.notify()),
             // The store saves on every layout and cursor change; the panel draws one setting.
             cx.observe(&store, |this, store, cx| {
                 let agent = store.read(cx).state.settings.default_cli_agent();
@@ -161,6 +180,8 @@ impl GitPanel {
                 }
                 if this.draft_target != target {
                     this.follow_list_view(target.as_ref(), window, cx);
+                    this.commit_filter
+                        .update(cx, |filter, cx| filter.set_value("", window, cx));
                 }
                 this.draft_target = target;
                 if this.message.read(cx).value().as_ref() != draft {
@@ -170,6 +191,7 @@ impl GitPanel {
                 cx.notify();
             }),
             cx.observe(&filter, |_, _, cx| cx.notify()),
+            cx.observe(&commit_filter, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &pull_requests,
                 window,
@@ -193,6 +215,7 @@ impl GitPanel {
             pull_requests,
             default_agent: store.read(cx).state.settings.default_cli_agent(),
             filter,
+            commit_filter,
             message,
             draft_target,
             collapsed: HashSet::new(),
@@ -200,6 +223,8 @@ impl GitPanel {
             changes_list: ListState::new(0, ListAlignment::Top, ROW_HEIGHT),
             change_rows: Vec::new(),
             change_files: Default::default(),
+            changes_focus,
+            selected_change: None,
             message_size: commit::MessageSize::default(),
             actions_menu: commit::ActionsMenu::default(),
             manual_refresh: false,
@@ -314,6 +339,9 @@ impl Render for GitPanel {
             Section::Compare => !state.files.is_empty(),
             Section::History => state.selected_commit.is_some() && !state.files.is_empty(),
         };
+        let has_commits = section == Section::History
+            && state.selected_commit.is_none()
+            && !state.commits.is_empty();
         let changes = status.as_ref().map(|s| s.files.len()).unwrap_or(0);
         let banner =
             operation::Banner::new(state.operation_context(), state.conflicted_paths().len());
@@ -363,6 +391,17 @@ impl Render for GitPanel {
                             .prefix(Icon::new(Lucide::Search).size_3p5())
                             .cleanable(true),
                         &self.filter,
+                        cx,
+                    )),
+                )
+            })
+            .when(has_commits, |p| {
+                p.child(
+                    div().px_3().py_2().child(TextField::input(
+                        Input::new(&self.commit_filter)
+                            .prefix(Icon::new(Lucide::Search).size_3p5())
+                            .cleanable(true),
+                        &self.commit_filter,
                         cx,
                     )),
                 )

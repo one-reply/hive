@@ -14,11 +14,15 @@ mod conflicts;
 mod delete_remote;
 mod discard;
 mod force_push;
+mod last_commit;
 mod line_stats;
 mod merge;
+mod pull;
 mod rebase;
+mod stash;
 mod stop;
 mod sync;
+mod untracked;
 
 struct Repo(PathBuf);
 impl Repo {
@@ -393,9 +397,9 @@ fn history_compare_and_branch_guards() {
     );
     let log = history::read(&Host::Local, &repo.0, "HEAD", 0).unwrap();
     assert_eq!(log.len(), 2);
-    repo.write("dirty", "x");
+    repo.write("a", "dirty\n");
     assert!(repo.action(Action::Switch("main".into())).is_err());
-    std::fs::remove_file(repo.0.join("dirty")).unwrap();
+    repo.git(&["checkout", "--", "a"]);
     let other = repo.0.join("other");
     repo.git(&["worktree", "add", other.to_str().unwrap(), "main"]);
     let branches = branches::list(&Host::Local, &repo.0).unwrap();
@@ -588,15 +592,17 @@ fn remote_publish_fetch_pull_and_divergence() {
             incoming: Some(1)
         })
     );
-    assert!(repo.action(Action::Pull).is_err());
-    assert!(
-        repo.action(Action::Push {
-            remote: "origin".into(),
-            publish: false,
-            branch: "main".into(),
-        })
-        .is_err()
+    let push = || Action::Push {
+        remote: "origin".into(),
+        publish: false,
+        branch: "main".into(),
+    };
+    assert!(repo.action(push()).is_err());
+    assert_eq!(
+        repo.action(Action::Pull).unwrap(),
+        Some(Synced::Pulled { commits: 1 })
     );
+    assert!(repo.action(push()).is_ok());
 }
 
 #[test]
@@ -848,4 +854,58 @@ fn synced_summaries_read_naturally() {
     for (synced, text) in cases {
         assert_eq!(synced.to_string(), text);
     }
+}
+
+#[test]
+fn discarding_one_hunk_keeps_the_other_and_the_index() {
+    let repo = Repo::new();
+    let original: String = (1..=30).map(|line| format!("line {line}\n")).collect();
+    repo.write("file", &original);
+    repo.commit();
+    let changed = original
+        .replace("line 2\n", "second\n")
+        .replace("line 28\n", "last\n");
+    repo.write("file", &changed);
+    let review = || {
+        diff::read(
+            &Host::Local,
+            &repo.0,
+            "file",
+            &DiffSource::WorkingTree,
+            None,
+        )
+    };
+    let reviewed = review().unwrap();
+    assert_eq!(reviewed.hunks().len(), 2);
+    diff::apply_hunk(
+        &Host::Local,
+        &repo.0,
+        "file",
+        &DiffSource::WorkingTree,
+        &reviewed,
+        1,
+    )
+    .unwrap();
+
+    // The staged hunk leaves the working diff; the one left is the first.
+    let reviewed = review().unwrap();
+    assert_eq!(reviewed.hunks().len(), 1);
+    repo.write(
+        "file",
+        &changed.replace("line 15\n", "edited after review\n"),
+    );
+    let stale = diff::discard_hunk(&Host::Local, &repo.0, "file", &reviewed, 0);
+    assert!(
+        stale
+            .unwrap_err()
+            .to_string()
+            .contains("changed since review")
+    );
+    repo.write("file", &changed);
+
+    diff::discard_hunk(&Host::Local, &repo.0, "file", &reviewed, 0).unwrap();
+    let on_disk = std::fs::read_to_string(repo.0.join("file")).unwrap();
+    assert!(on_disk.contains("line 2\n") && on_disk.contains("last\n"));
+    assert!(repo.git(&["show", ":file"]).contains("last"));
+    assert!(repo.git(&["diff"]).is_empty());
 }

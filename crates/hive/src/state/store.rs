@@ -347,6 +347,11 @@ impl Store {
         self.commit(cx);
     }
 
+    pub(crate) fn set_background_fetch(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.settings.background_fetch = enabled;
+        self.commit(cx);
+    }
+
     pub(crate) fn set_agent_notifications(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.settings.agent_notifications = enabled;
         self.commit(cx);

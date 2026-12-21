@@ -1,5 +1,5 @@
 //! Machine-readable worktree status, including independent index and working tree changes.
-use super::{GitError, READ_LIMIT, bytes, conflicts::Conflict, numstat};
+use super::{GitError, READ_LIMIT, bytes, conflicts::Conflict, numstat, stash};
 use crate::host::Host;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -50,6 +50,14 @@ pub struct FileChange {
     pub unstaged_stats: Option<LineStats>,
 }
 
+impl FileChange {
+    /// Whether a tracked file changed outside the index; an untracked file does not count.
+    pub fn has_unstaged_edit(&self) -> bool {
+        self.unstaged
+            .is_some_and(|change| change != Change::Untracked)
+    }
+}
+
 /// Snapshot of HEAD, upstream and the working tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -74,12 +82,24 @@ pub struct Status {
     /// of `files`: a lossy name would point every operation at another file.
     #[serde(default)]
     pub unreadable_paths: usize,
+    /// Stash entries made from this worktree; only [`read_with_stats`] counts them.
+    #[serde(default)]
+    pub stashes: usize,
 }
 
 impl Status {
     /// Whether there are no staged, unstaged or untracked changes, readable or not.
     pub fn is_clean(&self) -> bool {
         self.files.is_empty() && self.unreadable_paths == 0
+    }
+    /// Whether a tracked file is staged or changed. Untracked files do not count, but a path
+    /// whose name is not UTF-8 does: whether it is tracked is unknown.
+    pub fn has_tracked_changes(&self) -> bool {
+        self.unreadable_paths > 0
+            || self
+                .files
+                .iter()
+                .any(|f| f.staged.is_some() || f.has_unstaged_edit())
     }
     /// The upstream the branch can be compared and synced with: the configured one, unless
     /// its remote-tracking ref is gone. A branch without it has to be published first.
@@ -96,29 +116,37 @@ impl Status {
 
 /// Blocking, non-locking status read. Unknown porcelain headers are ignored.
 pub fn read(host: &Host, cwd: &Path) -> Result<Status, GitError> {
-    parse(&bytes(
-        host,
-        cwd,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=all",
-        ],
-        None,
-        READ_LIMIT,
-        false,
-    )?)
+    porcelain(host, cwd, &[])
 }
 
-/// Blocking: read status with line counts for display, leaving mutation guards inexpensive.
-/// Unavailable counts are logged and omitted without hiding the file list.
+/// Blocking: read status with line counts and this worktree's stash entries for display,
+/// leaving mutation guards inexpensive. Unavailable counts are logged and omitted without
+/// hiding the file list.
 pub fn read_with_stats(host: &Host, cwd: &Path) -> Result<Status, GitError> {
-    let mut status = read(host, cwd)?;
+    // The header counts the whole repository's stash for free; only a repository that has
+    // one pays for reading which entries are this worktree's.
+    let mut status = porcelain(host, cwd, &["--show-stash"])?;
+    if status.stashes > 0 {
+        status.stashes = stash::count(host, cwd).unwrap_or_else(|error| {
+            tracing::warn!(%error, path = %cwd.display(), "stash entries unavailable");
+            0
+        });
+    }
     numstat::fill_status(host, cwd, &mut status);
     Ok(status)
+}
+
+fn porcelain(host: &Host, cwd: &Path, extra: &[&str]) -> Result<Status, GitError> {
+    let mut args = vec![
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--untracked-files=all",
+    ];
+    args.extend_from_slice(extra);
+    parse(&bytes(host, cwd, &args, None, READ_LIMIT, false)?)
 }
 
 fn change(code: u8) -> Result<Option<Change>, GitError> {
@@ -226,6 +254,9 @@ fn parse(raw: &[u8]) -> Result<Status, GitError> {
 /// A branch name that is not UTF-8 is shown lossily: it is only displayed, and a push of it
 /// is refused by Git rather than sent elsewhere.
 fn read_header(result: &mut Status, header: &str) -> Result<bool, GitError> {
+    if let Some(v) = header.strip_prefix("stash ") {
+        result.stashes = v.parse().map_err(|_| malformed())?;
+    }
     if let Some(v) = header.strip_prefix("branch.oid ") {
         result.oid = (v != "(initial)").then(|| v.into());
     }
@@ -275,6 +306,8 @@ mod tests {
         let only_unreadable = parse(b"# branch.oid abc\0? caf\xe9.txt\0").unwrap();
         assert!(only_unreadable.files.is_empty());
         assert!(!only_unreadable.is_clean());
+        // Whether an unreadable path is tracked is unknown, so it still counts as a change.
+        assert!(only_unreadable.has_tracked_changes());
         // Other bytes outside a path are still a malformed answer.
         assert!(parse(b"\xff broken\0").is_err());
     }
@@ -331,6 +364,35 @@ mod tests {
         assert_eq!(s.files[1].old_path.as_deref(), Some("original"));
         assert_eq!(s.files[2].unstaged, Some(Change::Untracked));
         assert!(parse(b"1 broken\0").is_err());
+    }
+
+    #[test]
+    fn the_stash_header_counts_entries_and_its_absence_means_none() {
+        // `--show-stash` prints the header only when there is a stash; old Git never does.
+        let stashed = parse(b"# branch.oid abc\0# branch.head main\0# stash 3\0").unwrap();
+        assert_eq!(stashed.stashes, 3);
+        assert_eq!(parse(b"# branch.oid abc\0").unwrap().stashes, 0);
+        assert!(parse(b"# stash many\0").is_err());
+    }
+
+    #[test]
+    fn only_untracked_files_are_not_tracked_changes() {
+        let untracked = parse(b"# branch.oid abc\0? notes.txt\0? out/log.txt\0").unwrap();
+        assert!(!untracked.is_clean());
+        assert!(!untracked.has_tracked_changes());
+        // Captured records; OIDs shortened. A staged or an unstaged edit each counts.
+        let staged = parse(
+            b"# branch.oid abc\0? notes.txt\0\
+1 A. N... 000000 100644 100644 000 abc new.txt\0",
+        )
+        .unwrap();
+        assert!(staged.has_tracked_changes());
+        let unstaged = parse(
+            b"# branch.oid abc\0? notes.txt\0\
+1 .M N... 100644 100644 100644 abc abc a.txt\0",
+        )
+        .unwrap();
+        assert!(unstaged.has_tracked_changes());
     }
 
     #[test]

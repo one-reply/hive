@@ -1,21 +1,50 @@
 //! Confirmations of actions that cannot be taken back: a delete, a discard, a force push.
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
+use gpui_kit::component::dialog::{AlertDialog, Confirm, DialogFooter};
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::*;
 use std::rc::Rc;
 
-/// Gives `alert` Cancel and a red `ok_text` button that runs `on_confirm`, and nothing else
-/// that does. `on_confirm` says whether the dialog closes, as `AlertDialog::on_ok` does.
+/// Gives `alert` Cancel and a red `ok_text` button that runs `on_confirm`, as Enter does.
+/// `on_confirm` says whether the dialog closes, as `AlertDialog::on_ok` does.
+///
+/// For a question that opens right on the click that asks for it. One that opens after a
+/// read, or on a shortcut people follow with Enter out of habit, goes through
+/// [`confirmation_without_enter`].
+pub(crate) fn confirmation(
+    alert: AlertDialog,
+    ok_text: impl Into<SharedString>,
+    on_confirm: impl Fn(&mut Window, &mut App) -> bool + 'static,
+) -> AlertDialog {
+    let on_confirm = Rc::new(on_confirm);
+    let by_button = on_confirm.clone();
+    let confirm = confirm_button(ok_text)
+        .icon(Lucide::CornerDownLeft)
+        .on_click(move |_, window, cx| {
+            if by_button(window, cx) {
+                window.close_dialog(cx);
+            }
+        });
+    // The dialog binds Enter to Confirm; on a focused Cancel it has to cancel instead.
+    let cancel = div()
+        .on_action(|_: &Confirm, window, cx| window.close_dialog(cx))
+        .child(cancel_button());
+    alert
+        .on_ok(move |_, window, cx| on_confirm(window, cx))
+        .footer(DialogFooter::new().child(cancel).child(confirm))
+}
+
+/// [`confirmation`] whose red button Enter does not press, for a question that opens after
+/// a read that takes a while (what a force push discards, whether a branch is merged), or
+/// right after ⌘Q.
 ///
 /// A dialog binds Enter to its confirming action wherever the focus is, and takes the focus
-/// the moment it opens. Some of these open after a read that takes a while (what a force
-/// push discards, whether a branch is merged), when the user is typing again: the Enter meant
-/// for the commit message would then delete or overwrite. So here Enter does nothing; the
-/// button is pressed with the pointer, or reached with Tab and pressed with Space. Escape
-/// and Cancel close the dialog as everywhere else.
-pub(crate) fn confirmation(
+/// the moment it opens. By then the user may be typing again, and the Enter meant for the
+/// commit message would delete or overwrite. So here Enter does nothing; the button is
+/// pressed with the pointer, or reached with Tab and pressed with Space. Escape and Cancel
+/// close the dialog as everywhere else.
+pub(crate) fn confirmation_without_enter(
     alert: AlertDialog,
     ok_text: impl Into<SharedString>,
     on_confirm: impl Fn(&mut Window, &mut App) -> bool + 'static,
@@ -202,7 +231,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::testing::{is_open, open, press, show};
-    use super::{choice, confirmation};
+    use super::{choice, confirmation, confirmation_without_enter};
     use gpui_kit as gpui;
     use gpui_kit::component::dialog::AlertDialog;
     use gpui_kit::{App, TestAppContext, Window};
@@ -276,13 +305,46 @@ mod tests {
         assert!(!is_open(cx));
     }
 
+    /// A red confirmation that counts its presses.
+    fn counted(
+        confirmed: &Rc<Cell<u32>>,
+    ) -> impl Fn(AlertDialog, &mut Window, &mut App) -> AlertDialog + 'static {
+        let confirmed = confirmed.clone();
+        move |alert, _, _| {
+            let count = confirmed.clone();
+            confirmation(alert.confirm().title("Delete"), "Delete", move |_, _| {
+                count.set(count.get() + 1);
+                true
+            })
+        }
+    }
+
     #[gpui::test]
-    fn enter_does_not_confirm_a_destructive_action_but_its_button_does(cx: &mut TestAppContext) {
+    fn enter_confirms_a_destructive_action_that_opens_on_the_click(cx: &mut TestAppContext) {
+        let confirmed = Rc::new(Cell::new(0));
+        let cx = open(cx, counted(&confirmed));
+        press("enter", cx);
+        assert_eq!(confirmed.get(), 1);
+        assert!(!is_open(cx));
+    }
+
+    #[gpui::test]
+    fn enter_on_a_focused_cancel_cancels_a_destructive_confirmation(cx: &mut TestAppContext) {
+        let confirmed = Rc::new(Cell::new(0));
+        let cx = open(cx, counted(&confirmed));
+        press("tab", cx);
+        press("enter", cx);
+        assert_eq!(confirmed.get(), 0);
+        assert!(!is_open(cx));
+    }
+
+    #[gpui::test]
+    fn enter_does_not_confirm_a_destructive_action_opened_after_a_read(cx: &mut TestAppContext) {
         let confirmed = Rc::new(Cell::new(0));
         let count = confirmed.clone();
         let cx = open(cx, move |alert, _, _| {
             let count = count.clone();
-            confirmation(
+            confirmation_without_enter(
                 alert.confirm().title("Force Push"),
                 "Force Push",
                 move |_, _| {
@@ -311,14 +373,7 @@ mod tests {
     #[gpui::test]
     fn escape_cancels_a_destructive_confirmation(cx: &mut TestAppContext) {
         let confirmed = Rc::new(Cell::new(0));
-        let count = confirmed.clone();
-        let cx = open(cx, move |alert, _, _| {
-            let count = count.clone();
-            confirmation(alert.confirm().title("Delete"), "Delete", move |_, _| {
-                count.set(count.get() + 1);
-                true
-            })
-        });
+        let cx = open(cx, counted(&confirmed));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         assert_eq!(confirmed.get(), 0);

@@ -43,7 +43,38 @@ impl GitPanel {
             Entry::Merge => merge_dialog::open(self.git.clone(), window, cx),
             Entry::Pull => self.git.update(cx, |git, cx| git.perform(Action::Pull, cx)),
             Entry::Fetch => self.fetch(cx),
+            Entry::Stash => self
+                .git
+                .update(cx, |git, cx| git.perform(Action::Stash, cx)),
+            Entry::PopStash => self
+                .git
+                .update(cx, |git, cx| git.perform(Action::PopStash, cx)),
+            Entry::Amend => self.amend(cx),
+            Entry::UndoCommit => self.undo_commit(cx),
         }
+    }
+
+    /// Amends the commit at HEAD now, so a commit an agent adds meanwhile is refused instead.
+    fn amend(&self, cx: &mut Context<Self>) {
+        let Some(head) = self.head(cx) else {
+            return;
+        };
+        let message = self.message.read(cx).value().to_string();
+        self.git.update(cx, |git, cx| {
+            git.perform(Action::Amend { message, head }, cx)
+        });
+    }
+
+    fn undo_commit(&self, cx: &mut Context<Self>) {
+        let Some(head) = self.head(cx) else {
+            return;
+        };
+        self.git
+            .update(cx, |git, cx| git.perform(Action::UndoCommit { head }, cx));
+    }
+
+    fn head(&self, cx: &App) -> Option<String> {
+        self.git.read(cx).status.as_ref()?.oid.clone()
     }
 
     /// Stages every unstaged and untracked file, whatever the list filter shows.
@@ -90,7 +121,7 @@ impl GitPanel {
                     title: "Commit & Publish Branch",
                     description,
                     ok_text: "Commit & Push",
-                    danger: false,
+                    risk: git_controls::Risk::Reversible,
                 },
                 window,
                 cx,
@@ -121,7 +152,7 @@ impl GitPanel {
                     title: "Publish Branch",
                     description,
                     ok_text: "Publish",
-                    danger: false,
+                    risk: git_controls::Risk::Reversible,
                 },
                 window,
                 cx,
@@ -188,7 +219,7 @@ impl GitPanel {
                             title: "Force Push",
                             description: force_push_warning(&preview),
                             ok_text: "Force Push",
-                            danger: true,
+                            risk: git_controls::Risk::DestructiveAfterRead,
                         };
                         let action = Action::ForcePush {
                             remote,
@@ -234,7 +265,7 @@ impl GitPanel {
                 title: "Rebase Branch",
                 description: rebase_warning(&branch, &base, published),
                 ok_text: "Rebase",
-                danger: false,
+                risk: git_controls::Risk::Reversible,
             },
             window,
             cx,

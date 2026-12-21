@@ -865,8 +865,24 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowGitPanel, window, cx| {
                 this.restore_dock(window, cx);
-                this.show_right_tab(RightTab::Git, cx)
+                this.show_right_tab(RightTab::Git, cx);
+                this.git_panel
+                    .update(cx, |panel, cx| panel.focus_changes(window, cx));
             }))
+            .map(|root| {
+                crate::ui::git_panel::bind_commands(
+                    root,
+                    cx.listener(
+                        |this, command: &crate::ui::git_panel::Command, window, cx| {
+                            this.restore_dock(window, cx);
+                            this.show_right_tab(RightTab::Git, cx);
+                            let command = *command;
+                            this.git_panel
+                                .update(cx, |panel, cx| panel.run_command(command, window, cx));
+                        },
+                    ),
+                )
+            })
             .on_action(cx.listener(|this, _: &ShowFilesPanel, window, cx| {
                 this.restore_dock(window, cx);
                 // Show Files means the tree, as Explorer does: leave content search behind.

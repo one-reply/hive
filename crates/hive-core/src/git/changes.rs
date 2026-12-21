@@ -1,7 +1,8 @@
-//! Explicit index, commit, remote, rebase and merge operations. No implicit staging or automatic
-//! stash; the one force push is bound to the commits the user confirmed.
+//! Explicit index, commit, stash, remote, rebase and merge operations. No implicit staging
+//! or automatic stash; the one force push is bound to the commits the user confirmed.
 use super::{
-    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, merge, rebase, status,
+    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, last_commit, merge, rebase,
+    revert, stash, status,
 };
 use crate::command::Cancellation;
 use crate::host::Host;
@@ -49,7 +50,8 @@ pub enum Action {
     DeleteRemoteBranch(RemoteBranchDeletion),
     /// Fetch an explicitly selected remote.
     Fetch(String),
-    /// Fast-forward the current branch from its configured upstream.
+    /// Bring in the configured upstream: a fast-forward, or a merge commit once the branch
+    /// has commits of its own.
     Pull,
     /// Push `branch` to the configured upstream or explicitly publish it to a remote; refused
     /// once the worktree has another branch checked out.
@@ -99,6 +101,18 @@ pub enum Action {
     AbortOperation,
     /// Conclude the unfinished operation once every conflict is resolved.
     ContinueOperation,
+    /// Set every change aside, untracked files included, for this worktree to restore.
+    Stash,
+    /// Restore the changes this worktree stashed last; a conflict keeps them stashed.
+    PopStash,
+    /// Undo the last commit `head`, keeping its changes staged. Refused once a remote holds
+    /// it, for a merge or the first commit, and once HEAD has moved off it.
+    UndoCommit { head: String },
+    /// Replace the last commit `head` with one that also holds the index, under `message`, or
+    /// its own message when that is blank. Refused once a remote holds it or HEAD moved off it.
+    Amend { message: String, head: String },
+    /// Add a commit that undoes `commit`; a conflict leaves the revert unfinished.
+    Revert { commit: String },
 }
 
 impl Action {
@@ -123,6 +137,8 @@ impl Action {
                 | Action::Rebase { .. }
                 | Action::Merge { .. }
                 | Action::ContinueOperation
+                | Action::Amend { .. }
+                | Action::Revert { .. }
         )
     }
 }
@@ -139,7 +155,7 @@ pub enum Synced {
         remote: String,
         incoming: Option<usize>,
     },
-    /// Fast-forwarded HEAD by this many commits; zero means it was already up to date.
+    /// Brought in this many upstream commits; zero means it was already up to date.
     Pulled { commits: usize },
     /// Sent this many commits to the branch's upstream on `remote`.
     Pushed { remote: String, commits: usize },
@@ -165,6 +181,16 @@ pub enum Synced {
     },
     /// Merged `from` into the branch; unchanged when the branch already contained it.
     Merged { from: String, changed: bool },
+    /// Set the worktree's changes aside.
+    Stashed,
+    /// Brought the worktree's stashed changes back.
+    Popped,
+    /// Undid the last commit, whose `message` the user may want to commit again.
+    Uncommitted { message: String },
+    /// Replaced the last commit.
+    Amended,
+    /// Added a commit that undoes `commit`.
+    Reverted { commit: String },
 }
 
 impl fmt::Display for Synced {
@@ -235,6 +261,13 @@ impl fmt::Display for Synced {
                 changed: false,
             } => write!(f, "Already up to date with {from}"),
             Self::Merged { from, .. } => write!(f, "Merged {from}"),
+            Self::Stashed => f.write_str("Stashed changes"),
+            Self::Popped => f.write_str("Restored stashed changes"),
+            Self::Uncommitted { .. } => f.write_str("Undid the last commit"),
+            Self::Amended => f.write_str("Amended the last commit"),
+            Self::Reverted { commit } => {
+                write!(f, "Reverted {}", commit.get(..7).unwrap_or(commit))
+            }
         }
     }
 }
@@ -296,7 +329,7 @@ pub fn execute(
     let local = match action {
         Action::Fetch(remote) => return remote::fetch(host, cwd, remote, stop).map(Some),
         Action::DeleteRemoteBranch(deletion) => return deletion.execute(host, cwd, stop).map(Some),
-        Action::Pull => return remote::pull(host, cwd, stop).map(Some),
+        Action::Pull => return remote::pull(host, cwd, stop),
         Action::Push {
             remote,
             publish,
@@ -371,6 +404,19 @@ pub fn execute(
         Action::ResolveWith { path, side } => conflicts::resolve_with(host, cwd, path, *side),
         Action::AbortOperation => conflicts::abort(host, cwd, stop),
         Action::ContinueOperation => conflicts::continue_operation(host, cwd, stop),
+        Action::Stash => return stash::push(host, cwd).map(|()| Some(Synced::Stashed)),
+        Action::PopStash => {
+            return stash::pop(host, cwd).map(|restored| restored.then_some(Synced::Popped));
+        }
+        Action::UndoCommit { head } => {
+            return last_commit::undo(host, cwd, head)
+                .map(|message| Some(Synced::Uncommitted { message }));
+        }
+        Action::Amend { message, head } => {
+            return last_commit::amend(host, cwd, head, message, stop)
+                .map(|()| Some(Synced::Amended));
+        }
+        Action::Revert { commit } => return revert::commit(host, cwd, commit, stop),
     };
     local.map(|()| None)
 }
@@ -401,10 +447,14 @@ pub(super) fn commit(
     .map(drop)
 }
 
-/// A sync rebases, which needs a clean worktree: everything changed has to be in the commit.
+/// A sync rebases, which needs no tracked changes: every one has to be in the commit.
 fn require_fully_staged(host: &Host, cwd: &Path) -> Result<(), GitError> {
     let status = status::read(host, cwd)?;
-    if status.files.iter().any(|file| file.unstaged.is_some()) {
+    if status
+        .files
+        .iter()
+        .any(status::FileChange::has_unstaged_edit)
+    {
         return Err(GitError::Invalid(
             "Stage or discard the remaining changes first: syncing needs a clean worktree after the commit.".into(),
         ));

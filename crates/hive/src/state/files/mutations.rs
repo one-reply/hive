@@ -19,7 +19,8 @@ pub(crate) enum FileOperation {
         from: PathBuf,
         to: PathBuf,
     },
-    Delete(PathBuf),
+    /// Delete each entry, none inside another, in order; the first failure stops the rest.
+    Delete(Arc<[PathBuf]>),
     Download {
         path: PathBuf,
         directory: PathBuf,
@@ -33,23 +34,15 @@ pub(crate) enum FileOperation {
 }
 
 impl FileOperation {
-    pub fn path(&self) -> &Path {
+    /// The entries whose open documents must hold still while this runs. A paste only adds
+    /// entries under names nothing uses yet, so the files of its folder stay editable.
+    fn changed_paths(&self) -> &[PathBuf] {
         match self {
             Self::CreateFile(path)
             | Self::CreateDirectory(path)
-            | Self::Delete(path)
-            | Self::Download { path, .. } => path,
-            Self::Move { from, .. } => from,
-            Self::Paste { directory, .. } => directory,
-        }
-    }
-
-    /// The entry whose open documents must hold still while this runs. A paste only adds
-    /// entries under names nothing uses yet, so the files of its folder stay editable.
-    fn changed_path(&self) -> Option<&Path> {
-        match self {
-            Self::Paste { .. } | Self::Download { .. } => None,
-            _ => Some(self.path()),
+            | Self::Move { from: path, .. } => std::slice::from_ref(path),
+            Self::Delete(paths) => paths,
+            Self::Paste { .. } | Self::Download { .. } => &[],
         }
     }
 
@@ -59,7 +52,10 @@ impl FileOperation {
             Self::Move { to, .. } => Some(to.as_path()),
             _ => None,
         };
-        self.changed_path().into_iter().chain(destination)
+        self.changed_paths()
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(destination)
     }
 
     /// Runs the operation and returns the entries it created.
@@ -80,7 +76,12 @@ impl FileOperation {
             Self::Move { from, to } => access
                 .move_entry(&target.path, from, to)
                 .map(|()| vec![to.clone()]),
-            Self::Delete(path) => access.delete_entry(&target.path, path).map(|()| Vec::new()),
+            Self::Delete(paths) => {
+                for path in paths.iter() {
+                    access.delete_entry(&target.path, path)?;
+                }
+                Ok(Vec::new())
+            }
             Self::Download { path, directory } => hive_core::remote::transfer::download(
                 &target.host,
                 &target.path,
@@ -173,12 +174,14 @@ impl Files {
             return;
         }
         let registry = cx.try_global::<AppState>().map(|app| app.documents.clone());
-        let documents = registry
+        let documents: Vec<_> = registry
             .as_ref()
-            .and_then(|registry| {
+            .map(|registry| {
                 operation
-                    .changed_path()
-                    .map(|path| registry.read(cx).resident_in_path(&target, path, cx))
+                    .changed_paths()
+                    .iter()
+                    .flat_map(|path| registry.read(cx).resident_in_path(&target, path, cx))
+                    .collect()
             })
             .unwrap_or_default();
         let conflict = documents
@@ -270,10 +273,14 @@ impl Files {
                 }
                 if result.is_ok() {
                     update_saved_paths(&target, &operation, cx);
-                    if let (Some(registry), FileOperation::Delete(path)) = (&registry, &operation) {
+                    if let (Some(registry), FileOperation::Delete(paths)) = (&registry, &operation) {
                         let registry = registry.clone();
-                        let (target, path) = (target.clone(), path.clone());
-                        cx.defer(move |cx| registry.update(cx, |registry, cx| registry.emit(DocumentEvent::Deleted(target, path), cx)));
+                        let (target, paths) = (target.clone(), paths.clone());
+                        cx.defer(move |cx| registry.update(cx, |registry, cx| {
+                            for path in paths.iter() {
+                                registry.emit(DocumentEvent::Deleted(target.clone(), path.clone()), cx);
+                            }
+                        }));
                     }
                     match &operation {
                         FileOperation::CreateFile(path) => { this.reveal(path.clone(), cx); this.open(path.clone(), false, cx); }
@@ -282,7 +289,7 @@ impl Files {
                             this.expanded = this.expanded.iter().map(|path| files::relocated_path(path, from, to).unwrap_or_else(|| path.clone())).collect();
                             this.reveal(to.clone(), cx);
                         }
-                        FileOperation::Delete(path) => this.expanded.retain(|p| !p.starts_with(path)),
+                        FileOperation::Delete(paths) => this.expanded.retain(|p| !paths.iter().any(|path| p.starts_with(path))),
                         FileOperation::Download { .. } => {}
                         FileOperation::Paste { directory, .. } => {
                             if !directory.as_os_str().is_empty() {
@@ -361,7 +368,9 @@ fn update_saved_paths(target: &Target, operation: &FileOperation, cx: &mut App) 
                                     *path = relocated;
                                 }
                             }
-                            FileOperation::Delete(deleted) if path.starts_with(deleted) => {
+                            FileOperation::Delete(deleted)
+                                if deleted.iter().any(|deleted| path.starts_with(deleted)) =>
+                            {
                                 return false;
                             }
                             _ => {}
@@ -384,11 +393,7 @@ mod tests {
     use super::{FileOperation, Files, lock_paths, unlock_paths};
     use gpui_kit as gpui;
     use hive_core::{command::Cancellation, host::Host, projects::Target};
-    use std::{
-        fs,
-        path::{Path, PathBuf},
-        sync::Arc,
-    };
+    use std::{fs, path::PathBuf, sync::Arc};
 
     struct TemporaryDirectory(PathBuf);
     impl Drop for TemporaryDirectory {
@@ -417,8 +422,7 @@ mod tests {
             sources: Arc::from([temporary.0.join("notes.md")]),
         };
 
-        assert_eq!(paste.path(), Path::new("src"));
-        assert_eq!(paste.changed_path(), None);
+        assert!(paste.changed_paths().is_empty());
         let mut locked = Vec::new();
         lock_paths(&mut locked, &target, &paste);
         assert!(locked.is_empty(), "files of the folder stay open to edits");
@@ -431,8 +435,44 @@ mod tests {
             fs::read_to_string(worktree.join("src/notes.md")).unwrap(),
             "mine"
         );
-        let delete = FileOperation::Delete("src".into());
-        assert_eq!(delete.changed_path(), Some(Path::new("src")));
+        let delete = FileOperation::Delete(Arc::from([PathBuf::from("src")]));
+        assert_eq!(delete.changed_paths(), [PathBuf::from("src")]);
+    }
+
+    #[test]
+    fn a_delete_of_several_entries_removes_each_and_stops_at_the_first_failure() {
+        let temporary = TemporaryDirectory(
+            std::env::temp_dir().join(format!("hive-state-delete-{}", std::process::id())),
+        );
+        let worktree = temporary.0.join("worktree");
+        fs::create_dir_all(worktree.join("src")).unwrap();
+        for name in ["a.txt", "b.txt", "src/c.txt"] {
+            fs::write(worktree.join(name), name).unwrap();
+        }
+        let target = Target {
+            project: worktree.clone(),
+            path: worktree.clone(),
+            host: Host::Local,
+        };
+        let both = FileOperation::Delete(Arc::from([PathBuf::from("a.txt"), "src".into()]));
+        let mut locked = Vec::new();
+        lock_paths(&mut locked, &target, &both);
+        assert_eq!(
+            locked.len(),
+            2,
+            "open documents under each entry hold still"
+        );
+        both.run(&target, &Cancellation::default(), |_| {}).unwrap();
+        assert!(!worktree.join("a.txt").exists() && !worktree.join("src").exists());
+
+        let missing_first =
+            FileOperation::Delete(Arc::from([PathBuf::from("gone.txt"), "b.txt".into()]));
+        assert!(
+            missing_first
+                .run(&target, &Cancellation::default(), |_| {})
+                .is_err()
+        );
+        assert!(worktree.join("b.txt").exists());
     }
 
     #[test]
@@ -515,7 +555,7 @@ mod tests {
             from: "src/a.rs".into(),
             to: "src/b.rs".into(),
         };
-        let deleting = FileOperation::Delete("src/a.rs".into());
+        let deleting = FileOperation::Delete(Arc::from([PathBuf::from("src/a.rs")]));
         let mut locked = Vec::new();
         lock_paths(&mut locked, &first, &moving);
         lock_paths(&mut locked, &second, &deleting);

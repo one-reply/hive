@@ -226,7 +226,7 @@ fn ask(
     window.open_alert_dialog(cx, move |alert, _, _| {
         let checkbox_state = dont_ask.clone();
         let (ok_state, answer) = (dont_ask.clone(), answer.clone());
-        crate::ui::destructive::confirmation(
+        crate::ui::destructive::confirmation_without_enter(
             alert.confirm().title(title.clone()).description(
                 v_flex()
                     .gap_3()

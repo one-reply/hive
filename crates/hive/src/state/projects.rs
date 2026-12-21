@@ -31,6 +31,11 @@ pub struct Projects {
 }
 
 impl Projects {
+    /// The settings in effect, for state that follows a project but obeys a preference.
+    pub(crate) fn settings<'a>(&self, cx: &'a App) -> &'a hive_core::settings::Settings {
+        &self.store.read(cx).state.settings
+    }
+
     pub fn new(store: &Entity<Store>, cx: &mut Context<Self>) -> Self {
         let mut previous = store.read(cx).state.projects.clone();
         let observer = cx.observe(store, move |this, store, cx| {

@@ -12,10 +12,11 @@ use std::cell::Cell;
 
 const WIDTH: Pixels = px(540.);
 
+/// The actions that would run at `origin`, with their keys when they have any.
 fn available(
     origin: &FocusHandle,
     window: &Window,
-) -> Vec<(&'static keymap::Shortcut, KeyBinding)> {
+) -> Vec<(&'static keymap::Shortcut, Option<KeyBinding>)> {
     keymap::SHORTCUTS
         .iter()
         .filter_map(|shortcut| {
@@ -25,7 +26,12 @@ fn available(
             {
                 return None;
             }
-            let binding = window.highest_precedence_binding_for_action_in(&*action, origin)?;
+            let binding = window.highest_precedence_binding_for_action_in(&*action, origin);
+            // A shortcut with keys but none here is shadowed at this focus; one without keys
+            // is a command the palette is the only way to reach.
+            if binding.is_none() && !shortcut.default.is_empty() {
+                return None;
+            }
             Some((shortcut, binding))
         })
         .collect()
@@ -54,14 +60,12 @@ pub(super) fn open(window: &mut Window, cx: &mut App) {
                 .collect();
             CommandItem::new()
                 .label(label)
-                .keywords([shortcut.name().to_owned(), initials])
+                .keywords([shortcut.name().to_owned(), initials, label.replace(':', "")])
                 .child(move |_, cx| {
+                    let keys = binding.iter().flat_map(|binding| binding.keystrokes());
                     h_flex().w_full().justify_between().child(label).child(
                         h_flex().gap_1().children(
-                            binding
-                                .keystrokes()
-                                .iter()
-                                .map(|stroke| key_hint::render(stroke.as_keystroke(), cx)),
+                            keys.map(|stroke| key_hint::render(stroke.as_keystroke(), cx)),
                         ),
                     )
                 })
@@ -95,8 +99,9 @@ mod tests {
     use super::{available, open};
     use crate::ui::{
         editor_panel::ToggleComment,
+        git_panel::Pull,
         keymap::{CONTEXT, FILE_EDITOR_INPUT_CONTEXT},
-        workspace::ShowCommands,
+        workspace::{NewTerminal, ShowCommands},
     };
     use gpui::{
         AppContext as _, AsKeystroke as _, Context, Entity, FocusHandle, Focusable as _,
@@ -114,6 +119,7 @@ mod tests {
         editor: Entity<EditorState>,
         terminal: FocusHandle,
         calls: Rc<Cell<usize>>,
+        pulls: Rc<Cell<usize>>,
     }
     impl Render for Harness {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -121,6 +127,9 @@ mod tests {
                 .key_context(CONTEXT)
                 .size_full()
                 .on_action(cx.listener(|_, _: &ShowCommands, w, cx| open(w, cx)))
+                .on_action(cx.listener(|this, _: &Pull, _, _| this.pulls.set(this.pulls.get() + 1)))
+                // Handled here, but its default keys are not bound in this window.
+                .on_action(cx.listener(|_, _: &NewTerminal, _, _| {}))
                 .child(
                     div()
                         .key_context("EditorPanel")
@@ -136,6 +145,47 @@ mod tests {
                         .track_focus(&self.terminal),
                 )
         }
+    }
+
+    #[gpui::test]
+    fn a_command_without_keys_is_listed_and_runs_but_an_unbound_shortcut_is_not(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            cx.bind_keys([KeyBinding::new("cmd-shift-p", ShowCommands, Some(CONTEXT))]);
+        });
+        let mut terminal = None;
+        let pulls = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view(|w, cx| {
+            let view = cx.new(|cx| Harness {
+                editor: cx.new(|cx| EditorState::new(w, cx)),
+                terminal: cx.focus_handle(),
+                calls: Rc::default(),
+                pulls: pulls.clone(),
+            });
+            terminal = Some(view.read(cx).terminal.clone());
+            Root::new(view, w, cx)
+        });
+        let terminal = terminal.unwrap();
+        cx.update(|w, cx| {
+            terminal.focus(w, cx);
+            let entries = available(&terminal, w);
+            let labels: Vec<_> = entries.iter().map(|(s, _)| s.label).collect();
+            assert!(labels.contains(&"Git: Pull"), "{labels:?}");
+            assert!(!labels.contains(&"New terminal"), "{labels:?}");
+            let (_, binding) = entries
+                .iter()
+                .find(|(s, _)| s.label == "Git: Pull")
+                .unwrap();
+            assert!(binding.is_none());
+        });
+        for key in ["cmd-shift-p", "g i t space p u l l", "enter"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            cx.update(|w, cx| w.draw(cx).clear(cx));
+        }
+        assert_eq!(pulls.get(), 1);
     }
 
     #[gpui::test]
@@ -163,6 +213,7 @@ mod tests {
                 editor,
                 terminal,
                 calls: calls.clone(),
+                pulls: Rc::default(),
             });
             Root::new(view, w, cx)
         });
@@ -182,6 +233,8 @@ mod tests {
                 .find(|(s, _)| s.label == "Toggle comment")
                 .unwrap();
             let hints: Vec<_> = binding
+                .as_ref()
+                .unwrap()
                 .keystrokes()
                 .iter()
                 .map(|k| crate::ui::key_hint::label(k.as_keystroke()))
