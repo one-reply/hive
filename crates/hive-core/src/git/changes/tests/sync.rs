@@ -299,7 +299,7 @@ fn sync_refuses_before_fetching_what_it_cannot_reconcile() {
     push_from(&colleague(&remote), "theirs", "theirs\n");
     let known = repo.git(&["rev-parse", "origin/main"]);
     repo.write("base", "edited\n");
-    refused(&repo, "Commit or discard your changes");
+    refused(&repo, "Commit or stash your changes");
     // Refused before the fetch: the remote-tracking branch still points where it did.
     assert_eq!(repo.git(&["rev-parse", "origin/main"]), known);
     repo.git(&["checkout", "--", "base"]);

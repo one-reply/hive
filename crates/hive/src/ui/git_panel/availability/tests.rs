@@ -1,5 +1,6 @@
 use super::{
-    Blocker, Entry, Facts, PushTarget, Request, RequestStatus, blocker, commit_entry, push_entry,
+    Blocker, Entry, Facts, PushTarget, Request, RequestStatus, blocker, commit_entry,
+    pop_stash_label, push_entry,
 };
 use hive_core::git::status::{Change, FileChange, Status};
 
@@ -473,6 +474,8 @@ fn every_blocker_has_a_short_note_and_a_longer_explanation() {
         Blocker::RequestUnavailable,
         Blocker::RequestOpening,
         Blocker::PushFirst,
+        Blocker::NothingToStash,
+        Blocker::NoStash,
     ];
     for blocker in blockers {
         // The note has to fit beside the label in a menu as narrow as the panel.
@@ -582,4 +585,51 @@ fn merge_needs_no_base_only_a_clean_branch_with_commits() {
     assert_eq!(merge(&facts(&status, "")), Some(Blocker::NoCommits));
     status.branch = None;
     assert_eq!(merge(&facts(&status, "")), Some(Blocker::Detached));
+}
+
+#[test]
+fn stash_needs_changes_a_commit_and_no_conflict_or_operation() {
+    let mut status = published();
+    let stash = |status: &Status| blocker(Entry::Stash, &facts(status, ""));
+    assert_eq!(stash(&status), Some(Blocker::NothingToStash));
+    // Untracked files alone are worth stashing: the stash takes them too.
+    status
+        .files
+        .push(file("notes.txt", None, Some(Change::Untracked)));
+    assert_eq!(stash(&status), None);
+    let mut merging = facts(&status, "");
+    merging.operation_unfinished = true;
+    assert_eq!(blocker(Entry::Stash, &merging), Some(Blocker::InProgress));
+    status.oid = None;
+    assert_eq!(stash(&status), Some(Blocker::NoCommits));
+    status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
+    assert_eq!(stash(&status), Some(Blocker::Conflicts));
+}
+
+#[test]
+fn pop_needs_a_stash_from_this_worktree_and_no_conflict_or_operation() {
+    let mut status = published();
+    let pop = |status: &Status| blocker(Entry::PopStash, &facts(status, ""));
+    assert_eq!(pop(&status), Some(Blocker::NoStash));
+    status.stashes = 2;
+    // Git merges stashed changes into edited files and refuses only where they overlap.
+    status
+        .files
+        .push(file("file.rs", None, Some(Change::Modified)));
+    assert_eq!(pop(&status), None);
+    let mut rebasing = facts(&status, "");
+    rebasing.operation_unfinished = true;
+    assert_eq!(
+        blocker(Entry::PopStash, &rebasing),
+        Some(Blocker::InProgress)
+    );
+    status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
+    assert_eq!(pop(&status), Some(Blocker::Conflicts));
+}
+
+#[test]
+fn the_pop_row_says_how_many_entries_there_are_once_there_are_several() {
+    assert_eq!(pop_stash_label(0), "Pop Stash");
+    assert_eq!(pop_stash_label(1), "Pop Stash");
+    assert_eq!(pop_stash_label(3), "Pop Stash (newest of 3)");
 }

@@ -128,11 +128,11 @@ fn a_changed_tracked_file_still_blocks_moving_the_branch() {
     advance_main(&remote, "theirs", "theirs\n");
     repo.write("base", "edited\n");
     let error = repo.action(Action::Pull).unwrap_err().to_string();
-    assert!(error.contains("Commit or discard your changes"), "{error}");
+    assert!(error.contains("Commit or stash your changes"), "{error}");
     repo.git(&["add", "base"]);
     let error = repo
         .action(Action::Switch("main".into()))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("Commit or discard your changes"), "{error}");
+    assert!(error.contains("Commit or stash your changes"), "{error}");
 }

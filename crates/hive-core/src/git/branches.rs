@@ -236,7 +236,7 @@ fn first_existing<'a>(branches: &'a [Branch], references: &[&str]) -> Option<&'a
 pub fn require_clean(host: &Host, cwd: &Path) -> Result<(), GitError> {
     if status::read(host, cwd)?.has_tracked_changes() {
         return Err(GitError::Invalid(
-            "Commit or discard your changes before switching branches, pulling or rebasing.".into(),
+            "Commit or stash your changes before switching branches, pulling or rebasing.".into(),
         ));
     }
     if conflicts::operation(host, cwd)?.is_some() || conflicts::has_sequence(host, cwd)? {

@@ -1,5 +1,5 @@
 //! Machine-readable worktree status, including independent index and working tree changes.
-use super::{GitError, READ_LIMIT, bytes, conflicts::Conflict, numstat};
+use super::{GitError, READ_LIMIT, bytes, conflicts::Conflict, numstat, stash};
 use crate::host::Host;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -82,6 +82,9 @@ pub struct Status {
     /// of `files`: a lossy name would point every operation at another file.
     #[serde(default)]
     pub unreadable_paths: usize,
+    /// Stash entries made from this worktree; only [`read_with_stats`] counts them.
+    #[serde(default)]
+    pub stashes: usize,
 }
 
 impl Status {
@@ -113,29 +116,37 @@ impl Status {
 
 /// Blocking, non-locking status read. Unknown porcelain headers are ignored.
 pub fn read(host: &Host, cwd: &Path) -> Result<Status, GitError> {
-    parse(&bytes(
-        host,
-        cwd,
-        &[
-            "--no-optional-locks",
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "-z",
-            "--untracked-files=all",
-        ],
-        None,
-        READ_LIMIT,
-        false,
-    )?)
+    porcelain(host, cwd, &[])
 }
 
-/// Blocking: read status with line counts for display, leaving mutation guards inexpensive.
-/// Unavailable counts are logged and omitted without hiding the file list.
+/// Blocking: read status with line counts and this worktree's stash entries for display,
+/// leaving mutation guards inexpensive. Unavailable counts are logged and omitted without
+/// hiding the file list.
 pub fn read_with_stats(host: &Host, cwd: &Path) -> Result<Status, GitError> {
-    let mut status = read(host, cwd)?;
+    // The header counts the whole repository's stash for free; only a repository that has
+    // one pays for reading which entries are this worktree's.
+    let mut status = porcelain(host, cwd, &["--show-stash"])?;
+    if status.stashes > 0 {
+        status.stashes = stash::count(host, cwd).unwrap_or_else(|error| {
+            tracing::warn!(%error, path = %cwd.display(), "stash entries unavailable");
+            0
+        });
+    }
     numstat::fill_status(host, cwd, &mut status);
     Ok(status)
+}
+
+fn porcelain(host: &Host, cwd: &Path, extra: &[&str]) -> Result<Status, GitError> {
+    let mut args = vec![
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--untracked-files=all",
+    ];
+    args.extend_from_slice(extra);
+    parse(&bytes(host, cwd, &args, None, READ_LIMIT, false)?)
 }
 
 fn change(code: u8) -> Result<Option<Change>, GitError> {
@@ -243,6 +254,9 @@ fn parse(raw: &[u8]) -> Result<Status, GitError> {
 /// A branch name that is not UTF-8 is shown lossily: it is only displayed, and a push of it
 /// is refused by Git rather than sent elsewhere.
 fn read_header(result: &mut Status, header: &str) -> Result<bool, GitError> {
+    if let Some(v) = header.strip_prefix("stash ") {
+        result.stashes = v.parse().map_err(|_| malformed())?;
+    }
     if let Some(v) = header.strip_prefix("branch.oid ") {
         result.oid = (v != "(initial)").then(|| v.into());
     }
@@ -350,6 +364,15 @@ mod tests {
         assert_eq!(s.files[1].old_path.as_deref(), Some("original"));
         assert_eq!(s.files[2].unstaged, Some(Change::Untracked));
         assert!(parse(b"1 broken\0").is_err());
+    }
+
+    #[test]
+    fn the_stash_header_counts_entries_and_its_absence_means_none() {
+        // `--show-stash` prints the header only when there is a stash; old Git never does.
+        let stashed = parse(b"# branch.oid abc\0# branch.head main\0# stash 3\0").unwrap();
+        assert_eq!(stashed.stashes, 3);
+        assert_eq!(parse(b"# branch.oid abc\0").unwrap().stashes, 0);
+        assert!(parse(b"# stash many\0").is_err());
     }
 
     #[test]

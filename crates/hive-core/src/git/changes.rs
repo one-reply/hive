@@ -1,7 +1,7 @@
-//! Explicit index, commit, remote, rebase and merge operations. No implicit staging or automatic
-//! stash; the one force push is bound to the commits the user confirmed.
+//! Explicit index, commit, stash, remote, rebase and merge operations. No implicit staging
+//! or automatic stash; the one force push is bound to the commits the user confirmed.
 use super::{
-    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, merge, rebase, status,
+    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, merge, rebase, stash, status,
 };
 use crate::command::Cancellation;
 use crate::host::Host;
@@ -100,6 +100,10 @@ pub enum Action {
     AbortOperation,
     /// Conclude the unfinished operation once every conflict is resolved.
     ContinueOperation,
+    /// Set every change aside, untracked files included, for this worktree to restore.
+    Stash,
+    /// Restore the changes this worktree stashed last; a conflict keeps them stashed.
+    PopStash,
 }
 
 impl Action {
@@ -166,6 +170,10 @@ pub enum Synced {
     },
     /// Merged `from` into the branch; unchanged when the branch already contained it.
     Merged { from: String, changed: bool },
+    /// Set the worktree's changes aside.
+    Stashed,
+    /// Brought the worktree's stashed changes back.
+    Popped,
 }
 
 impl fmt::Display for Synced {
@@ -236,6 +244,8 @@ impl fmt::Display for Synced {
                 changed: false,
             } => write!(f, "Already up to date with {from}"),
             Self::Merged { from, .. } => write!(f, "Merged {from}"),
+            Self::Stashed => f.write_str("Stashed changes"),
+            Self::Popped => f.write_str("Restored stashed changes"),
         }
     }
 }
@@ -372,6 +382,10 @@ pub fn execute(
         Action::ResolveWith { path, side } => conflicts::resolve_with(host, cwd, path, *side),
         Action::AbortOperation => conflicts::abort(host, cwd, stop),
         Action::ContinueOperation => conflicts::continue_operation(host, cwd, stop),
+        Action::Stash => return stash::push(host, cwd).map(|()| Some(Synced::Stashed)),
+        Action::PopStash => {
+            return stash::pop(host, cwd).map(|restored| restored.then_some(Synced::Popped));
+        }
     };
     local.map(|()| None)
 }

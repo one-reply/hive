@@ -18,6 +18,7 @@ mod line_stats;
 mod merge;
 mod pull;
 mod rebase;
+mod stash;
 mod stop;
 mod sync;
 mod untracked;

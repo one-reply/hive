@@ -147,6 +147,10 @@ impl GitPanel {
             (Entry::Rebase, Some(base)) => {
                 format!("Rebase from {}", branches::short_name(base)).into()
             }
+            (Entry::PopStash, _) => {
+                let stashes = self.git.read(cx).status.as_ref().map_or(0, |s| s.stashes);
+                availability::pop_stash_label(stashes).into()
+            }
             _ => entry.label().into(),
         }
     }

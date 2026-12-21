@@ -24,6 +24,7 @@ pub mod pull_request;
 mod rebase;
 pub mod review_notes;
 pub mod reviewed;
+mod stash;
 pub mod status;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

@@ -132,7 +132,7 @@ fn rebase_refuses_what_it_cannot_replay_before_fetching() {
     }
     refused("refs/heads/feature", "feature is the current branch");
     repo.write("feature", "edited\n");
-    refused("refs/remotes/origin/main", "Commit or discard your changes");
+    refused("refs/remotes/origin/main", "Commit or stash your changes");
     repo.git(&["checkout", "--", "feature"]);
     repo.git(&["switch", "--detach"]);
     refused("refs/remotes/origin/main", "Check out a branch first");

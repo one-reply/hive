@@ -43,6 +43,12 @@ impl GitPanel {
             Entry::Merge => merge_dialog::open(self.git.clone(), window, cx),
             Entry::Pull => self.git.update(cx, |git, cx| git.perform(Action::Pull, cx)),
             Entry::Fetch => self.fetch(cx),
+            Entry::Stash => self
+                .git
+                .update(cx, |git, cx| git.perform(Action::Stash, cx)),
+            Entry::PopStash => self
+                .git
+                .update(cx, |git, cx| git.perform(Action::PopStash, cx)),
         }
     }
 
