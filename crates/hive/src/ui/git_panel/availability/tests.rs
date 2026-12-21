@@ -173,7 +173,7 @@ fn commit_and_push_adds_the_push_destination_to_the_commit_rules() {
 }
 
 #[test]
-fn pull_fast_forwards_a_clean_tracked_branch_only() {
+fn pull_needs_a_clean_tracked_branch_even_when_history_diverged() {
     let mut status = published();
     let pull = |status: &Status| blocker(Entry::Pull, &facts(status, ""));
     // The remote may have commits the last fetch did not see.
@@ -181,7 +181,7 @@ fn pull_fast_forwards_a_clean_tracked_branch_only() {
     status.behind = 3;
     assert_eq!(pull(&status), None);
     status.ahead = 1;
-    assert_eq!(pull(&status), Some(Blocker::Diverged));
+    assert_eq!(pull(&status), None);
     status.ahead = 0;
     status
         .files
@@ -455,7 +455,6 @@ fn every_blocker_has_a_short_note_and_a_longer_explanation() {
         Blocker::PushIsEnough,
         Blocker::DirtyTree,
         Blocker::UnstagedChanges,
-        Blocker::Diverged,
         Blocker::InProgress,
         Blocker::NoBase,
         Blocker::OnBase,

@@ -16,6 +16,7 @@ mod discard;
 mod force_push;
 mod line_stats;
 mod merge;
+mod pull;
 mod rebase;
 mod stop;
 mod sync;
@@ -588,15 +589,17 @@ fn remote_publish_fetch_pull_and_divergence() {
             incoming: Some(1)
         })
     );
-    assert!(repo.action(Action::Pull).is_err());
-    assert!(
-        repo.action(Action::Push {
-            remote: "origin".into(),
-            publish: false,
-            branch: "main".into(),
-        })
-        .is_err()
+    let push = || Action::Push {
+        remote: "origin".into(),
+        publish: false,
+        branch: "main".into(),
+    };
+    assert!(repo.action(push()).is_err());
+    assert_eq!(
+        repo.action(Action::Pull).unwrap(),
+        Some(Synced::Pulled { commits: 1 })
     );
+    assert!(repo.action(push()).is_ok());
 }
 
 #[test]

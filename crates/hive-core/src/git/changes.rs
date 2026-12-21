@@ -49,7 +49,8 @@ pub enum Action {
     DeleteRemoteBranch(RemoteBranchDeletion),
     /// Fetch an explicitly selected remote.
     Fetch(String),
-    /// Fast-forward the current branch from its configured upstream.
+    /// Bring in the configured upstream: a fast-forward, or a merge commit once the branch
+    /// has commits of its own.
     Pull,
     /// Push `branch` to the configured upstream or explicitly publish it to a remote; refused
     /// once the worktree has another branch checked out.
@@ -139,7 +140,7 @@ pub enum Synced {
         remote: String,
         incoming: Option<usize>,
     },
-    /// Fast-forwarded HEAD by this many commits; zero means it was already up to date.
+    /// Brought in this many upstream commits; zero means it was already up to date.
     Pulled { commits: usize },
     /// Sent this many commits to the branch's upstream on `remote`.
     Pushed { remote: String, commits: usize },
@@ -296,7 +297,7 @@ pub fn execute(
     let local = match action {
         Action::Fetch(remote) => return remote::fetch(host, cwd, remote, stop).map(Some),
         Action::DeleteRemoteBranch(deletion) => return deletion.execute(host, cwd, stop).map(Some),
-        Action::Pull => return remote::pull(host, cwd, stop).map(Some),
+        Action::Pull => return remote::pull(host, cwd, stop),
         Action::Push {
             remote,
             publish,

@@ -192,7 +192,6 @@ pub(super) enum Blocker {
     PushIsEnough,
     DirtyTree,
     UnstagedChanges,
-    Diverged,
     InProgress,
     NoBase,
     OnBase,
@@ -223,7 +222,6 @@ impl Blocker {
             Self::PushIsEnough => "Push is enough",
             Self::DirtyTree => "Commit changes first",
             Self::UnstagedChanges => "Stage everything",
-            Self::Diverged => "Diverged",
             Self::InProgress => "Finish operation",
             Self::NoBase => "No base branch",
             Self::OnBase => "On the base branch",
@@ -258,7 +256,6 @@ impl Blocker {
             Self::UnstagedChanges => {
                 "Stage or discard the remaining changes: Sync needs a clean worktree"
             }
-            Self::Diverged => "Local and remote history have diverged; Pull only fast-forwards",
             Self::InProgress => "Finish or abort the current merge, rebase or cherry-pick first",
             Self::NoBase => "Pick a base branch in Compare first",
             Self::OnBase => "This is the base branch itself",
@@ -433,13 +430,12 @@ fn replay(status: &Status, facts: &Facts) -> Option<Blocker> {
     }
 }
 
-/// Pull only fast-forwards a clean worktree.
+/// Pull may merge, so it needs an upstream and a worktree a merge can start in.
 fn pull(status: &Status, facts: &Facts) -> Option<Blocker> {
     if status.tracked_upstream().is_none() {
         return Some(Blocker::NoUpstream);
     }
     replay(status, facts)
-        .or_else(|| (status.ahead > 0 && status.behind > 0).then_some(Blocker::Diverged))
 }
 
 /// A branch may get a request while it has no open one and somewhere to be pushed; `pushed`
