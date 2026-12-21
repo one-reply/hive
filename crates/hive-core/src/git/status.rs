@@ -50,6 +50,14 @@ pub struct FileChange {
     pub unstaged_stats: Option<LineStats>,
 }
 
+impl FileChange {
+    /// Whether a tracked file changed outside the index; an untracked file does not count.
+    pub fn has_unstaged_edit(&self) -> bool {
+        self.unstaged
+            .is_some_and(|change| change != Change::Untracked)
+    }
+}
+
 /// Snapshot of HEAD, upstream and the working tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
@@ -80,6 +88,15 @@ impl Status {
     /// Whether there are no staged, unstaged or untracked changes, readable or not.
     pub fn is_clean(&self) -> bool {
         self.files.is_empty() && self.unreadable_paths == 0
+    }
+    /// Whether a tracked file is staged or changed. Untracked files do not count, but a path
+    /// whose name is not UTF-8 does: whether it is tracked is unknown.
+    pub fn has_tracked_changes(&self) -> bool {
+        self.unreadable_paths > 0
+            || self
+                .files
+                .iter()
+                .any(|f| f.staged.is_some() || f.has_unstaged_edit())
     }
     /// The upstream the branch can be compared and synced with: the configured one, unless
     /// its remote-tracking ref is gone. A branch without it has to be published first.
@@ -275,6 +292,8 @@ mod tests {
         let only_unreadable = parse(b"# branch.oid abc\0? caf\xe9.txt\0").unwrap();
         assert!(only_unreadable.files.is_empty());
         assert!(!only_unreadable.is_clean());
+        // Whether an unreadable path is tracked is unknown, so it still counts as a change.
+        assert!(only_unreadable.has_tracked_changes());
         // Other bytes outside a path are still a malformed answer.
         assert!(parse(b"\xff broken\0").is_err());
     }
@@ -331,6 +350,26 @@ mod tests {
         assert_eq!(s.files[1].old_path.as_deref(), Some("original"));
         assert_eq!(s.files[2].unstaged, Some(Change::Untracked));
         assert!(parse(b"1 broken\0").is_err());
+    }
+
+    #[test]
+    fn only_untracked_files_are_not_tracked_changes() {
+        let untracked = parse(b"# branch.oid abc\0? notes.txt\0? out/log.txt\0").unwrap();
+        assert!(!untracked.is_clean());
+        assert!(!untracked.has_tracked_changes());
+        // Captured records; OIDs shortened. A staged or an unstaged edit each counts.
+        let staged = parse(
+            b"# branch.oid abc\0? notes.txt\0\
+1 A. N... 000000 100644 100644 000 abc new.txt\0",
+        )
+        .unwrap();
+        assert!(staged.has_tracked_changes());
+        let unstaged = parse(
+            b"# branch.oid abc\0? notes.txt\0\
+1 .M N... 100644 100644 100644 abc abc a.txt\0",
+        )
+        .unwrap();
+        assert!(unstaged.has_tracked_changes());
     }
 
     #[test]

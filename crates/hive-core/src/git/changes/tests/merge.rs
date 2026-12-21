@@ -126,12 +126,9 @@ fn merge_refuses_what_it_cannot_merge_before_fetching() {
         refused(unknown, "Select an existing branch");
     }
     refused("refs/heads/feature", "feature is the current branch");
-    repo.write("untracked", "untracked\n");
-    refused(
-        "refs/remotes/origin/main",
-        "Commit your staged, unstaged and untracked changes",
-    );
-    std::fs::remove_file(repo.0.join("untracked")).unwrap();
+    repo.write("feature", "edited\n");
+    refused("refs/remotes/origin/main", "Commit or discard your changes");
+    repo.git(&["checkout", "--", "feature"]);
     repo.git(&["switch", "--detach"]);
     refused("refs/remotes/origin/main", "Check out a branch first");
     repo.git(&["switch", "feature"]);

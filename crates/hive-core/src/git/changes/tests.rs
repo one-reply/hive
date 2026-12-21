@@ -20,6 +20,7 @@ mod pull;
 mod rebase;
 mod stop;
 mod sync;
+mod untracked;
 
 struct Repo(PathBuf);
 impl Repo {
@@ -394,9 +395,9 @@ fn history_compare_and_branch_guards() {
     );
     let log = history::read(&Host::Local, &repo.0, "HEAD", 0).unwrap();
     assert_eq!(log.len(), 2);
-    repo.write("dirty", "x");
+    repo.write("a", "dirty\n");
     assert!(repo.action(Action::Switch("main".into())).is_err());
-    std::fs::remove_file(repo.0.join("dirty")).unwrap();
+    repo.git(&["checkout", "--", "a"]);
     let other = repo.0.join("other");
     repo.git(&["worktree", "add", other.to_str().unwrap(), "main"]);
     let branches = branches::list(&Host::Local, &repo.0).unwrap();

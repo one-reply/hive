@@ -402,10 +402,14 @@ pub(super) fn commit(
     .map(drop)
 }
 
-/// A sync rebases, which needs a clean worktree: everything changed has to be in the commit.
+/// A sync rebases, which needs no tracked changes: every one has to be in the commit.
 fn require_fully_staged(host: &Host, cwd: &Path) -> Result<(), GitError> {
     let status = status::read(host, cwd)?;
-    if status.files.iter().any(|file| file.unstaged.is_some()) {
+    if status
+        .files
+        .iter()
+        .any(status::FileChange::has_unstaged_edit)
+    {
         return Err(GitError::Invalid(
             "Stage or discard the remaining changes first: syncing needs a clean worktree after the commit.".into(),
         ));

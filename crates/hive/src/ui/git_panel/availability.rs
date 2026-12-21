@@ -4,7 +4,7 @@ use crate::state::pull_requests::Status as RequestStatus;
 use gpui_kit::assets::IconName as Lucide;
 use hive_core::git::changes::Action;
 use hive_core::git::pull_request::PullRequest;
-use hive_core::git::status::{Change, Status};
+use hive_core::git::status::{Change, FileChange, Status};
 
 /// An action the Git panel offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,11 +291,11 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
         Entry::CommitAndSync => commit(status, facts.message)
             .or_else(|| upstream(status, facts).err())
             .or_else(|| {
-                // The sync rebases, so the commit has to leave nothing behind.
+                // The sync rebases, so the commit has to leave no tracked change behind.
                 status
                     .files
                     .iter()
-                    .any(|file| file.unstaged.is_some())
+                    .any(FileChange::has_unstaged_edit)
                     .then_some(Blocker::UnstagedChanges)
             }),
         Entry::Push => match push_target(status, facts) {
@@ -423,7 +423,7 @@ fn replay(status: &Status, facts: &Facts) -> Option<Blocker> {
         Some(Blocker::InProgress)
     } else if status.has_conflicts() {
         Some(Blocker::Conflicts)
-    } else if !status.is_clean() {
+    } else if status.has_tracked_changes() {
         Some(Blocker::DirtyTree)
     } else {
         None

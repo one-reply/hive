@@ -173,7 +173,7 @@ fn commit_and_push_adds_the_push_destination_to_the_commit_rules() {
 }
 
 #[test]
-fn pull_needs_a_clean_tracked_branch_even_when_history_diverged() {
+fn pull_needs_a_tracked_branch_without_tracked_changes_even_when_history_diverged() {
     let mut status = published();
     let pull = |status: &Status| blocker(Entry::Pull, &facts(status, ""));
     // The remote may have commits the last fetch did not see.
@@ -183,9 +183,12 @@ fn pull_needs_a_clean_tracked_branch_even_when_history_diverged() {
     status.ahead = 1;
     assert_eq!(pull(&status), None);
     status.ahead = 0;
+    // Git itself refuses an untracked file that the pull would overwrite.
     status
         .files
         .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(pull(&status), None);
+    status.files[0] = file("file.rs", None, Some(Change::Modified));
     assert_eq!(pull(&status), Some(Blocker::DirtyTree));
     status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
     assert_eq!(pull(&status), Some(Blocker::Conflicts));
@@ -194,7 +197,7 @@ fn pull_needs_a_clean_tracked_branch_even_when_history_diverged() {
 }
 
 #[test]
-fn sync_needs_a_published_branch_and_a_clean_worktree_but_no_known_difference() {
+fn sync_needs_a_published_branch_without_tracked_changes_but_no_known_difference() {
     let mut status = published();
     let sync = |status: &Status| blocker(Entry::Sync, &facts(status, ""));
     // In step as far as the last fetch knows; the sync fetches again.
@@ -214,6 +217,8 @@ fn sync_needs_a_published_branch_and_a_clean_worktree_but_no_known_difference() 
     status
         .files
         .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(sync(&status), None);
+    status.files[0] = file("file.rs", Some(Change::Modified), None);
     assert_eq!(sync(&status), Some(Blocker::DirtyTree));
     status.files[0] = file("conflict.rs", Some(Change::Conflicted), None);
     assert_eq!(sync(&status), Some(Blocker::Conflicts));
@@ -238,10 +243,11 @@ fn commit_and_sync_needs_everything_staged_and_a_published_branch() {
     status.files[0].unstaged = Some(Change::Modified);
     assert_eq!(both(&status, "message"), Some(Blocker::UnstagedChanges));
     status.files[0].unstaged = None;
+    // An untracked file stays out of the commit and does not stop the sync.
     status
         .files
         .push(file("new.rs", None, Some(Change::Untracked)));
-    assert_eq!(both(&status, "message"), Some(Blocker::UnstagedChanges));
+    assert_eq!(both(&status, "message"), None);
     status.files.pop();
     status.upstream = None;
     assert_eq!(both(&status, "message"), Some(Blocker::NotPublished));
@@ -278,7 +284,7 @@ fn force_push_is_offered_only_when_a_push_would_be_refused() {
 }
 
 #[test]
-fn rebase_needs_a_base_other_than_the_branch_and_a_clean_worktree() {
+fn rebase_needs_a_base_other_than_the_branch_and_no_tracked_changes() {
     let mut status = published();
     let rebase = |facts: &Facts| blocker(Entry::Rebase, facts);
     assert_eq!(rebase(&facts(&status, "")), None);
@@ -298,6 +304,10 @@ fn rebase_needs_a_base_other_than_the_branch_and_a_clean_worktree() {
     merging.operation_unfinished = true;
     assert_eq!(rebase(&merging), Some(Blocker::InProgress));
 
+    status
+        .files
+        .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(rebase(&facts(&status, "")), None);
     status
         .files
         .push(file("file.rs", Some(Change::Modified), None));
@@ -561,7 +571,11 @@ fn merge_needs_no_base_only_a_clean_branch_with_commits() {
 
     status
         .files
-        .push(file("file.rs", Some(Change::Modified), None));
+        .push(file("new.rs", None, Some(Change::Untracked)));
+    assert_eq!(merge(&facts(&status, "")), None);
+    status
+        .files
+        .push(file("file.rs", None, Some(Change::Modified)));
     assert_eq!(merge(&facts(&status, "")), Some(Blocker::DirtyTree));
     status.files.clear();
     status.oid = None;
