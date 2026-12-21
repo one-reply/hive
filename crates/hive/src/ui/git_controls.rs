@@ -457,8 +457,19 @@ pub(super) struct Confirmation {
     pub title: &'static str,
     pub description: String,
     pub ok_text: &'static str,
-    /// Destructive actions get a red button that Enter does not press (`ui::destructive`).
-    pub danger: bool,
+    pub risk: Risk,
+}
+
+/// How a confirmation guards its action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Risk {
+    /// The ordinary OK button, which Enter presses.
+    Reversible,
+    /// A red button that Enter presses (`ui::destructive::confirmation`).
+    Destructive,
+    /// A red button that Enter does not press: the question opens after a read, when the
+    /// user may be typing again (`ui::destructive::confirmation_without_enter`).
+    DestructiveAfterRead,
 }
 
 /// Modal confirmation of a worktree mutation: what will happen, where, then Cancel or act.
@@ -504,7 +515,7 @@ pub(super) fn confirm_then(
         title,
         description,
         ok_text,
-        danger,
+        risk,
     } = confirmation;
     let description: SharedString =
         format!("{description}\n\nWorktree: {}", target.path.display()).into();
@@ -523,10 +534,17 @@ pub(super) fn confirm_then(
             run(&git, &target, cx);
             true
         };
-        match (danger, busy) {
-            (true, true) => destructive::unavailable(alert, ok_text, BUSY),
-            (true, false) => destructive::confirmation(alert, ok_text, move |_, cx| perform(cx)),
-            (false, _) => alert
+        match (risk, busy) {
+            (Risk::Destructive | Risk::DestructiveAfterRead, true) => {
+                destructive::unavailable(alert, ok_text, BUSY)
+            }
+            (Risk::Destructive, false) => {
+                destructive::confirmation(alert, ok_text, move |_, cx| perform(cx))
+            }
+            (Risk::DestructiveAfterRead, false) => {
+                destructive::confirmation_without_enter(alert, ok_text, move |_, cx| perform(cx))
+            }
+            (Risk::Reversible, _) => alert
                 .ok_text(ok_text)
                 .when(busy, |alert| alert.footer(busy_footer(ok_text)))
                 .on_ok(move |_, _, cx| perform(cx)),

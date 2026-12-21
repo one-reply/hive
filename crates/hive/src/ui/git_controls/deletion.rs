@@ -1,5 +1,5 @@
 //! Local and remote branch deletion from the branch picker.
-use super::{BranchPicker, Confirmation, confirm_at};
+use super::{BranchPicker, Confirmation, Risk, confirm_at};
 use crate::state::git::Git;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, Context, Entity, Window};
@@ -47,7 +47,7 @@ impl BranchPicker {
                                 deletion.branch(), deletion.remote()
                             ),
                             ok_text: "Delete Remote Branch",
-                            danger: true,
+                            risk: Risk::DestructiveAfterRead,
                         };
                         confirm_at(
                             picker.git.clone(),
@@ -100,7 +100,7 @@ fn confirm_local_delete(
                     title: "Delete Branch",
                     description: format!("The local branch {name} will be deleted."),
                     ok_text: "Delete",
-                    danger: true,
+                    risk: Risk::DestructiveAfterRead,
                 }
             } else {
                 Confirmation {
@@ -109,7 +109,7 @@ fn confirm_local_delete(
                         "{name} has commits that are not merged into the current branch. Force delete discards them; Git keeps them in the reflog for a while."
                     ),
                     ok_text: "Force Delete",
-                    danger: true,
+                    risk: Risk::DestructiveAfterRead,
                 }
             };
             let action = Action::DeleteBranch {

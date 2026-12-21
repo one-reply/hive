@@ -72,7 +72,7 @@ impl GitPanel {
                         title: tooltip,
                         description: description.clone(),
                         ok_text,
-                        danger: true,
+                        risk: git_controls::Risk::Destructive,
                     },
                     window,
                     cx,

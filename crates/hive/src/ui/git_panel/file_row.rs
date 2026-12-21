@@ -226,7 +226,7 @@ impl GitPanel {
                                         "{path} is not tracked by Git and will be deleted. It cannot be recovered."
                                     ),
                                     ok_text: "Delete",
-                                    danger: true,
+                                    risk: git_controls::Risk::Destructive,
                                 }
                             } else {
                                 git_controls::Confirmation {
@@ -235,7 +235,7 @@ impl GitPanel {
                                         "{path} will be restored from its staged version. Unstaged edits are lost and cannot be recovered."
                                     ),
                                     ok_text: "Discard",
-                                    danger: true,
+                                    risk: git_controls::Risk::Destructive,
                                 }
                             },
                             window,

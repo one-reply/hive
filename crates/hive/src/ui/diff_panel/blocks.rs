@@ -123,7 +123,7 @@ impl DiffPanel {
                                     request.path
                                 ),
                                 ok_text: "Discard",
-                                danger: true,
+                                risk: git_controls::Risk::Destructive,
                             };
                             let target = request.target.clone();
                             let run = move |git: &Entity<Git>, _: &Target, cx: &mut App| {

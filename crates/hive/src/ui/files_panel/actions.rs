@@ -369,8 +369,8 @@ impl Deletion {
 }
 
 /// Asks before a permanent delete. There is no Trash to recover from, so the question is a
-/// destructive confirmation: only its red button runs `delete`, never Enter or Space on a
-/// dialog that has just opened.
+/// destructive confirmation: its red button or Enter runs `delete`, Space on a dialog that
+/// has just opened does not.
 fn ask_to_delete(
     deletion: Deletion,
     delete: impl Fn(&mut Window, &mut App) + Clone + 'static,
@@ -654,7 +654,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn neither_space_nor_enter_deletes_when_the_question_opens(cx: &mut TestAppContext) {
+    fn enter_deletes_and_space_does_not_when_the_question_opens(cx: &mut TestAppContext) {
         let deleted = Rc::new(Cell::new(0));
         let count = deleted.clone();
         let cx = window(cx);
@@ -669,13 +669,10 @@ mod tests {
         settle(cx);
         // The native alert this replaces opened with the keyboard focus on its delete button.
         press("space", cx);
-        press("enter", cx);
         assert_eq!(deleted.get(), 0);
         assert!(is_open(cx), "the question stays until it is answered");
 
-        cx.simulate_keystrokes("tab tab");
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        press("space", cx);
+        press("enter", cx);
         assert_eq!(deleted.get(), 1);
         assert!(!is_open(cx));
     }

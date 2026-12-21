@@ -325,7 +325,7 @@ impl GitPanel {
                                     "A new commit on this branch will undo {revert_label}. Nothing is pushed."
                                 ),
                                 ok_text: "Revert",
-                                danger: false,
+                                risk: git_controls::Risk::Reversible,
                             },
                             window,
                             cx,
