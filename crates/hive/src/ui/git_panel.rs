@@ -74,6 +74,8 @@ pub(crate) struct GitPanel {
     /// The agent the error card offers; the only setting this panel draws.
     default_agent: hive_core::agent::AgentKind,
     filter: Entity<InputState>,
+    /// Narrows the loaded History commits; the files of an open commit use `filter`.
+    commit_filter: Entity<InputState>,
     message: Entity<TextareaState>,
     draft_target: Option<Target>,
     /// File groups the user folded; everything else is expanded.
@@ -118,6 +120,7 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files…"));
+        let commit_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter commits…"));
         let (draft_target, initial_draft) = {
             let state = git.read(cx);
             let target = state.target.clone();
@@ -161,6 +164,8 @@ impl GitPanel {
                 }
                 if this.draft_target != target {
                     this.follow_list_view(target.as_ref(), window, cx);
+                    this.commit_filter
+                        .update(cx, |filter, cx| filter.set_value("", window, cx));
                 }
                 this.draft_target = target;
                 if this.message.read(cx).value().as_ref() != draft {
@@ -170,6 +175,7 @@ impl GitPanel {
                 cx.notify();
             }),
             cx.observe(&filter, |_, _, cx| cx.notify()),
+            cx.observe(&commit_filter, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &pull_requests,
                 window,
@@ -193,6 +199,7 @@ impl GitPanel {
             pull_requests,
             default_agent: store.read(cx).state.settings.default_cli_agent(),
             filter,
+            commit_filter,
             message,
             draft_target,
             collapsed: HashSet::new(),
@@ -314,6 +321,9 @@ impl Render for GitPanel {
             Section::Compare => !state.files.is_empty(),
             Section::History => state.selected_commit.is_some() && !state.files.is_empty(),
         };
+        let has_commits = section == Section::History
+            && state.selected_commit.is_none()
+            && !state.commits.is_empty();
         let changes = status.as_ref().map(|s| s.files.len()).unwrap_or(0);
         let banner =
             operation::Banner::new(state.operation_context(), state.conflicted_paths().len());
@@ -363,6 +373,17 @@ impl Render for GitPanel {
                             .prefix(Icon::new(Lucide::Search).size_3p5())
                             .cleanable(true),
                         &self.filter,
+                        cx,
+                    )),
+                )
+            })
+            .when(has_commits, |p| {
+                p.child(
+                    div().px_3().py_2().child(TextField::input(
+                        Input::new(&self.commit_filter)
+                            .prefix(Icon::new(Lucide::Search).size_3p5())
+                            .cleanable(true),
+                        &self.commit_filter,
                         cx,
                     )),
                 )

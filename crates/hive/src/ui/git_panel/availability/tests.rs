@@ -476,6 +476,8 @@ fn every_blocker_has_a_short_note_and_a_longer_explanation() {
         Blocker::PushFirst,
         Blocker::NothingToStash,
         Blocker::NoStash,
+        Blocker::AlreadyPushed,
+        Blocker::NothingToAmend,
     ];
     for blocker in blockers {
         // The note has to fit beside the label in a menu as narrow as the panel.
@@ -632,4 +634,47 @@ fn the_pop_row_says_how_many_entries_there_are_once_there_are_several() {
     assert_eq!(pop_stash_label(0), "Pop Stash");
     assert_eq!(pop_stash_label(1), "Pop Stash");
     assert_eq!(pop_stash_label(3), "Pop Stash (newest of 3)");
+}
+
+#[test]
+fn the_last_commit_changes_only_while_it_is_not_on_the_upstream() {
+    let mut status = published();
+    let undo = |status: &Status| blocker(Entry::UndoCommit, &facts(status, ""));
+    assert_eq!(undo(&status), Some(Blocker::AlreadyPushed));
+    status.ahead = 1;
+    assert_eq!(undo(&status), None);
+    // A branch that was never published has nothing on a remote to disagree with.
+    status.ahead = 0;
+    status.upstream = None;
+    assert_eq!(undo(&status), None);
+    let mut merging = facts(&status, "");
+    merging.operation_unfinished = true;
+    assert_eq!(
+        blocker(Entry::UndoCommit, &merging),
+        Some(Blocker::InProgress)
+    );
+    status
+        .files
+        .push(file("conflict.rs", Some(Change::Conflicted), None));
+    assert_eq!(undo(&status), Some(Blocker::Conflicts));
+    status.files.clear();
+    status.oid = None;
+    assert_eq!(undo(&status), Some(Blocker::NoCommits));
+    status.branch = None;
+    assert_eq!(undo(&status), Some(Blocker::Detached));
+}
+
+#[test]
+fn amend_needs_something_staged_or_a_new_message() {
+    let mut status = published();
+    status.ahead = 1;
+    let amend = |status: &Status, message: &str| blocker(Entry::Amend, &facts(status, message));
+    assert_eq!(amend(&status, " \n"), Some(Blocker::NothingToAmend));
+    assert_eq!(amend(&status, "better message"), None);
+    status
+        .files
+        .push(file("forgotten.rs", Some(Change::Added), None));
+    assert_eq!(amend(&status, ""), None);
+    status.ahead = 0;
+    assert_eq!(amend(&status, ""), Some(Blocker::AlreadyPushed));
 }

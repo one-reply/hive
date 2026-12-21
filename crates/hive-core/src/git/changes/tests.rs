@@ -14,6 +14,7 @@ mod conflicts;
 mod delete_remote;
 mod discard;
 mod force_push;
+mod last_commit;
 mod line_stats;
 mod merge;
 mod pull;

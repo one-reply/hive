@@ -25,12 +25,20 @@ pub(super) enum Entry {
     Publish,
     Stash,
     PopStash,
+    Amend,
+    UndoCommit,
 }
 
 impl Entry {
     /// The rows of the footer's menu, top to bottom; a separator goes between the groups.
     pub(super) const MENU: [&'static [Entry]; 3] = [
-        &[Entry::Commit, Entry::CommitAndPush, Entry::CommitAndSync],
+        &[
+            Entry::Commit,
+            Entry::CommitAndPush,
+            Entry::CommitAndSync,
+            Entry::Amend,
+            Entry::UndoCommit,
+        ],
         &[
             Entry::Push,
             Entry::ForcePush,
@@ -64,6 +72,8 @@ impl Entry {
             Self::Publish => "Publish Branch",
             Self::Stash => "Stash Changes",
             Self::PopStash => "Pop Stash",
+            Self::Amend => "Amend Last Commit",
+            Self::UndoCommit => "Undo Last Commit",
         }
     }
 
@@ -86,6 +96,8 @@ impl Entry {
             Self::Publish => Lucide::CloudUpload,
             Self::Stash => Lucide::Archive,
             Self::PopStash => Lucide::ArchiveRestore,
+            Self::Amend => Lucide::PencilLine,
+            Self::UndoCommit => Lucide::Undo2,
         }
     }
 }
@@ -209,6 +221,8 @@ pub(super) enum Blocker {
     PushFirst,
     NothingToStash,
     NoStash,
+    AlreadyPushed,
+    NothingToAmend,
 }
 
 impl Blocker {
@@ -241,6 +255,8 @@ impl Blocker {
             Self::PushFirst => "Push first",
             Self::NothingToStash => "No changes",
             Self::NoStash => "Nothing stashed",
+            Self::AlreadyPushed => "Already pushed",
+            Self::NothingToAmend => "Nothing to change",
         }
     }
 
@@ -279,6 +295,10 @@ impl Blocker {
             Self::PushFirst => "Push the latest commits before opening the request",
             Self::NothingToStash => "There are no changes to stash",
             Self::NoStash => "This worktree has no stashed changes",
+            Self::AlreadyPushed => {
+                "The last commit is already on the remote; changing it would need a force push"
+            }
+            Self::NothingToAmend => "Stage changes or write a new message first",
         }
     }
 }
@@ -356,6 +376,20 @@ pub(super) fn blocker(entry: Entry, facts: &Facts) -> Option<Blocker> {
         Entry::Fetch => (!facts.has_remote).then_some(Blocker::NoRemote),
         Entry::Stash => stash(status, facts),
         Entry::PopStash => pop_stash(status, facts),
+        Entry::UndoCommit => last_commit(status, facts),
+        Entry::Amend => last_commit(status, facts).or_else(|| {
+            (staged_count(status) == 0 && facts.message.trim().is_empty())
+                .then_some(Blocker::NothingToAmend)
+        }),
+    }
+}
+
+/// Why the commit open in History cannot be reverted now: a revert commits on top of the
+/// branch, so it needs what moving the branch needs.
+pub(super) fn revert(facts: &Facts) -> Option<Blocker> {
+    match facts.status {
+        None => Some(Blocker::Loading),
+        Some(status) => replay(status, facts),
     }
 }
 
@@ -508,6 +542,25 @@ fn pop_stash(status: &Status, facts: &Facts) -> Option<Blocker> {
         Some(Blocker::Conflicts)
     } else if status.stashes == 0 {
         Some(Blocker::NoStash)
+    } else {
+        None
+    }
+}
+
+/// What `hive_core::git::last_commit` needs to change the last commit: a branch whose tip is
+/// not on its upstream yet, outside a conflict or an unfinished operation. Git refuses the rest,
+/// such as a commit pushed to another remote branch.
+fn last_commit(status: &Status, facts: &Facts) -> Option<Blocker> {
+    if status.branch.is_none() {
+        Some(Blocker::Detached)
+    } else if status.oid.is_none() {
+        Some(Blocker::NoCommits)
+    } else if facts.operation_unfinished {
+        Some(Blocker::InProgress)
+    } else if status.has_conflicts() {
+        Some(Blocker::Conflicts)
+    } else if status.tracked_upstream().is_some() && status.ahead == 0 {
+        Some(Blocker::AlreadyPushed)
     } else {
         None
     }

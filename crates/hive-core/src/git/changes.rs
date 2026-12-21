@@ -1,7 +1,8 @@
 //! Explicit index, commit, stash, remote, rebase and merge operations. No implicit staging
 //! or automatic stash; the one force push is bound to the commits the user confirmed.
 use super::{
-    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, merge, rebase, stash, status,
+    GitError, READ_LIMIT, branches, bytes_mutation, conflicts, diff, last_commit, merge, rebase,
+    revert, stash, status,
 };
 use crate::command::Cancellation;
 use crate::host::Host;
@@ -104,6 +105,14 @@ pub enum Action {
     Stash,
     /// Restore the changes this worktree stashed last; a conflict keeps them stashed.
     PopStash,
+    /// Undo the last commit `head`, keeping its changes staged. Refused once a remote holds
+    /// it, for a merge or the first commit, and once HEAD has moved off it.
+    UndoCommit { head: String },
+    /// Replace the last commit `head` with one that also holds the index, under `message`, or
+    /// its own message when that is blank. Refused once a remote holds it or HEAD moved off it.
+    Amend { message: String, head: String },
+    /// Add a commit that undoes `commit`; a conflict leaves the revert unfinished.
+    Revert { commit: String },
 }
 
 impl Action {
@@ -128,6 +137,8 @@ impl Action {
                 | Action::Rebase { .. }
                 | Action::Merge { .. }
                 | Action::ContinueOperation
+                | Action::Amend { .. }
+                | Action::Revert { .. }
         )
     }
 }
@@ -174,6 +185,12 @@ pub enum Synced {
     Stashed,
     /// Brought the worktree's stashed changes back.
     Popped,
+    /// Undid the last commit, whose `message` the user may want to commit again.
+    Uncommitted { message: String },
+    /// Replaced the last commit.
+    Amended,
+    /// Added a commit that undoes `commit`.
+    Reverted { commit: String },
 }
 
 impl fmt::Display for Synced {
@@ -246,6 +263,11 @@ impl fmt::Display for Synced {
             Self::Merged { from, .. } => write!(f, "Merged {from}"),
             Self::Stashed => f.write_str("Stashed changes"),
             Self::Popped => f.write_str("Restored stashed changes"),
+            Self::Uncommitted { .. } => f.write_str("Undid the last commit"),
+            Self::Amended => f.write_str("Amended the last commit"),
+            Self::Reverted { commit } => {
+                write!(f, "Reverted {}", commit.get(..7).unwrap_or(commit))
+            }
         }
     }
 }
@@ -386,6 +408,15 @@ pub fn execute(
         Action::PopStash => {
             return stash::pop(host, cwd).map(|restored| restored.then_some(Synced::Popped));
         }
+        Action::UndoCommit { head } => {
+            return last_commit::undo(host, cwd, head)
+                .map(|message| Some(Synced::Uncommitted { message }));
+        }
+        Action::Amend { message, head } => {
+            return last_commit::amend(host, cwd, head, message, stop)
+                .map(|()| Some(Synced::Amended));
+        }
+        Action::Revert { commit } => return revert::commit(host, cwd, commit, stop),
     };
     local.map(|()| None)
 }

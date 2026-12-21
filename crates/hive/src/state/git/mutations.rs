@@ -9,7 +9,7 @@ fn committed_message<'a>(
 ) -> Option<&'a str> {
     use git::GitError::{PushAfterCommit, SyncAfterCommit};
     match action? {
-        Action::Commit(message) if result.is_ok() => Some(message),
+        Action::Commit(message) | Action::Amend { message, .. } if result.is_ok() => Some(message),
         Action::CommitAndPush { message, .. }
             if result.is_ok() || matches!(result, Err(PushAfterCommit { .. })) =>
         {
@@ -19,6 +19,17 @@ fn committed_message<'a>(
             if result.is_ok() || matches!(result, Err(SyncAfterCommit { .. })) =>
         {
             Some(message)
+        }
+        _ => None,
+    }
+}
+
+/// The draft an undone commit leaves: its message, for the user to fix and commit again,
+/// unless they had already started writing another one.
+fn uncommitted_draft(synced: Option<&git::changes::Synced>, draft: &str) -> Option<String> {
+    match synced? {
+        git::changes::Synced::Uncommitted { message } if draft.trim().is_empty() => {
+            Some(message.clone())
         }
         _ => None,
     }
@@ -149,6 +160,9 @@ impl Git {
                     // The waiting side may have gone away; then nobody needs the answer.
                     let _ = done.try_send(result.is_ok());
                 }
+                if let Some(message) = uncommitted_draft(synced.as_ref(), this.draft(&target)) {
+                    this.drafts.insert(target.clone(), message);
+                }
                 this.finish_remote_operation(&target, synced, cx);
                 let message = committed_message(action.as_ref(), &result);
                 if let Some(message) = message
@@ -193,7 +207,7 @@ impl Git {
 
 #[cfg(test)]
 mod tests {
-    use super::committed_message;
+    use super::{committed_message, uncommitted_draft};
     use crate::state::git::tests::{repository, source_control};
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, Task, TestAppContext};
@@ -327,6 +341,26 @@ mod tests {
     }
 
     #[test]
+    fn an_undone_commit_returns_its_message_to_an_empty_draft_only() {
+        use hive_core::git::changes::Synced;
+        let undone = Synced::Uncommitted {
+            message: "feat: x\n\nbody".into(),
+        };
+        assert_eq!(
+            uncommitted_draft(Some(&undone), ""),
+            Some("feat: x\n\nbody".into())
+        );
+        assert_eq!(
+            uncommitted_draft(Some(&undone), " \n"),
+            Some("feat: x\n\nbody".into())
+        );
+        // What the user is writing stays theirs.
+        assert_eq!(uncommitted_draft(Some(&undone), "my words"), None);
+        assert_eq!(uncommitted_draft(Some(&Synced::Committed), ""), None);
+        assert_eq!(uncommitted_draft(None, ""), None);
+    }
+
+    #[test]
     fn a_draft_is_spent_once_its_commit_exists_whatever_followed_it() {
         let commit = Action::Commit("message".into());
         let push = Action::CommitAndPush {
@@ -338,7 +372,11 @@ mod tests {
             message: "message".into(),
             remote: "origin".into(),
         };
-        for action in [&commit, &push, &sync] {
+        let amend = Action::Amend {
+            message: "message".into(),
+            head: "0123abcd".into(),
+        };
+        for action in [&commit, &push, &sync, &amend] {
             assert_eq!(committed_message(Some(action), &Ok(())), Some("message"));
             // The commit itself failed: the text is still the user's draft.
             assert_eq!(committed_message(Some(action), &Err(failed())), None);

@@ -49,7 +49,32 @@ impl GitPanel {
             Entry::PopStash => self
                 .git
                 .update(cx, |git, cx| git.perform(Action::PopStash, cx)),
+            Entry::Amend => self.amend(cx),
+            Entry::UndoCommit => self.undo_commit(cx),
         }
+    }
+
+    /// Amends the commit at HEAD now, so a commit an agent adds meanwhile is refused instead.
+    fn amend(&self, cx: &mut Context<Self>) {
+        let Some(head) = self.head(cx) else {
+            return;
+        };
+        let message = self.message.read(cx).value().to_string();
+        self.git.update(cx, |git, cx| {
+            git.perform(Action::Amend { message, head }, cx)
+        });
+    }
+
+    fn undo_commit(&self, cx: &mut Context<Self>) {
+        let Some(head) = self.head(cx) else {
+            return;
+        };
+        self.git
+            .update(cx, |git, cx| git.perform(Action::UndoCommit { head }, cx));
+    }
+
+    fn head(&self, cx: &App) -> Option<String> {
+        self.git.read(cx).status.as_ref()?.oid.clone()
     }
 
     /// Stages every unstaged and untracked file, whatever the list filter shows.
