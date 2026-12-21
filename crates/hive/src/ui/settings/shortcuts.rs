@@ -254,7 +254,11 @@ impl ShortcutsPage {
                 .cursor_pointer()
                 .small()
                 .icon(Lucide::RotateCcw)
-                .tooltip(format!("Reset to {}", keys_label(shortcut.default, os)))
+                .tooltip(if shortcut.default.is_empty() {
+                    "Remove shortcut".to_owned()
+                } else {
+                    format!("Reset to {}", keys_label(shortcut.default, os))
+                })
                 .on_click(move |_, _, cx| {
                     AppState::get(cx)
                         .store
@@ -386,6 +390,9 @@ fn entry(shortcut: &Shortcut, keys: &str, os: OperatingSystem) -> Entry {
 
 /// Keys as the keymap shows them (`⌘⇧P`), or as stored when they do not parse.
 pub(super) fn keys_label(keys: &str, os: OperatingSystem) -> String {
+    if keys.is_empty() {
+        return "Not set".to_owned();
+    }
     // Only dictation's Hold is ever a modifier alone.
     if let Some(modifier) = crate::state::global_dictation::lone_modifier(keys) {
         return modifier.name().to_owned();

@@ -22,7 +22,10 @@ use crate::ui::files_panel::{
     CancelFileEdit, CopyFiles, DeleteSelectedFile, ExtendFileSelectionDown, ExtendFileSelectionUp,
     OpenSelectedFile, PasteFiles, RenameSelectedFile,
 };
-use crate::ui::git_panel::CommitChanges;
+use crate::ui::git_panel::{
+    CommitChanges, CreatePullRequest, Fetch, PopStash, Pull, Push, StageAll, StashChanges,
+    SwitchBranch, WriteCommitMessage,
+};
 use crate::ui::settings::OpenSettings;
 use crate::ui::workspace::{
     NewTerminal, OpenHistory, QuickSwitch, ShowFilesPanel, ShowGitPanel, ToggleGitPanel,
@@ -101,6 +104,8 @@ fn focus_area(context: &str) -> Option<FocusArea> {
 /// An action the user can reassign.
 pub(crate) struct Shortcut {
     pub label: &'static str,
+    /// Empty for a command that has no keys until the user assigns some; the palette and
+    /// Settings → Shortcuts still list it.
     pub default: &'static str,
     pub category: Category,
     /// Where the binding applies; narrower than `CONTEXT` when a wider one would steal keys.
@@ -135,6 +140,18 @@ const fn workspace_shortcut(
         default,
         category: Category::Workspace,
         context,
+        action,
+    }
+}
+
+/// A Git command for the whole window, without default keys: Git takes none from the editor
+/// or the terminal unless the user assigns them.
+const fn git_command(label: &'static str, action: fn() -> Box<dyn Action>) -> Shortcut {
+    Shortcut {
+        label,
+        default: "",
+        category: Category::SourceControl,
+        context: CONTEXT,
         action,
     }
 }
@@ -531,6 +548,15 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         context: COMMIT_CONTEXT,
         action: || Box::new(CommitChanges),
     },
+    git_command("Git: Switch branch", || Box::new(SwitchBranch)),
+    git_command("Git: Fetch", || Box::new(Fetch)),
+    git_command("Git: Pull", || Box::new(Pull)),
+    git_command("Git: Push", || Box::new(Push)),
+    git_command("Git: Stage all changes", || Box::new(StageAll)),
+    git_command("Git: Stash changes", || Box::new(StashChanges)),
+    git_command("Git: Pop stash", || Box::new(PopStash)),
+    git_command("Git: Create pull request", || Box::new(CreatePullRequest)),
+    git_command("Git: Write commit message", || Box::new(WriteCommitMessage)),
     Shortcut {
         label: "Open selected file",
         // VS Code's macOS keys: Enter renames the selected entry, Cmd-Down opens it.
@@ -594,6 +620,7 @@ pub fn init(cx: &mut App) {
         Some("FileSearch > Input"),
     )]);
     cx.bind_keys(content_results_bindings());
+    cx.bind_keys(crate::ui::git_panel::changes_bindings());
     cx.bind_keys(file_selection_bindings());
     cx.bind_keys(crate::ui::workspace::task_key_bindings());
     let store = AppState::get(cx).store.clone();
@@ -691,7 +718,11 @@ fn load(
             .inspect_err(|err| tracing::warn!(keys, action = shortcut.name(), %err, "bad shortcut"))
             .ok()
     };
-    bind(shortcut.keystrokes(settings)).or_else(|| bind(shortcut.default))
+    let keys = shortcut.keystrokes(settings);
+    if keys.is_empty() {
+        return None;
+    }
+    bind(keys).or_else(|| (!shortcut.default.is_empty()).then(|| bind(shortcut.default))?)
 }
 
 /// Why a recorded keystroke can't become a shortcut.
@@ -993,6 +1024,13 @@ mod tests {
         Keystroke::parse(source).expect("valid keystroke")
     }
 
+    /// The shortcuts that come with keys; a palette-only command has none to check.
+    fn bound() -> impl Iterator<Item = &'static super::Shortcut> {
+        SHORTCUTS
+            .iter()
+            .filter(|shortcut| !shortcut.default.is_empty())
+    }
+
     #[test]
     fn every_shortcut_has_a_parsable_context_and_default() {
         use gpui_kit::KeyBindingContextPredicate;
@@ -1003,7 +1041,7 @@ mod tests {
                 shortcut.label
             );
             assert!(
-                Keystroke::parse(shortcut.default).is_ok(),
+                shortcut.default.is_empty() || Keystroke::parse(shortcut.default).is_ok(),
                 "default of {}",
                 shortcut.label
             );
@@ -1062,7 +1100,7 @@ mod tests {
     #[test]
     fn no_default_asks_for_shift_with_a_symbol_key() {
         // The platform delivers `ctrl-_`, never `ctrl-shift--`; such a default cannot fire.
-        for shortcut in SHORTCUTS {
+        for shortcut in bound() {
             let keystroke = keystroke(shortcut.default);
             // ⌘ shortcuts with a menu item fire through the menu's key equivalent instead.
             if keystroke.modifiers.platform {
@@ -1087,14 +1125,14 @@ mod tests {
         let mut keymap = Keymap::default();
         keymap.add_bindings(super::terminal_input_bindings());
         // The action is immaterial: a matching binding consumes the key before on_key_down.
-        keymap.add_bindings(SHORTCUTS.iter().map(|shortcut| {
+        keymap.add_bindings(bound().map(|shortcut| {
             KeyBinding::new(shortcut.default, super::NewTerminal, Some(shortcut.context))
         }));
         let terminal: Vec<_> = ["Root", "Workspace", "TerminalPanel", "Terminal"]
             .iter()
             .map(|name| KeyContext::parse(name).expect("context"))
             .collect();
-        for shortcut in SHORTCUTS {
+        for shortcut in bound() {
             let keystroke = keystroke(shortcut.default);
             // Ctrl-Tab switches the active tab even while cycling through terminals.
             if shortcut.label == "Switch recent tab" {
@@ -1148,6 +1186,9 @@ mod tests {
     #[test]
     fn no_default_is_taken_by_another_shortcut() {
         for (ix, shortcut) in SHORTCUTS.iter().enumerate() {
+            if shortcut.default.is_empty() {
+                continue;
+            }
             let result = assign(ix, &keystroke(shortcut.default), &BTreeMap::new(), MAC);
             assert!(
                 !matches!(result, Err(Rejection::TakenBy(_))),

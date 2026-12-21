@@ -350,7 +350,7 @@ impl GitPanel {
             .filter(|f| f.path.to_lowercase().contains(&filter))
             .enumerate()
             .map(|(i, f)| {
-                let row = self.file_row(f, source.clone(), i, window, cx);
+                let row = self.file_row(f, source.clone(), i, false, window, cx);
                 risen(div().child(row), arrival.row(i)).into_any_element()
             })
             .collect()

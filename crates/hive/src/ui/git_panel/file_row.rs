@@ -123,6 +123,7 @@ impl GitPanel {
         file: &FileChange,
         source: DiffSource,
         index: usize,
+        keyboard_selected: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -144,7 +145,8 @@ impl GitPanel {
         let conflicted = change == Some(Change::Conflicted);
         let busy = self.git.read(cx).is_busy();
         let fg = cx.theme().foreground;
-        let can_act = mutable && !conflicted;
+        let stage_action = keyboard::stage_toggle(file, &source);
+        let can_act = stage_action.is_some();
         let untracked = source == DiffSource::Untracked;
         let discard = match source {
             DiffSource::WorkingTree | DiffSource::Untracked => Discard::for_file(file),
@@ -243,16 +245,7 @@ impl GitPanel {
                     .smooth_hover(ButtonLook::Ghost, &discard_hover, cx),
             );
         }
-        if can_act {
-            let mut paths = vec![file.path.clone()];
-            if staged && let Some(old) = &file.old_path {
-                paths.push(old.clone());
-            }
-            let action = if staged {
-                Action::Unstage(paths)
-            } else {
-                Action::Stage(paths)
-            };
+        if let Some(action) = stage_action {
             actions = actions.child(
                 action_button(
                     ("file-stage", index),
@@ -325,6 +318,8 @@ impl GitPanel {
         let (idle, hovered) = if active {
             let selected = fg.opacity(SELECTED_BACKGROUND_OPACITY);
             (selected, selected)
+        } else if keyboard_selected {
+            (fg.opacity(0.05), fg.opacity(0.05))
         } else {
             (fg.opacity(0.), fg.opacity(0.05))
         };

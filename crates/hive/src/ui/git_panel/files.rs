@@ -231,13 +231,45 @@ impl GitPanel {
         }
         // The rows name files by position, so they are only ever read with this snapshot.
         self.change_files = files.clone();
+        let selected = self
+            .changes_focus
+            .contains_focused(window, cx)
+            .then(|| {
+                let selection = self.selected_change.as_ref();
+                keyboard::selected_row(
+                    &row_keys(&rows, &files),
+                    selection.map(|(group, path)| (*group, path.as_str())),
+                )
+            })
+            .flatten();
         let view = cx.entity().downgrade();
         let changes = list(self.changes_list.clone(), move |index, window, cx| {
             view.update(cx, |this, cx| {
                 let (group, file) = rows[index];
                 let (label, source) = &GROUPS[group];
                 if let Some(file) = file {
-                    return this.file_row(&files[file], source.clone(), index, window, cx);
+                    let file = &files[file];
+                    let selection = (group, file.path.clone());
+                    let row = this.file_row(
+                        file,
+                        source.clone(),
+                        index,
+                        selected == Some(index),
+                        window,
+                        cx,
+                    );
+                    // Down, not click: the row's own buttons stop the click.
+                    return div()
+                        .w_full()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.select_change(selection.clone(), cx);
+                                this.focus_changes(window, cx);
+                            }),
+                        )
+                        .child(row)
+                        .into_any_element();
                 }
                 this.group_header(
                     label,
@@ -248,8 +280,9 @@ impl GitPanel {
             })
             .unwrap_or_else(|_| div().into_any_element())
         });
+        let changes = self.keyboard_list(changes.size_full().into_any_element(), cx);
         match unreadable {
-            None => changes.size_full().into_any_element(),
+            None => changes.into_any_element(),
             Some(notice) => v_flex()
                 .size_full()
                 .child(notice)
@@ -261,7 +294,7 @@ impl GitPanel {
 
 /// What each row shows, whatever position its file has in the status: a group's header, or
 /// one path in a group. This is what tells a row that moved from one that was replaced.
-fn row_keys<'a>(
+pub(super) fn row_keys<'a>(
     rows: &[(usize, Option<usize>)],
     files: &'a [FileChange],
 ) -> Vec<(usize, Option<&'a str>)> {

@@ -33,6 +33,7 @@ use hive_core::projects::Target;
 use std::collections::HashSet;
 
 mod availability;
+mod commands;
 mod commit;
 mod dispatch;
 mod error;
@@ -41,6 +42,7 @@ pub(super) use file_row::ActiveGitFile;
 pub(super) use file_row::status_badge;
 mod files;
 mod header;
+mod keyboard;
 mod operation;
 mod pull_request;
 mod review;
@@ -50,6 +52,11 @@ mod tests;
 use availability::{Blocker, Entry, Facts, PushTarget, Request, staged_count};
 
 actions!(source_control, [CommitChanges]);
+pub(crate) use commands::{
+    Command, CreatePullRequest, Fetch, PopStash, Pull, Push, StageAll, StashChanges, SwitchBranch,
+    WriteCommitMessage, bind as bind_commands,
+};
+pub(crate) use keyboard::bindings as changes_bindings;
 
 const TITLE_TEXT: Pixels = px(13.);
 const META_TEXT: Pixels = px(11.);
@@ -88,6 +95,10 @@ pub(crate) struct GitPanel {
     change_rows: Vec<(usize, Option<usize>)>,
     /// The status files `change_rows` was built from.
     change_files: std::rc::Rc<[FileChange]>,
+    /// Holds the keyboard for the Changes list.
+    changes_focus: FocusHandle,
+    /// The file the arrow keys stand on, drawn while the list has the focus.
+    selected_change: Option<keyboard::Selection>,
     /// Session-only height of the commit message box.
     message_size: commit::MessageSize,
     /// The footer's menu of Git actions.
@@ -139,7 +150,12 @@ impl GitPanel {
             }
             state
         });
+        let changes_focus = cx.focus_handle();
         let subscriptions = vec![
+            // The workspace caches this view, so the selection shows and hides with the focus
+            // only if the panel redraws for it.
+            cx.on_focus_in(&changes_focus, window, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&changes_focus, window, |_, _, _, cx| cx.notify()),
             // The store saves on every layout and cursor change; the panel draws one setting.
             cx.observe(&store, |this, store, cx| {
                 let agent = store.read(cx).state.settings.default_cli_agent();
@@ -207,6 +223,8 @@ impl GitPanel {
             changes_list: ListState::new(0, ListAlignment::Top, ROW_HEIGHT),
             change_rows: Vec::new(),
             change_files: Default::default(),
+            changes_focus,
+            selected_change: None,
             message_size: commit::MessageSize::default(),
             actions_menu: commit::ActionsMenu::default(),
             manual_refresh: false,
