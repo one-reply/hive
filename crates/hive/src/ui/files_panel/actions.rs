@@ -1,5 +1,4 @@
 use super::*;
-use crate::state::files::FileOperation;
 use gpui_kit::component::menu::PopupMenu;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +83,8 @@ enum Subject {
     Unsupported,
     /// A tracked path deleted on disk, shown so its changes can be reviewed.
     Missing,
+    /// One of several selected entries: actions apply to all of them.
+    Selection,
 }
 
 /// What the entry menu depends on, read once when it opens.
@@ -108,6 +109,28 @@ struct Line {
 /// the menu does not reshape while it is open. Groups go from looking at the entry, through
 /// adding to and changing it, to the one action that cannot be undone, alone at the end.
 fn lines(facts: MenuFacts) -> Vec<Vec<Line>> {
+    if facts.subject == Subject::Selection {
+        return vec![
+            vec![Line {
+                action: EntryAction::Copy,
+                enabled: true,
+            }],
+            vec![
+                Line {
+                    action: EntryAction::CopyRelative,
+                    enabled: true,
+                },
+                Line {
+                    action: EntryAction::CopyAbsolute,
+                    enabled: true,
+                },
+            ],
+            vec![Line {
+                action: EntryAction::Delete,
+                enabled: !facts.busy,
+            }],
+        ];
+    }
     let root = facts.subject == Subject::Root;
     let on_disk = matches!(facts.subject, Subject::File | Subject::Folder);
     let folder = facts.subject == Subject::Folder;
@@ -179,8 +202,14 @@ pub(super) fn menu(
     if files.destination_for().is_some() {
         return menu;
     }
+    // A right click on one of several selected rows keeps them selected (`select_for_menu`).
+    let selected = path
+        .as_ref()
+        .filter(|path| panel_state.selection.holds_many(path))
+        .map(|_| selection::top_level_paths(panel_state.selection.paths()));
     let (subject, path) = match path {
         None => (Subject::Root, PathBuf::new()),
+        Some(path) if selected.is_some() => (Subject::Selection, path),
         Some(path) => {
             let subject = match files.entry(&path) {
                 None => Subject::Missing,
@@ -209,13 +238,14 @@ pub(super) fn menu(
             menu = menu.separator();
         }
         for Line { action, enabled } in group {
-            let (panel, path) = (panel.clone(), path.clone());
+            let (panel, path, selected) = (panel.clone(), path.clone(), selected.clone());
             let item = PopupMenuItem::new(action.label())
                 .icon(action.icon())
                 .disabled(!enabled)
                 .on_click(move |_, window, cx| {
-                    panel.update(cx, |panel, cx| {
-                        panel.entry_action(action, path.clone(), window, cx)
+                    panel.update(cx, |panel, cx| match &selected {
+                        Some(paths) => panel.selection_action(action, paths.clone(), window, cx),
+                        None => panel.entry_action(action, path.clone(), window, cx),
                     });
                 });
             menu = menu.item(match action.shortcut() {
@@ -250,7 +280,7 @@ impl FilesPanel {
                 .update(cx, |files, cx| files.show_changes(&path, cx)),
             EntryAction::Rename => self.start_edit(editing::EditKind::Rename(path), window, cx),
             EntryAction::Move => self.move_picker(path, window, cx),
-            EntryAction::Delete => self.confirm_delete(path, window, cx),
+            EntryAction::Delete => self.confirm_delete(vec![path], window, cx),
             EntryAction::Copy => self.copy_paths(vec![path], cx),
             EntryAction::File | EntryAction::Folder | EntryAction::Paste => {
                 let is_folder = path.as_os_str().is_empty()
@@ -291,118 +321,35 @@ impl FilesPanel {
         }
     }
 
-    pub(super) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(path) = self.selected(cx) {
-            self.confirm_delete(path, window, cx);
-        }
-    }
-
-    fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let state = self.files.read(cx);
-        let Some(target) = state.target().cloned() else {
-            return;
-        };
-        let Some(entry) = state.entry(&path) else {
-            return;
-        };
-        if state.busy || entry.unsupported {
-            return;
-        }
-        let documents = AppState::get(cx)
-            .documents
-            .read(cx)
-            .resident_in_path(&target, &path, cx);
-        let dirty = documents
-            .iter()
-            .filter_map(|d| {
-                let d = d.read(cx);
-                d.dirty.then(|| d.path.display().to_string())
-            })
-            .collect();
-        let deletion = Deletion::new(&target.path.join(&path), entry.directory, dirty);
-        let panel = cx.weak_entity();
-        ask_to_delete(
-            deletion,
-            move |window, cx| {
-                let Some(panel) = panel.upgrade() else {
+    /// What the menu of several selected entries runs on all of them.
+    fn selection_action(
+        &mut self,
+        action: EntryAction,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            EntryAction::Copy => self.copy_paths(paths, cx),
+            EntryAction::Delete => self.confirm_delete(paths, window, cx),
+            EntryAction::CopyRelative | EntryAction::CopyAbsolute => {
+                let Some(root) = self.files.read(cx).target().map(|t| t.path.clone()) else {
                     return;
                 };
-                let files = panel.read(cx).files.clone();
-                let operation = FileOperation::Delete(path.clone());
-                files.update(cx, |files, cx| files.perform(operation, window, cx));
-            },
-            window,
-            cx,
-        );
-    }
-}
-
-/// What the confirmation of a permanent delete says about one entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Deletion {
-    path: SharedString,
-    consequence: &'static str,
-    /// Open documents under the entry whose unsaved edits go with it.
-    unsaved: Vec<SharedString>,
-    confirm: &'static str,
-}
-
-impl Deletion {
-    fn new(absolute: &Path, directory: bool, unsaved: Vec<String>) -> Self {
-        Self {
-            path: absolute.display().to_string().into(),
-            consequence: if directory {
-                "The folder and all its contents will be permanently deleted. \
-                 This cannot be undone. Nothing will be moved to Trash."
-            } else {
-                "This file will be permanently deleted. \
-                 This cannot be undone. Nothing will be moved to Trash."
-            },
-            confirm: if unsaved.is_empty() {
-                "Delete Permanently"
-            } else {
-                "Delete and Discard Unsaved Changes"
-            },
-            unsaved: unsaved.into_iter().map(SharedString::from).collect(),
+                let text = paths
+                    .iter()
+                    .map(|path| match action {
+                        EntryAction::CopyAbsolute => root.join(path).to_string_lossy().into_owned(),
+                        _ => path.to_string_lossy().into_owned(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            // `lines` offers a selection nothing else.
+            _ => {}
         }
     }
-}
-
-/// Asks before a permanent delete. There is no Trash to recover from, so the question is a
-/// destructive confirmation: its red button or Enter runs `delete`, Space on a dialog that
-/// has just opened does not.
-fn ask_to_delete(
-    deletion: Deletion,
-    delete: impl Fn(&mut Window, &mut App) + Clone + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let delete = delete.clone();
-        let mut description = v_flex()
-            .gap_2()
-            .child(div().child(deletion.path.clone()))
-            .child(deletion.consequence);
-        if !deletion.unsaved.is_empty() {
-            description = description.child(
-                v_flex()
-                    .text_color(cx.theme().danger)
-                    .child("Unsaved editor changes will also be discarded:")
-                    .children(deletion.unsaved.iter().cloned()),
-            );
-        }
-        crate::ui::destructive::confirmation(
-            alert
-                .confirm()
-                .title("Permanently delete this entry?")
-                .description(description),
-            deletion.confirm,
-            move |window, cx| {
-                delete(window, cx);
-                true
-            },
-        )
-    });
 }
 
 #[cfg(test)]
@@ -588,6 +535,21 @@ mod menu_tests {
         }
     }
 
+    #[test]
+    fn several_selected_entries_offer_only_what_applies_to_all_of_them() {
+        let selection = facts(Subject::Selection);
+        assert_eq!(
+            actions(selection),
+            [vec![Copy], vec![CopyRelative, CopyAbsolute], vec![Delete]]
+        );
+        let busy = MenuFacts {
+            busy: true,
+            ..selection
+        };
+        assert_eq!(line(busy, Delete).map(|l| l.enabled), Some(false));
+        assert_eq!(line(busy, Copy).map(|l| l.enabled), Some(true));
+    }
+
     /// Separators go between groups, so an empty group would draw two in a row.
     #[test]
     fn no_combination_leaves_an_empty_group_and_delete_comes_last() {
@@ -597,6 +559,7 @@ mod menu_tests {
             Subject::Folder,
             Subject::Unsupported,
             Subject::Missing,
+            Subject::Selection,
         ] {
             for bits in 0..16u8 {
                 let facts = MenuFacts {
@@ -614,66 +577,5 @@ mod menu_tests {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Deletion, ask_to_delete};
-    use crate::ui::destructive::testing::{is_open, press, settle, window};
-    use gpui_kit as gpui;
-    use gpui_kit::TestAppContext;
-    use std::cell::Cell;
-    use std::path::Path;
-    use std::rc::Rc;
-
-    #[test]
-    fn the_confirmation_names_the_entry_what_is_lost_and_unsaved_documents() {
-        let file = Deletion::new(Path::new("/repo/src/main.rs"), false, Vec::new());
-        assert_eq!(file.path, "/repo/src/main.rs");
-        assert!(
-            file.consequence
-                .starts_with("This file will be permanently deleted.")
-        );
-        assert!(file.consequence.contains("Nothing will be moved to Trash."));
-        assert_eq!(file.confirm, "Delete Permanently");
-        assert!(file.unsaved.is_empty());
-
-        let folder = Deletion::new(
-            Path::new("/repo/src"),
-            true,
-            vec!["src/main.rs".into(), "src/lib.rs".into()],
-        );
-        assert!(
-            folder
-                .consequence
-                .starts_with("The folder and all its contents")
-        );
-        assert_eq!(folder.confirm, "Delete and Discard Unsaved Changes");
-        assert_eq!(folder.unsaved, ["src/main.rs", "src/lib.rs"]);
-    }
-
-    #[gpui::test]
-    fn enter_deletes_and_space_does_not_when_the_question_opens(cx: &mut TestAppContext) {
-        let deleted = Rc::new(Cell::new(0));
-        let count = deleted.clone();
-        let cx = window(cx);
-        cx.update(|window, cx| {
-            ask_to_delete(
-                Deletion::new(Path::new("/repo/build"), true, Vec::new()),
-                move |_, _| count.set(count.get() + 1),
-                window,
-                cx,
-            )
-        });
-        settle(cx);
-        // The native alert this replaces opened with the keyboard focus on its delete button.
-        press("space", cx);
-        assert_eq!(deleted.get(), 0);
-        assert!(is_open(cx), "the question stays until it is answered");
-
-        press("enter", cx);
-        assert_eq!(deleted.get(), 1);
-        assert!(!is_open(cx));
     }
 }

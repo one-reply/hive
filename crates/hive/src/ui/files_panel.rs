@@ -22,6 +22,7 @@ use std::{
 
 mod actions;
 mod content;
+mod deletion;
 mod editing;
 pub(crate) mod icons;
 mod motion;

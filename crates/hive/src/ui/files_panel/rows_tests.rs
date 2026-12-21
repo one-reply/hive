@@ -502,3 +502,81 @@ fn right_clicking_empty_space_opens_root_menu_without_interfering_with_row_menu(
         Some(worktree.0.display().to_string())
     );
 }
+
+#[gpui::test]
+fn the_menu_of_several_selected_rows_copies_their_paths_and_deletes_them_together(
+    cx: &mut TestAppContext,
+) {
+    let worktree = TemporaryWorktree::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(worktree.0.join(name), name).unwrap();
+    }
+    let target = Target {
+        host: Host::Local,
+        project: worktree.0.clone(),
+        path: worktree.0.clone(),
+    };
+    cx.update(|cx| {
+        cx.set_reduce_motion(true);
+        gpui_kit::init(cx);
+    });
+    let mut panel = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let files = cx.new(|cx| Files::worktree_for_test(target, cx));
+        let view = cx.new(|cx| FilesPanel::new(files, window, cx));
+        panel = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let panel = panel.unwrap();
+    cx.simulate_resize(size(px(320.), px(600.)));
+    frame(cx);
+    let row = |ix: usize, cx: &mut VisualTestContext| {
+        cx.debug_bounds(Box::leak(format!("files-row-{ix}").into_boxed_str()))
+            .expect("file row")
+            .center()
+    };
+    let right_click = |position, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(position, None, Modifiers::default());
+        cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::default());
+        frame(cx);
+    };
+    // A plain click would also open the file in the editor, which needs the whole app.
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.select_row(Path::new("a.txt"), Gesture::Replace, window, cx);
+            panel.select_row(Path::new("b.txt"), Gesture::Toggle, window, cx);
+        })
+    });
+    frame(cx);
+    let (first, second) = (row(0, cx), row(1, cx));
+
+    // The right click lands on a selected row, so both stay selected for the menu:
+    // Copy, Copy Relative Path, Copy Absolute Path, Delete Permanently.
+    right_click(second, cx);
+    assert_eq!(cx.read(|cx| panel.read(cx).selection.count()), 2);
+    cx.simulate_keystrokes("down down enter");
+    frame(cx);
+    assert_eq!(
+        cx.read(|cx| cx.read_from_clipboard().and_then(|item| item.text())),
+        Some("a.txt\nb.txt".to_owned())
+    );
+
+    right_click(first, cx);
+    cx.simulate_keystrokes("down down down down enter");
+    frame(cx);
+    cx.simulate_keystrokes("enter");
+    frame(cx);
+    assert!(!worktree.0.join("a.txt").exists());
+    assert!(!worktree.0.join("b.txt").exists());
+    assert!(worktree.0.join("c.txt").exists());
+
+    // A right click outside the group selects that row alone, as before.
+    let remaining = row(0, cx);
+    right_click(remaining, cx);
+    assert_eq!(
+        cx.read(|cx| panel.read(cx).selected(cx)),
+        Some(PathBuf::from("c.txt"))
+    );
+}

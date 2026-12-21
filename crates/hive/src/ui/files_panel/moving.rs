@@ -208,7 +208,7 @@ impl DestinationPicker {
                     .update(cx, |files, cx| files.set_expanded(path, expanded, cx));
             }),
             cx.subscribe(&files, |this, _, event: &FilesEvent, cx| {
-                if event.operation.path() == this.source {
+                if matches!(&event.operation, FileOperation::Move { from, .. } if *from == this.source) {
                     this.error = event.result.as_ref().err().cloned();
                     cx.notify();
                 }

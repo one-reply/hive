@@ -39,6 +39,11 @@ impl Selection {
         self.paths.len()
     }
 
+    /// Whether `path` is one of several selected entries, which a menu then acts on together.
+    pub(super) fn holds_many(&self, path: &Path) -> bool {
+        self.count() > 1 && self.contains(path)
+    }
+
     pub(super) fn paths(&self) -> &[PathBuf] {
         &self.ordered
     }
@@ -211,6 +216,19 @@ impl FilesPanel {
         let id = self.selection.cursor.as_deref().map(tree::key);
         let index = id.as_ref().and_then(|id| self.tree.read(cx).index_of(id));
         self.set_selection_cursor(index, window, cx);
+    }
+
+    /// A right click on `path`: it keeps a selection of several entries that includes
+    /// `path`, so the menu acts on all of them, and otherwise selects `path` alone.
+    pub(super) fn select_for_menu(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selection.holds_many(path) {
+            self.select_row(path, Gesture::Replace, window, cx);
+        }
     }
 
     pub(super) fn extend_selection(
