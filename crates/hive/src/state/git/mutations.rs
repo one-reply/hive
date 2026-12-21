@@ -24,6 +24,15 @@ fn committed_message<'a>(
     }
 }
 
+/// What a hunk's button does to it.
+#[derive(Clone, Copy, Debug)]
+enum HunkEdit {
+    /// Stage it from the working tree or unstage it from the index, by its diff's source.
+    Toggle,
+    /// Undo it in the file.
+    Discard,
+}
+
 /// The draft an undone commit leaves: its message, for the user to fix and commit again,
 /// unless they had already started writing another one.
 fn uncommitted_draft(synced: Option<&git::changes::Synced>, draft: &str) -> Option<String> {
@@ -91,10 +100,28 @@ impl Git {
         hunk: usize,
         cx: &mut Context<Self>,
     ) {
+        let target = request.target.clone();
         self.mutate(
-            request.target.clone(),
+            target,
             None,
-            Some((request, diff, hunk)),
+            Some((request, diff, hunk, HunkEdit::Toggle)),
+            cx,
+        );
+    }
+
+    /// Undoes one unstaged hunk in its file; the caller has asked the user first.
+    pub fn discard_hunk(
+        &mut self,
+        request: DiffRequest,
+        diff: std::sync::Arc<FileDiff>,
+        hunk: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let target = request.target.clone();
+        self.mutate(
+            target,
+            None,
+            Some((request, diff, hunk, HunkEdit::Discard)),
             cx,
         );
     }
@@ -105,7 +132,7 @@ impl Git {
         &mut self,
         target: Target,
         action: Option<Action>,
-        hunk: Option<(DiffRequest, std::sync::Arc<FileDiff>, usize)>,
+        hunk: Option<(DiffRequest, std::sync::Arc<FileDiff>, usize, HunkEdit)>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.unverified.contains(&target) || self.operations.contains_key(&target) {
@@ -134,15 +161,24 @@ impl Git {
                 .spawn(async move {
                     if let Some(action) = operation {
                         git::changes::execute(&t.host, &t.path, &action, &stop)
-                    } else if let Some((request, diff, index)) = hunk {
-                        git::diff::apply_hunk(
-                            &t.host,
-                            &t.path,
-                            &request.path,
-                            &request.source,
-                            &diff,
-                            index,
-                        )
+                    } else if let Some((request, diff, index, edit)) = hunk {
+                        match edit {
+                            HunkEdit::Toggle => git::diff::apply_hunk(
+                                &t.host,
+                                &t.path,
+                                &request.path,
+                                &request.source,
+                                &diff,
+                                index,
+                            ),
+                            HunkEdit::Discard => git::diff::discard_hunk(
+                                &t.host,
+                                &t.path,
+                                &request.path,
+                                &diff,
+                                index,
+                            ),
+                        }
                         .map(|()| None)
                     } else {
                         Ok(None)

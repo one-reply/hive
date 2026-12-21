@@ -855,3 +855,57 @@ fn synced_summaries_read_naturally() {
         assert_eq!(synced.to_string(), text);
     }
 }
+
+#[test]
+fn discarding_one_hunk_keeps_the_other_and_the_index() {
+    let repo = Repo::new();
+    let original: String = (1..=30).map(|line| format!("line {line}\n")).collect();
+    repo.write("file", &original);
+    repo.commit();
+    let changed = original
+        .replace("line 2\n", "second\n")
+        .replace("line 28\n", "last\n");
+    repo.write("file", &changed);
+    let review = || {
+        diff::read(
+            &Host::Local,
+            &repo.0,
+            "file",
+            &DiffSource::WorkingTree,
+            None,
+        )
+    };
+    let reviewed = review().unwrap();
+    assert_eq!(reviewed.hunks().len(), 2);
+    diff::apply_hunk(
+        &Host::Local,
+        &repo.0,
+        "file",
+        &DiffSource::WorkingTree,
+        &reviewed,
+        1,
+    )
+    .unwrap();
+
+    // The staged hunk leaves the working diff; the one left is the first.
+    let reviewed = review().unwrap();
+    assert_eq!(reviewed.hunks().len(), 1);
+    repo.write(
+        "file",
+        &changed.replace("line 15\n", "edited after review\n"),
+    );
+    let stale = diff::discard_hunk(&Host::Local, &repo.0, "file", &reviewed, 0);
+    assert!(
+        stale
+            .unwrap_err()
+            .to_string()
+            .contains("changed since review")
+    );
+    repo.write("file", &changed);
+
+    diff::discard_hunk(&Host::Local, &repo.0, "file", &reviewed, 0).unwrap();
+    let on_disk = std::fs::read_to_string(repo.0.join("file")).unwrap();
+    assert!(on_disk.contains("line 2\n") && on_disk.contains("last\n"));
+    assert!(repo.git(&["show", ":file"]).contains("last"));
+    assert!(repo.git(&["diff"]).is_empty());
+}

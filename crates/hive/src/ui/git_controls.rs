@@ -484,6 +484,22 @@ pub(super) fn confirm_at(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let run = move |git: &Entity<Git>, target: &Target, cx: &mut App| {
+        git.update(cx, |g, cx| g.perform_at(target.clone(), action.clone(), cx));
+    };
+    confirm_then(git, target, confirmation, run, window, cx);
+}
+
+/// Asks with `confirmation`, then calls `run` on the press unless `target` became busy while
+/// the dialog was open.
+pub(super) fn confirm_then(
+    git: Entity<Git>,
+    target: Target,
+    confirmation: Confirmation,
+    run: impl Fn(&Entity<Git>, &Target, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Confirmation {
         title,
         description,
@@ -493,7 +509,7 @@ pub(super) fn confirm_at(
     let description: SharedString =
         format!("{description}\n\nWorktree: {}", target.path.display()).into();
     window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (git, target, action) = (git.clone(), target.clone(), action.clone());
+        let (git, target, run) = (git.clone(), target.clone(), run.clone());
         let busy = git.read(cx).is_busy_at(&target);
         let alert = alert
             .confirm()
@@ -504,7 +520,7 @@ pub(super) fn confirm_at(
             if git.read(cx).is_busy_at(&target) {
                 return false;
             }
-            git.update(cx, |g, cx| g.perform_at(target.clone(), action.clone(), cx));
+            run(&git, &target, cx);
             true
         };
         match (danger, busy) {
