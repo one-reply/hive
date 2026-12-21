@@ -14,6 +14,7 @@ use hive_core::projects::Target;
 use std::collections::HashMap;
 use std::time::Duration;
 
+mod background_fetch;
 mod conflicts;
 mod generation;
 mod mutations;
@@ -152,6 +153,9 @@ pub(crate) struct Git {
     pending_refresh: Option<bool>,
     refresh_generation: u64,
     _subscriptions: Vec<Subscription>,
+    /// When each worktree last fetched, from a command or in the background.
+    fetched: HashMap<Target, std::time::Instant>,
+    background_fetch: Option<background_fetch::BackgroundFetch>,
     _poll: Option<Task<()>>,
     _refresh: Option<Task<()>>,
     _review: Option<Task<()>>,
@@ -224,6 +228,8 @@ impl Git {
             pending_refresh: None,
             refresh_generation: 0,
             _subscriptions: vec![observer],
+            fetched: HashMap::new(),
+            background_fetch: None,
             _poll: None,
             _refresh: None,
             _review: None,
@@ -266,6 +272,7 @@ impl Git {
                             && (this.panel_visible || this.diff_visible || this.files_visible)
                         {
                             this.refresh(false, cx);
+                            this.fetch_if_due(cx);
                         }
                     })
                     .is_err()
@@ -309,6 +316,10 @@ impl Git {
         self._poll = None;
         self.repository = Repository::Unknown;
         let previous = std::mem::replace(&mut self.target, target);
+        if let Some(previous) = &previous {
+            // Dropping the task leaves the fetch of a worktree nobody looks at to stop.
+            drop(self.stop_background_fetch(previous));
+        }
         self.follow_review(previous.as_ref());
         self.sync_diff_visibility();
         self.status = None;

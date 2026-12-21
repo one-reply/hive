@@ -24,6 +24,14 @@ fn committed_message<'a>(
     }
 }
 
+/// Whether `action` brings the remote's branches up to date, as a background fetch would.
+fn fetches(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Fetch(_) | Action::Pull | Action::Sync { .. } | Action::CommitAndSync { .. }
+    )
+}
+
 /// What a hunk's button does to it.
 #[derive(Clone, Copy, Debug)]
 enum HunkEdit {
@@ -151,9 +159,13 @@ impl Git {
         }
         self.start_remote_operation(&target, action.as_ref());
         tracing::info!(path = ?target.path, ?action, hunk = hunk.is_some(), "source control mutation");
+        let background_fetch = self.stop_background_fetch(&target);
         cx.notify();
         let key = target.clone();
         let task = cx.spawn(async move |this, cx| {
+            if let Some(fetch) = background_fetch {
+                fetch.await;
+            }
             let t = target.clone();
             let operation = action.clone();
             let result = cx
@@ -188,6 +200,9 @@ impl Git {
             let _ = this.update(cx, |this, cx| {
                 this.operations.remove(&target);
                 this.stops.remove(&target);
+                if result.is_ok() && action.as_ref().is_some_and(fetches) {
+                    this.record_fetch(&target);
+                }
                 let (result, synced) = match result {
                     Ok(synced) => (Ok(()), synced),
                     Err(error) => (Err(error), None),

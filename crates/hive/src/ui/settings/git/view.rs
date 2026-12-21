@@ -1,7 +1,7 @@
 //! Commit recipe layout and controls.
 use super::*;
 use crate::ui::disclosure::inline_error;
-use crate::ui::settings::section::{Section, label};
+use crate::ui::settings::section::{Section, label, row, switch};
 
 impl GitPage {
     fn backend_control(
@@ -234,9 +234,18 @@ impl Render for GitPage {
             .row(source)
             .row(prompt)
             .footer("Changes save automatically when you finish editing.");
+        let store = AppState::get(cx).store.clone();
+        let fetching = store.read(cx).state.settings.background_fetch;
+        let fetch = Section::new().row(row(
+            BACKGROUND_FETCH.label(cx),
+            switch(&BACKGROUND_FETCH, fetching, move |checked, cx| {
+                store.update(cx, |store, cx| store.set_background_fetch(checked, cx))
+            }),
+        ));
         v_flex()
             .gap_6()
             .child(self.connections.clone())
+            .child(fetch)
             .child(commit)
     }
 }
