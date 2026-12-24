@@ -27,6 +27,7 @@ mod conversations;
 mod endpoint;
 mod history;
 mod installed;
+mod restart;
 mod startup;
 
 pub(crate) use api::{Program, SpawnRequest};
@@ -106,6 +107,8 @@ struct Watched {
     reported_at: Option<Instant>,
     /// The agent reported `working` since it appeared here; see [`ended_turn`].
     worked: bool,
+    /// A turn the agent reported is still open; see [`restart::turn_open`].
+    turn_open: bool,
     /// Since when the agent's own last report is `idle`.
     idle_since: Option<Instant>,
     /// The agent the last poll saw here. Another one, or none, means `reported` and `helper`
@@ -333,6 +336,7 @@ impl Agents {
             reported: None,
             reported_at: None,
             worked: false,
+            turn_open: false,
             idle_since: None,
             sighted: None,
             unsighted_at: None,
@@ -578,6 +582,7 @@ impl Agents {
                 cx.notify();
             }
             watched.worked = false;
+            watched.turn_open = false;
             watched.idle_since = None;
             return;
         };
@@ -585,6 +590,7 @@ impl Agents {
         let status = recorded_status(step, kind, watched.reported, status);
         watched.reported_at = Some(Instant::now());
         watched.worked |= status == AgentStatus::Working;
+        watched.turn_open = restart::turn_open(watched.turn_open, status);
         if watched.reported != Some(status) {
             cx.notify();
             watched.idle_since = (status == AgentStatus::Idle).then(Instant::now);
@@ -733,6 +739,7 @@ impl Agents {
             {
                 watched.reported = None;
                 watched.worked = false;
+                watched.turn_open = false;
                 watched.idle_since = None;
             }
             if left {
