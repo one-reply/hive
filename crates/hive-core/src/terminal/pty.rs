@@ -1,6 +1,7 @@
 //! macOS PTY teardown. Keep the shell unreaped until all session signals are sent.
 use super::Listener;
 use super::events::Publisher;
+use super::keyboard_stack::KeyboardStackGuard;
 use super::program_status::{self, ProgramStatus, Scanner};
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
@@ -61,10 +62,12 @@ impl Completion {
 
 /// The PTY's output as alacritty reads it, with OSC 7501 reports picked out on the way: its
 /// parser would drop them. The support query is answered from here too, ahead of any reply the
-/// parser queues for the same chunk, which is the order a probing program expects.
+/// parser queues for the same chunk, which is the order a probing program expects. The one
+/// thing changed on the way is a keyboard mode push that alacritty would panic on.
 pub(super) struct StatusReader {
     file: File,
     scanner: Scanner,
+    keyboard_stack: KeyboardStackGuard,
     status: ProgramStatus,
     listener: Listener,
 }
@@ -74,10 +77,12 @@ impl Read for StatusReader {
         let read = self.file.read(buf)?;
         let Self {
             scanner,
+            keyboard_stack,
             status,
             listener,
             ..
         } = self;
+        keyboard_stack.filter(&mut buf[..read]);
         scanner.feed(&buf[..read], |signal| match signal {
             program_status::Signal::Report(state) => status.push(state),
             program_status::Signal::Query => listener.write(program_status::QUERY_REPLY.to_vec()),
@@ -118,6 +123,7 @@ impl ManagedPty {
             reader: StatusReader {
                 file,
                 scanner: Scanner::default(),
+                keyboard_stack: KeyboardStackGuard::default(),
                 status,
                 listener,
             },

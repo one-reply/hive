@@ -412,6 +412,7 @@ impl TerminalSession {
                                 // `recv` the latest state.
                                 while let Ok(update) = events.recv().await {
                                     let alive = this.update(cx, |this, cx| {
+                                        this.copy_from_program(cx);
                                         if this.title.as_deref() != update.title() {
                                             this.title = update.title().map(str::to_owned);
                                             cx.emit(SessionEvent::TitleChanged);
@@ -689,6 +690,14 @@ impl TerminalSession {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
+
+    /// Puts on the system clipboard what the program asked to copy (OSC 52): how Claude Code
+    /// and tmux copy on the far side of an SSH connection.
+    fn copy_from_program(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.terminal().and_then(Terminal::take_clipboard) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -712,6 +721,29 @@ mod tests {
         started
             .stop(|| panic!("stop was already confirmed"))
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn text_a_program_copies_reaches_the_system_clipboard(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let mut parser: Processor = Processor::new();
+        // "привіт" for the clipboard, then a request to read it back.
+        parser.advance(
+            &mut *terminal.term().lock(),
+            b"\x1b]52;c;0L/RgNC40LLRltGC\x07\x1b]52;c;?\x07",
+        );
+        let session = cx.new(|_| TerminalSession::for_test(terminal));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into()));
+        session.update(cx, |session, cx| session.copy_from_program(cx));
+        let copied =
+            |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied(cx).as_deref(), Some("привіт"));
+
+        // Nothing new from the program leaves the clipboard alone.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into()));
+        session.update(cx, |session, cx| session.copy_from_program(cx));
+        assert_eq!(copied(cx).as_deref(), Some("kept"));
     }
 
     #[gpui::test]

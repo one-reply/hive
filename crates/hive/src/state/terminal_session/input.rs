@@ -222,7 +222,18 @@ fn external_paths_text(paths: &[PathBuf], host: &Host) -> Result<String, String>
 
 fn discard_submissions(pending: &mut VecDeque<Input>) {
     // Enter, Ctrl+J and Alt+Enter must not submit a prompt whose image failed to save.
-    pending.retain(|input| !matches!(input, Input::Bytes(bytes) if matches!(bytes.as_slice(), b"\r" | b"\n" | b"\x1b\r")));
+    pending.retain(|input| !matches!(input, Input::Bytes(bytes) if submits(bytes)));
+}
+
+/// Whether `bytes` are what Enter or Ctrl+J sends, with other modifiers or without: in xterm's
+/// encoding, or in the kitty protocol's (`CSI 13 ; … u`, `CSI 106 ; 5 … u`).
+fn submits(bytes: &[u8]) -> bool {
+    let kitty = |key: &[u8]| {
+        bytes
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.ends_with(b"u"))
+    };
+    matches!(bytes, b"\r" | b"\n" | b"\x1b\r") || kitty(b"\x1b[13;") || kitty(b"\x1b[106;5")
 }
 
 #[cfg(test)]
@@ -343,6 +354,10 @@ mod tests {
             Input::Bytes(b"\x1b[D".to_vec()),
             Input::Bytes(b"\x1b\r".to_vec()),
             Input::Bytes(b"\n".to_vec()),
+            // The same keys in the kitty protocol: Shift+Enter, Option+Enter held, Ctrl+J.
+            Input::Bytes(b"\x1b[13;2u".to_vec()),
+            Input::Bytes(b"\x1b[13;3:2u".to_vec()),
+            Input::Bytes(b"\x1b[106;5u".to_vec()),
         ]);
         discard_submissions(&mut pending);
         assert_eq!(pending.len(), 4);
@@ -350,5 +365,9 @@ mod tests {
         assert!(matches!(pending.pop_front(), Some(Input::Text(text)) if text == "pasted text"));
         assert!(matches!(pending.pop_front(), Some(Input::Image(bytes)) if bytes == [2]));
         assert!(matches!(pending.pop_front(), Some(Input::Bytes(bytes)) if bytes == b"\x1b[D"));
+
+        // Shift+F3 and Option+J share their numbers with Enter and Ctrl+J, and are neither.
+        assert!(!submits(b"\x1b[13;2~"));
+        assert!(!submits(b"\x1b[106;3u"));
     }
 }

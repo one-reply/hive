@@ -10,6 +10,7 @@ use std::time::Instant;
 mod colors;
 mod directory;
 mod events;
+mod keyboard_stack;
 mod link;
 pub mod paste;
 mod process;
@@ -33,7 +34,7 @@ use alacritty_terminal::event::{
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{ClipboardType, Config, Osc52, Term};
 
 pub use alacritty_terminal::index::{Column, Line, Point, Side};
 pub use alacritty_terminal::selection::SelectionType;
@@ -113,12 +114,14 @@ impl Dimensions for TerminalSize {
 }
 
 /// Alacritty's listener: forwards the events the UI cares about over a channel, and answers
-/// the ones that only need a PTY write (color and size requests) right here. Clipboard
-/// requests (OSC 52) are not supported and are dropped.
+/// the ones that only need a PTY write (color and size requests) right here. Text a program
+/// puts on the clipboard (OSC 52) waits in [`Terminal::take_clipboard`]; a program cannot
+/// read the clipboard.
 #[derive(Clone)]
 pub struct Listener {
     events: Publisher,
     activity: Activity,
+    clipboard: Arc<std::sync::Mutex<Option<String>>>,
     /// Filled in once the event loop exists; requests before that are dropped.
     pty: Arc<std::sync::Mutex<Option<EventLoopSender>>>,
     size: Arc<std::sync::Mutex<WindowSize>>,
@@ -138,6 +141,11 @@ impl EventListener for Listener {
                 if let Some(color) = colors::reported(index) {
                     self.write(format(color).into_bytes());
                 }
+            }
+            // macOS has the one clipboard: the X11 selections (`p`, `s`) are not it. The wakeup
+            // that ends this read is what has the app collect the text.
+            AlacEvent::ClipboardStore(ClipboardType::Clipboard, text) => {
+                *self.clipboard.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
             }
             event => {
                 // The event loop wakes the UI after every PTY read.
@@ -168,6 +176,7 @@ pub struct Terminal {
     shell_pid: u32,
     activity: Activity,
     program_status: ProgramStatus,
+    clipboard: Arc<std::sync::Mutex<Option<String>>>,
     control: TerminalControl,
     url_search: link::UrlSearch,
     source_search: link::UrlSearch,
@@ -215,6 +224,7 @@ impl Terminal {
         let listener = Listener {
             events: events.clone(),
             activity: activity.clone(),
+            clipboard: Arc::default(),
             pty: Arc::new(std::sync::Mutex::new(None)),
             size: Arc::new(std::sync::Mutex::new(window_size)),
         };
@@ -224,6 +234,12 @@ impl Terminal {
                 blinking: true,
                 ..Default::default()
             },
+            // Programs that ask (`CSI ? u`) learn that they may switch the keyboard to the
+            // kitty protocol; the app encodes the keys for the mode they then set.
+            kitty_keyboard: true,
+            // A program may put text on the clipboard; reading it stays refused, so nothing
+            // on screen can take what the user copied elsewhere.
+            osc52: Osc52::OnlyCopy,
             ..Default::default()
         };
         let term = Term::new(config, &size, listener.clone());
@@ -261,6 +277,7 @@ impl Terminal {
             shell_pid,
             activity,
             program_status,
+            clipboard: listener.clipboard,
             control,
             url_search: link::UrlSearch::default(),
             source_search: link::UrlSearch::default(),
@@ -358,9 +375,36 @@ impl Terminal {
                 .is_some_and(|point| point.line < term.screen_lines())
     }
 
-    pub fn set_focused(&self, focused: bool) {
-        self.term.lock().is_focused = focused;
+    /// Text the program asked to put on the clipboard (OSC 52) since the last call: the
+    /// latest, when it asked more than once.
+    pub fn take_clipboard(&self) -> Option<String> {
+        self.clipboard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
+
+    /// Whether the user's keyboard is on this terminal. A program that asked for focus
+    /// reports hears of every change.
+    pub fn set_focused(&self, focused: bool) {
+        let report = {
+            let mut term = self.term.lock();
+            let was_focused = std::mem::replace(&mut term.is_focused, focused);
+            focus_report(*term.mode(), was_focused, focused)
+        };
+        if let Some(report) = report {
+            self.write(report);
+        }
+    }
+}
+
+/// What a program that turned on focus reporting (DECSET 1004) is told when focus changes.
+fn focus_report(mode: TermMode, was_focused: bool, focused: bool) -> Option<&'static [u8]> {
+    (focused != was_focused && mode.contains(TermMode::FOCUS_IN_OUT)).then_some(if focused {
+        b"\x1b[I"
+    } else {
+        b"\x1b[O"
+    })
 }
 
 impl Drop for Terminal {
