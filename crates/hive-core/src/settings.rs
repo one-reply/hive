@@ -159,6 +159,8 @@ pub struct Settings {
     /// In terminals, Option with a key sends that key after ESC (Meta) instead of the
     /// character macOS puts on the combination.
     pub option_as_meta: bool,
+    /// Run this Mac's shells and CLIs under owners of their own, so that they outlive Hive.
+    pub keep_terminals_running: bool,
     /// Post a system notification when an agent needs input or approval, or its turn fails.
     pub agent_notifications: bool,
     /// Play the system alert sound with the same news.
@@ -201,6 +203,7 @@ impl Default for Settings {
             diff_split: false,
             confirm_close_running_agent: true,
             option_as_meta: false,
+            keep_terminals_running: false,
             agent_notifications: true,
             agent_sound: false,
             keep_awake_while_agents_work: true,
@@ -536,6 +539,19 @@ mod tests {
         let saved = serde_json::to_string(&settings).expect("serializable");
         let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
         assert!(!reloaded.confirm_close_running_agent);
+    }
+
+    #[test]
+    fn terminals_end_with_hive_until_the_user_asks_otherwise() {
+        // A settings object as 1.0.88 wrote it: the field is absent.
+        let saved = r#"{"theme":"dark","option_as_meta":true}"#;
+        let settings: Settings = serde_json::from_str(saved).expect("valid json");
+        assert!(!settings.keep_terminals_running);
+        let settings: Settings =
+            serde_json::from_str(r#"{"keep_terminals_running":true}"#).expect("valid json");
+        let saved = serde_json::to_string(&settings).expect("serializable");
+        let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
+        assert!(reloaded.keep_terminals_running);
     }
 
     #[test]

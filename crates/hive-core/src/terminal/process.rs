@@ -15,6 +15,13 @@ pub(super) fn spawn(
     mut command: Command,
     size: WindowSize,
 ) -> Result<(Child, File), TerminalError> {
+    remove_inherited_agent_env(&mut command);
+    start(command, size)
+}
+
+/// [`spawn`] without the removal of an agent's variables: a PTY owner's job gets the environment
+/// the app prepared, where `CLAUDE_CONFIG_DIR` from the login shell must survive.
+fn start(mut command: Command, size: WindowSize) -> Result<(Child, File), TerminalError> {
     let pty = rustix_openpty::openpty(None, Some(&winsize(size)))
         .map_err(|error| TerminalError::pty("open a pty")(error.into()))?;
     let configure =
@@ -30,7 +37,6 @@ pub(super) fn spawn(
         .env("TERM_PROGRAM", "hive")
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID");
-    remove_inherited_agent_env(&mut command);
     let mut slave = Some(pty.user);
     // Only async-signal-safe syscalls run between fork and exec. login_tty creates
     // the session, attaches its controlling terminal and installs all three stdio fds.
@@ -52,7 +58,7 @@ pub(super) fn spawn(
 /// [`spawn`] for a reader that waits for the output, at the size of a pane not yet laid out.
 pub(crate) fn spawn_waiting(command: Command) -> io::Result<(Child, File)> {
     let size = super::TerminalSize::new(80, 24).window_size();
-    let (child, controller) = spawn(command, size).map_err(io::Error::other)?;
+    let (child, controller) = start(command, size).map_err(io::Error::other)?;
     let flags = fcntl_getfl(&controller)?;
     fcntl_setfl(&controller, flags - OFlags::NONBLOCK)?;
     Ok((child, controller))
@@ -97,7 +103,7 @@ pub(super) fn command(cwd: Option<&Path>, shell: Option<&str>) -> io::Result<Com
 /// marks its subprocesses with `CLAUDE*` variables (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`,
 /// session ids, sockets); a `claude` started in the pane would inherit them and run as a nested
 /// session with transcript saving off.
-fn remove_inherited_agent_env(command: &mut Command) {
+pub(crate) fn remove_inherited_agent_env(command: &mut Command) {
     let inherited = std::env::vars_os()
         .map(|(key, _)| key)
         .filter(|key| key.to_string_lossy().starts_with("CLAUDE"));

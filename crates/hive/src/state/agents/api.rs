@@ -83,7 +83,7 @@ impl Agents {
     pub(super) fn handle(&mut self, incoming: Incoming, cx: &mut Context<Self>) {
         let from = incoming.call().from;
         let caller = from
-            .and_then(|id| self.watched.iter().find(|w| w.id.as_u64() == id))
+            .and_then(|id| self.watched.iter().find(|w| w.address == id))
             .and_then(|w| self.live_session(w.id, cx));
         // Advisory, not isolation: `from` is the caller's own HIVE_TERMINAL, which a pipeline
         // agent can unset (`env -u HIVE_TERMINAL hive agent start ..`), and its shell can start
@@ -475,7 +475,7 @@ impl Agents {
     ) -> Result<(Found, AgentInfo, String), ApiError> {
         let sender = self.sender(from, cx)?;
         let found = self.resolve(to, cx)?;
-        if from == Some(found.id.as_u64()) {
+        if from == Some(self.address(found.id)) {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
                 "An agent cannot send a message to itself",
@@ -505,7 +505,7 @@ impl Agents {
         let caller = self
             .watched
             .iter()
-            .find(|watched| Some(watched.id.as_u64()) == from)
+            .find(|watched| Some(watched.address) == from)
             .ok_or_else(caller_unknown)?;
         let (id, host) = (caller.id, caller.probe.host.clone());
         let project = self.caller_project(&host, &caller.probe.worktree, cx);
@@ -636,7 +636,7 @@ impl Agents {
 
     fn find_pane(&self, address: &Address, cx: &App) -> Result<Found, ApiError> {
         let watched = self.watched.iter().find(|watched| match address {
-            Address::Terminal(id) => watched.id.as_u64() == *id,
+            Address::Terminal(id) => watched.address == *id,
             Address::Name(name) => watched
                 .session
                 .upgrade()
@@ -672,7 +672,7 @@ impl Agents {
         let watched = self
             .watched
             .iter()
-            .find(|watched| watched.id.as_u64() == id)
+            .find(|watched| watched.address == id)
             .ok_or_else(caller_unknown)?;
         let session = watched.session.upgrade().ok_or_else(caller_unknown)?;
         let session = session.read(cx);
@@ -706,7 +706,10 @@ impl Agents {
     fn info(&self, session: EntityId) -> Result<AgentInfo, ApiError> {
         self.all()
             .find(|(_, agent)| agent.session == session)
-            .map(|((host, worktree), agent)| agent_info(host, worktree, agent))
+            .map(|((host, worktree), agent)| AgentInfo {
+                id: self.address(session),
+                ..agent_info(host, worktree, agent)
+            })
             .ok_or_else(|| ApiError::new(ErrorCode::NoAgent, "The pane runs no agent now"))
     }
 
@@ -718,7 +721,7 @@ impl Agents {
             .filter_map(|watched| {
                 let session = self.live_session(watched.id, cx)?;
                 let mut info = self.info(watched.id).ok()?;
-                info.parent = session.read(cx).opener.map(EntityId::as_u64);
+                info.parent = session.read(cx).opener.map(|opener| self.address(opener));
                 info.project = self
                     .caller_project(&watched.probe.host, &info.worktree, cx)
                     .map(|project| project.path.clone());

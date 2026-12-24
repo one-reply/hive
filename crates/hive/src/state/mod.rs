@@ -14,6 +14,7 @@ pub(crate) mod git_diff;
 pub(crate) mod git_hosting;
 pub(crate) mod global_dictation;
 pub(crate) mod keep_awake;
+pub(crate) mod local_hosts;
 pub(crate) mod notifications;
 pub(crate) mod pipelines;
 pub mod projects;

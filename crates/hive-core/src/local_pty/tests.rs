@@ -56,7 +56,6 @@ fn a_job_without_an_owner_is_absent_and_stopping_it_clears_its_socket() {
     let scratch = Scratch::new();
     let hosts = scratch.hosts();
     let id = Id::fresh();
-    assert!(!hosts.is_running(&id).unwrap());
     assert_eq!(hosts.job(&id).unwrap(), None);
     hosts.stop(&id).unwrap();
     assert!(hosts.list().is_empty());
@@ -65,7 +64,11 @@ fn a_job_without_an_owner_is_absent_and_stopping_it_clears_its_socket() {
     let socket = hosts.socket(&id);
     fs::create_dir_all(socket.parent().unwrap()).unwrap();
     drop(UnixListener::bind(&socket).unwrap());
-    assert!(!hosts.is_running(&id).unwrap());
+    // A process another test is forking may hold the listener until it execs.
+    while std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+        std::thread::yield_now();
+    }
+    assert_eq!(hosts.job(&id).unwrap(), None);
     assert!(hosts.list().is_empty());
     hosts.stop(&id).unwrap();
     assert!(!socket.exists());
@@ -83,7 +86,7 @@ fn an_owner_that_cannot_start_is_reported_with_its_reason() {
         matches!(&error, Error::Host { source, .. } if source.to_string().contains("exited during startup")),
         "{error}"
     );
-    assert!(!hosts.is_running(&id).unwrap());
+    assert_eq!(hosts.job(&id).unwrap(), None);
 }
 
 #[test]
@@ -94,10 +97,7 @@ fn an_owner_of_another_protocol_is_not_taken_for_a_missing_one() {
     let newer = hosts.run.join("pty/v2");
     fs::create_dir_all(&newer).unwrap();
     let _listener = UnixListener::bind(newer.join(id.to_string())).unwrap();
-    assert!(matches!(
-        hosts.is_running(&id),
-        Err(Error::Incompatible { .. })
-    ));
+    assert!(matches!(hosts.job(&id), Err(Error::Incompatible { .. })));
     assert!(matches!(
         hosts.start_with(Path::new("/usr/bin/false"), &id, &Command::new("/bin/cat")),
         Err(Error::Incompatible { .. })
@@ -117,7 +117,7 @@ fn an_owner_that_closes_on_a_request_is_an_error_not_a_missing_one() {
         let mut op = [0];
         client.read_exact(&mut op).unwrap();
     });
-    assert!(matches!(hosts.is_running(&id), Err(Error::Host { .. })));
+    assert!(matches!(hosts.job(&id), Err(Error::Host { .. })));
     refuses.join().unwrap();
 }
 
@@ -158,8 +158,8 @@ fn an_owner_serves_attach_input_status_and_stop() {
         pty_server::serve(listener, child, master, Screen::new(), io::sink())
     });
 
-    assert!(hosts.is_running(&id).unwrap());
-    assert_eq!(hosts.job(&id).unwrap(), Some(pid));
+    let job_is = |rows, cols| Some(Job { pid, rows, cols });
+    assert_eq!(hosts.job(&id).unwrap(), job_is(24, 80));
     assert_eq!(hosts.list(), std::slice::from_ref(&id));
 
     let attach = |hosts: &Hosts| -> UnixStream {
@@ -188,6 +188,9 @@ fn an_owner_serves_attach_input_status_and_stop() {
     first.write_all(b"ping\n").unwrap();
     read_until(&mut first, "ping");
 
+    // The owner took the size the pane sent first.
+    assert_eq!(hosts.job(&id).unwrap(), job_is(30, 100));
+
     // Another pane takes the job over, and the screen has what was typed before.
     let mut second = attach(&hosts);
     read_until(&mut second, "ping");
@@ -196,7 +199,7 @@ fn an_owner_serves_attach_input_status_and_stop() {
 
     hosts.stop(&id).unwrap();
     owner.join().unwrap().unwrap();
-    assert!(!hosts.is_running(&id).unwrap());
+    assert_eq!(hosts.job(&id).unwrap(), None);
 }
 
 #[test]
@@ -250,4 +253,11 @@ fn a_reattach_hears_the_jobs_last_status_but_not_a_previous_jobs() {
     screen.foreground(None);
     let replay = String::from_utf8(screen.snapshot()).unwrap();
     assert!(!replay.contains("7501"), "{replay:?}");
+}
+
+#[test]
+fn a_hosted_pane_keeps_one_address_that_json_can_hold() {
+    let id: Id = "0123456789abcdef0123456789abcdef".parse().unwrap();
+    assert_eq!(address(&id), (1 << 52) + 0x4567_89ab_cdef);
+    assert!(address(&Id::fresh()) < 1 << 53);
 }

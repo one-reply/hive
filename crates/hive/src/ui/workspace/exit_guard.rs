@@ -7,11 +7,17 @@
 //!
 //! A quit that installs an update has a third answer: wait until the agents are free, then
 //! quit without asking about them again.
+//!
+//! Terminals under PTY owners of their own run on through a quit; the question then offers to
+//! stop them too.
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui_kit::component::{WindowExt as _, v_flex};
 
 use super::*;
+use crate::state::local_hosts::LocalHosts;
 use crate::terminal::panel::{Ending, all_running_agents, asks_before_stopping, confirm_stopping};
 use crate::ui::destructive;
 use crate::ui::editor_panel::close;
@@ -71,16 +77,114 @@ pub(crate) fn window_to_ask_in(cx: &mut App) -> Option<AnyWindowHandle> {
 /// instead, whose answer may be "later": Sparkle's installer waits for Hive to quit however
 /// long that takes, then installs and relaunches it.
 pub(crate) fn quit(request: crate::quit::Request, window: &mut Window, cx: &mut App) {
+    // A "Stop All and Quit" that was cancelled must not reach this quit.
+    if let Some(hosts) = AppState::get(cx).local_hosts.clone() {
+        hosts.update(cx, |hosts, _| hosts.set_stop_on_quit(false));
+    }
     if request.is_for_update() {
         drop(request);
         let updates = AppState::get(cx).updates.clone();
         updates.update(cx, |updates, cx| updates.install_on_quit(cx));
         return install_update(window, cx);
     }
+    match AppState::get(cx).local_hosts.clone() {
+        Some(hosts) => quit_leaving_jobs(hosts, request, window, cx),
+        None => quit_stopping_agents(request, window, cx),
+    }
+}
+
+fn quit_stopping_agents(request: crate::quit::Request, window: &mut Window, cx: &mut App) {
     let agents = all_running_agents(cx);
     confirm_stopping(Ending::App, agents, window, cx, move |window, cx| {
         close::quit(request, window, cx)
     });
+}
+
+/// Asks before a quit that leaves terminals running, unless the user turned the questions of
+/// closing off.
+fn quit_leaving_jobs(
+    hosts: Entity<LocalHosts>,
+    request: crate::quit::Request,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let running = hosts.read(cx).running(cx);
+    window
+        .spawn(cx, async move |cx| {
+            let running = running.await;
+            // A window closed meanwhile drops the request, which cancels this quit.
+            let _ = cx.update(|window, cx| {
+                let store = AppState::get(cx).store.read(cx);
+                if running == 0 || !store.state.settings.confirm_close_running_agent {
+                    quit_stopping_agents(request, window, cx)
+                } else {
+                    ask_about_jobs(hosts, running, request, window, cx)
+                }
+            });
+        })
+        .detach();
+}
+
+fn ask_about_jobs(
+    hosts: Entity<LocalHosts>,
+    running: usize,
+    request: crate::quit::Request,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // Agents outside owners, such as pipeline steps, stop either way.
+    let agents = all_running_agents(cx);
+    let body = jobs_prompt(running, !agents.is_empty());
+    let request = Rc::new(Cell::new(Some(request)));
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (quit, stop, cancel) = (request.clone(), request.clone(), request.clone());
+        let hosts = hosts.clone();
+        destructive::choice(
+            alert.confirm().title("Quit Hive?").description(
+                v_flex()
+                    .gap_3()
+                    .child(body.clone())
+                    .children(agents.iter().cloned()),
+            ),
+            // Each answer acts once the question has closed.
+            ("Quit", move |window: &mut Window, cx: &mut App| {
+                if let Some(request) = quit.take() {
+                    window.defer(cx, move |window, cx| close::quit(request, window, cx));
+                }
+                true
+            }),
+            (
+                "Stop All and Quit",
+                move |window: &mut Window, cx: &mut App| {
+                    let hosts = hosts.clone();
+                    if let Some(request) = stop.take() {
+                        window.defer(cx, move |window, cx| {
+                            // Documents first: a quit cancelled there must stop nothing.
+                            close::all(window, cx, move |window, cx| {
+                                hosts.update(cx, |hosts, _| hosts.set_stop_on_quit(true));
+                                close::quit(request, window, cx)
+                            })
+                        });
+                    }
+                    true
+                },
+            ),
+            move |_, _| drop(cancel.take()),
+        )
+    });
+}
+
+fn jobs_prompt(running: usize, also_stops: bool) -> SharedString {
+    let kept = if running == 1 {
+        "1 terminal keeps running and is back when Hive opens again.".to_owned()
+    } else {
+        format!("{running} terminals keep running and are back when Hive opens again.")
+    };
+    if also_stops {
+        format!("{kept} Quitting still stops these agents:").into()
+    } else {
+        kept.into()
+    }
 }
 
 /// Whether a downloaded update waits for a quit that would stop agents Hive asks about.
@@ -191,7 +295,18 @@ fn dialog_open(cx: &mut App) -> bool {
 mod tests {
     use gpui_kit as gpui;
 
-    use super::{dialog_open, nothing_to_ask, update_prompt};
+    use super::{dialog_open, jobs_prompt, nothing_to_ask, update_prompt};
+
+    #[test]
+    fn the_quit_question_says_what_runs_on_and_what_stops() {
+        assert_eq!(
+            jobs_prompt(1, false),
+            "1 terminal keeps running and is back when Hive opens again."
+        );
+        let both = jobs_prompt(3, true);
+        assert!(both.starts_with("3 terminals keep running"), "{both}");
+        assert!(both.ends_with("still stops these agents:"), "{both}");
+    }
 
     #[gpui::test]
     fn an_open_dialog_is_seen_so_the_restart_can_wait_for_it(cx: &mut gpui::TestAppContext) {

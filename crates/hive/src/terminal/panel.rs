@@ -362,6 +362,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        view.read(cx).stop_hosted(cx);
         if let PaneTree::Leaf(only) = &self.panes {
             // A pane that ended while its close was being confirmed is already gone, and the
             // pane left alone in the tab is not the one the user asked to close.
@@ -388,10 +389,17 @@ impl TerminalPanel {
         self.layout_changed(cx);
     }
 
+    /// Ends the jobs of this tab's panes that run under owners.
+    pub(crate) fn stop_hosted(&self, cx: &App) {
+        self.panes
+            .for_each(&mut |view| view.read(cx).stop_hosted(cx));
+    }
+
     /// Remove this tab. Goes through the dock, not the tab group, so the last
     /// terminal can be closed too (the group refuses to empty itself). The tab the group
     /// shows next gets the keyboard by the same rule as a pane's neighbor.
     fn close(&mut self, reveal: Reveal, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_hosted(cx);
         let Some(area) = self.area.upgrade() else {
             return;
         };

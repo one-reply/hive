@@ -138,7 +138,7 @@ impl TerminalSession {
         {
             return Err("The agent may be busy or waiting for input. Open its message field, then choose Insert draft.".into());
         }
-        Ok(terminal.shell_pid())
+        Ok(self.job.unwrap_or_else(|| terminal.shell_pid()))
     }
 
     fn write_agent_draft(

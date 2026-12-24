@@ -27,7 +27,7 @@ use events::Publisher;
 pub use events::TerminalUpdate;
 pub(crate) use keyboard_stack::KeyboardStackGuard;
 pub use link::{SourceLink, TerminalLink};
-pub(crate) use process::{reset_signals, spawn_waiting};
+pub(crate) use process::{remove_inherited_agent_env, reset_signals, spawn_waiting};
 pub use program_status::ProgramStatus;
 pub(crate) use pty::terminate_session;
 use pty::{Completion, ManagedPty};

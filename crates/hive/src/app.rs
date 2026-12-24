@@ -6,6 +6,7 @@ use gpui_kit::*;
 use crate::state::agents::Agents;
 use crate::state::ai_providers::AiProviders;
 use crate::state::git::Git;
+use crate::state::local_hosts::{LocalHosts, Startup};
 use crate::state::terminals::Terminals;
 use crate::state::updates::Updates;
 use crate::state::{projects::Projects, store::Store, usage::Usage};
@@ -28,6 +29,8 @@ pub struct AppState {
     pub(crate) documents: Entity<crate::state::documents::Documents>,
     pub(crate) pull_requests: Entity<crate::state::pull_requests::PullRequests>,
     pub(crate) terminals: Arc<Terminals>,
+    /// The PTY owners of local panes; absent unless the user asked for them or one still runs.
+    pub(crate) local_hosts: Option<Entity<LocalHosts>>,
     pub(crate) updates: Entity<Updates>,
     pub(crate) notifications: Entity<crate::state::notifications::Notifications>,
     pub(crate) keep_awake: Entity<crate::state::keep_awake::KeepAwake>,
@@ -48,11 +51,14 @@ impl AppState {
         access: Access,
         recovery: (Vec<hive_core::files::recovery::Record>, Vec<String>),
         endpoint: Option<crate::state::agents::Endpoint>,
+        hosting: Option<Startup>,
         cx: &mut App,
     ) {
         let store = cx.new(|cx| Store::new(loaded, access, cx));
         // Before any terminal is restored.
         hive_core::terminal::set_scrollback(store.read(cx).state.settings.terminal_scrollback());
+        let local_hosts =
+            hosting.map(|hosting| cx.new(|cx| LocalHosts::new(hosting, store.clone(), cx)));
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let usage = cx.new(Usage::new);
         let ai_providers = cx.new(AiProviders::new);
@@ -83,6 +89,7 @@ impl AppState {
             let store = app.store.clone();
             let terminals = app.terminals.clone();
             let agents = app.agents.clone();
+            let local_hosts = app.local_hosts.clone();
             app.git.read(cx).stop_generations();
             let pipelines = app.pipelines.clone();
             let hosting = app.git_hosting.clone();
@@ -96,7 +103,8 @@ impl AppState {
             terminals.stop();
             // GPUI allows its returned quit futures only 200 ms and stops foreground tasks.
             // This user-approved barrier waits solely for independent background work.
-            let terminals_done = terminals.wait_until(deadline);
+            let terminals_done = terminals.wait_until(deadline)
+                && local_hosts.is_none_or(|hosts| hosts.read(cx).finish_quit(deadline));
             agents.update(cx, |agents, _| agents.stop());
             let saved = store.read(cx).wait_until(deadline);
             if !terminals_done || !saved {
@@ -152,6 +160,7 @@ impl AppState {
             git,
             documents,
             terminals: Arc::default(),
+            local_hosts,
             updates,
             notifications,
             keep_awake,

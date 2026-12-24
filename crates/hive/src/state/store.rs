@@ -342,6 +342,11 @@ impl Store {
         self.commit(cx);
     }
 
+    pub(crate) fn set_keep_terminals_running(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.settings.keep_terminals_running = enabled;
+        self.commit(cx);
+    }
+
     pub(crate) fn set_option_as_meta(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.settings.option_as_meta = enabled;
         self.commit(cx);
@@ -557,8 +562,11 @@ impl Store {
     }
 
     pub fn remove_project(&mut self, host: &Host, path: &Path, cx: &mut Context<Self>) {
+        // Its tabs close with it, the ones never opened this run included.
+        let jobs = self.state.workspace.local_ptys_of(host, path);
         if self.state.remove_project(host, path) {
             self.commit(cx);
+            crate::state::local_hosts::stop(jobs, cx);
         }
     }
 

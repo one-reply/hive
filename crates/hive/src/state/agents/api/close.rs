@@ -14,7 +14,7 @@ impl Agents {
         let session = found.session.read(cx);
         let owned = session
             .opener
-            .is_some_and(|opener| Some(opener.as_u64()) == from);
+            .is_some_and(|opener| Some(self.address(opener)) == from);
         let status = if session.exited {
             None
         } else {

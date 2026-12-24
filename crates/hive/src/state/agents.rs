@@ -100,6 +100,10 @@ pub(crate) struct Agents {
 struct Watched {
     session: WeakEntity<TerminalSession>,
     id: EntityId,
+    /// What hooks and `hive agent` call this terminal; its entity id unless it has an owner.
+    address: u64,
+    /// The job has its own PTY owner: quitting Hive leaves it running.
+    hosted: bool,
     probe: Probe,
     /// The terminal program's OSC 7501 reports, collected with the hook reports.
     program: ProgramStatus,
@@ -352,6 +356,8 @@ impl Agents {
             helper: None,
             session: session.downgrade(),
             id: session.entity_id(),
+            address: session.entity_id().as_u64(),
+            hosted: false,
             probe: Probe {
                 host: host.clone(),
                 remote: None,
@@ -362,6 +368,33 @@ impl Agents {
                 discovery: None,
             },
         });
+    }
+
+    /// Gives the watched terminal `id` the address its job was started with, and the job's
+    /// own process when an owner runs it.
+    pub(crate) fn identify(&mut self, id: EntityId, address: u64, job: Option<u32>) {
+        if let Some(watched) = self.watched.iter_mut().find(|watched| watched.id == id) {
+            watched.address = address;
+            if let Some(pid) = job {
+                watched.probe.shell_pid = pid;
+                watched.hosted = true;
+            }
+        }
+    }
+
+    /// What `hive agent` calls terminal `id`.
+    fn address(&self, id: EntityId) -> u64 {
+        self.watched
+            .iter()
+            .find(|watched| watched.id == id)
+            .map_or(id.as_u64(), |watched| watched.address)
+    }
+
+    /// Whether quitting Hive leaves the job of terminal `id` running.
+    pub(crate) fn is_hosted(&self, id: EntityId) -> bool {
+        self.watched
+            .iter()
+            .any(|watched| watched.id == id && watched.hosted)
     }
 
     /// Agents in terminals opened in `worktree`, in the order the terminals were opened.
@@ -532,7 +565,7 @@ impl Agents {
             let Some(watched) = self
                 .watched
                 .iter_mut()
-                .find(|w| w.id.as_u64() == report.terminal)
+                .find(|w| w.address == report.terminal)
             else {
                 continue;
             };

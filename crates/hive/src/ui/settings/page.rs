@@ -63,7 +63,7 @@ impl Page {
                 "Keyboard shortcuts of the main window. Click a shortcut's keys to record new ones."
             }
             Page::Agents => "How Hive starts, watches and closes CLI agents.",
-            Page::Terminal => "Text size and keyboard behavior in terminal tabs.",
+            Page::Terminal => "Text size, keyboard behavior and what runs on after Hive quits.",
             Page::Editor => "Editing and code intelligence in open files.",
             Page::Git => "Hosting accounts and commit generation.",
             Page::Pipelines => "Reusable prompts for the stages of your templates.",

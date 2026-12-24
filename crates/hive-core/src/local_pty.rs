@@ -9,7 +9,7 @@ mod tests;
 
 pub use crate::remote::pty::Id;
 
-use crate::pty_server::{self, ATTACH, PID, STATUS, SocketPath};
+use crate::pty_server::{self, ATTACH, PID, SocketPath};
 use crate::terminal::{self, Palette, Rgb};
 use screen::Screen;
 use sha2::{Digest, Sha256};
@@ -49,6 +49,26 @@ pub enum Error {
     },
 }
 
+/// A running job: its process, and the size its PTY has now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Job {
+    /// The job's process on this Mac.
+    pub pid: u32,
+    /// Rows of its PTY.
+    pub rows: u16,
+    /// Columns of its PTY.
+    pub cols: u16,
+}
+
+/// The identity the job of `id` gives its hooks and `hive agent` calls, the same in every run
+/// of Hive. It stays below 2^53, as JSON readers need, and above the ids of panes without an
+/// owner.
+pub fn address(id: &Id) -> u64 {
+    let hex = id.to_string();
+    let low = u64::from_str_radix(&hex[hex.len() - 12..], 16).unwrap_or_default();
+    1 << 52 | low
+}
+
 /// The owners of one Hive data directory.
 #[derive(Clone, Debug)]
 pub struct Hosts {
@@ -72,17 +92,32 @@ impl Hosts {
         self.run.join("pty").join(VERSION).join(id.to_string())
     }
 
-    /// Whether the job of `id` runs. An owner that does not answer is an error, never absent:
+    /// The job of `id` while it runs. An owner that does not answer is an error, never absent:
     /// a caller that started a replacement would run the job twice.
-    pub fn is_running(&self, id: &Id) -> Result<bool, Error> {
+    pub fn job(&self, id: &Id) -> Result<Option<Job>, Error> {
         let path = self.socket(id);
-        match pty_server::request(&path, STATUS) {
-            Ok(Some(_)) => Ok(true),
+        let ask = || -> io::Result<Option<Option<Job>>> {
+            let Some(mut socket) = pty_server::connect(&path)? else {
+                return Ok(None);
+            };
+            socket.write_all(&[PID])?;
+            let mut answer = [0; 8];
+            socket.read_exact(&mut answer)?;
+            let [a, b, c, d, e, f, g, h] = answer;
+            let pid = u32::from_be_bytes([a, b, c, d]);
+            Ok(Some((pid != 0).then(|| Job {
+                pid,
+                rows: u16::from_be_bytes([e, f]),
+                cols: u16::from_be_bytes([g, h]),
+            })))
+        };
+        match ask() {
+            Ok(Some(job)) => Ok(job),
             Ok(None) => match self.other_protocol(id) {
                 Some(path) => Err(Error::Incompatible { path }),
-                None => Ok(false),
+                None => Ok(None),
             },
-            Err(source) => Err(Error::Host { path, source }),
+            Err(source) => Err(self.failed(id, source)),
         }
     }
 
@@ -105,7 +140,7 @@ impl Hosts {
     }
 
     fn start_with(&self, owner: &Path, id: &Id, job: &Command) -> Result<(), Error> {
-        if self.is_running(id)? {
+        if self.job(id)?.is_some() {
             let taken = io::Error::new(io::ErrorKind::AlreadyExists, "the job already runs");
             return Err(self.failed(id, taken));
         }
@@ -135,6 +170,8 @@ impl Hosts {
                 None => command.env_remove(key),
             };
         }
+        // After the job's own changes, as the pane's spawn does; the owner keeps what is left.
+        terminal::remove_inherited_agent_env(&mut command);
         if let Some(directory) = job.get_current_dir() {
             command.current_dir(directory);
         }
@@ -144,20 +181,6 @@ impl Hosts {
         }
         crate::command::keep_only_standard_streams(&mut command);
         pty_server::launch(command)
-    }
-
-    /// The process id of the job of `id` while it runs.
-    pub fn job(&self, id: &Id) -> Result<Option<u32>, Error> {
-        let ask = || -> io::Result<Option<u32>> {
-            let Some(mut socket) = pty_server::connect(&self.socket(id))? else {
-                return Ok(None);
-            };
-            socket.write_all(&[PID])?;
-            let mut pid = [0; 4];
-            socket.read_exact(&mut pid)?;
-            Ok(Some(u32::from_be_bytes(pid)).filter(|pid| *pid != 0))
-        };
-        ask().map_err(|source| self.failed(id, source))
     }
 
     /// Ends the job of `id` and its owner; nothing to do when there is none. Blocks until the
@@ -190,7 +213,7 @@ impl Hosts {
         let mut ids: Vec<Id> = entries
             .flatten()
             .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-            .filter(|id| matches!(self.is_running(id), Ok(true)))
+            .filter(|id| matches!(self.job(id), Ok(Some(_))))
             .collect();
         ids.sort_by_cached_key(Id::to_string);
         ids

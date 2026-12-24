@@ -19,6 +19,8 @@ use crate::state::agents::AgentSession;
 enum Closing {
     Pane(Entity<TerminalView>),
     Tab,
+    /// The tab as the closing window drops it: its jobs under owners run on.
+    Window,
 }
 
 /// What is about to end the agents' terminals; it words the question.
@@ -50,6 +52,7 @@ impl TerminalPanel {
         let ending = match closing {
             Closing::Pane(_) => Ending::Pane,
             Closing::Tab => Ending::Tab,
+            Closing::Window => Ending::Window,
         };
         let agents = self.agent_lines(&closing, cx);
         let panel = cx.entity().downgrade();
@@ -65,7 +68,9 @@ impl TerminalPanel {
             let mut views = Vec::new();
             match closing {
                 Closing::Pane(view) => views.push(view.clone()),
-                Closing::Tab => self.panes.for_each(&mut |view| views.push(view.clone())),
+                Closing::Tab | Closing::Window => {
+                    self.panes.for_each(&mut |view| views.push(view.clone()))
+                }
             }
             let mut stops = Vec::new();
             for view in &views {
@@ -100,7 +105,7 @@ impl TerminalPanel {
         }
         match closing {
             Closing::Pane(view) => self.close_pane(view, Reveal::Requested, window, cx),
-            Closing::Tab => self.close(Reveal::Requested, window, cx),
+            Closing::Tab | Closing::Window => self.close(Reveal::Requested, window, cx),
         }
     }
 
@@ -108,7 +113,7 @@ impl TerminalPanel {
     /// lists them. The window asks every tab before it closes.
     pub(crate) fn running_agents(&self, cx: &App) -> Vec<SharedString> {
         if self.host.is_local() {
-            self.agent_lines(&Closing::Tab, cx)
+            self.agent_lines(&Closing::Window, cx)
         } else {
             Vec::new()
         }
@@ -120,6 +125,11 @@ impl TerminalPanel {
         match closing {
             Closing::Pane(view) => views.push(view.clone()),
             Closing::Tab => self.panes.for_each(&mut |view| views.push(view.clone())),
+            Closing::Window => self.panes.for_each(&mut |view| {
+                if view.read(cx).session().read(cx).local_pty.is_none() {
+                    views.push(view.clone());
+                }
+            }),
         }
         let sessions: Vec<_> = views
             .iter()
@@ -151,13 +161,13 @@ impl TerminalPanel {
 }
 
 /// Every agent the last poll saw, in any terminal Hive runs: what quitting stops. Unlike a
-/// closing window, that includes the terminals of pipeline steps, which no tab holds.
+/// closing window, that includes the terminals of pipeline steps, which no tab holds. Jobs
+/// under owners of their own run on.
 pub(crate) fn all_running_agents(cx: &App) -> Vec<SharedString> {
-    AppState::get(cx)
-        .agents
-        .read(cx)
+    let agents = AppState::get(cx).agents.read(cx);
+    agents
         .all()
-        .filter(|((host, _), _)| host.is_local())
+        .filter(|((host, _), agent)| host.is_local() && !agents.is_hosted(agent.session))
         .map(|(_, agent)| agent_line(agent, true))
         .collect()
 }

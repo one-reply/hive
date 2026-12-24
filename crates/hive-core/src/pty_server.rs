@@ -13,7 +13,7 @@ pub(crate) use client::connect;
 pub(crate) use client::{launch, private_directory, request, stop};
 
 use rustix::process::{Pid, Signal};
-use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
+use rustix::termios::{Winsize, tcgetpgrp, tcgetwinsize, tcsetwinsize};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
@@ -28,7 +28,8 @@ use std::time::Duration;
 pub(crate) const ATTACH: u8 = b'A';
 pub(crate) const STOP: u8 = b'K';
 pub(crate) const STATUS: u8 = b'?';
-/// Answered with the job's process id in four bytes, zero once it exited.
+/// Answered with the job's process id (four bytes, zero once it exited) and the PTY's rows and
+/// columns (two bytes each).
 pub(crate) const PID: u8 = b'P';
 pub(crate) const ACK: u8 = b'+';
 /// Frames an attached client sends: `[kind, length (2 bytes), payload]`.
@@ -276,7 +277,12 @@ fn client<S: Mirror>(
         STATUS => socket.write_all(&[ACK]),
         PID => {
             let pid = lock(running).map_or(0, |pid| pid.as_raw_nonzero().get() as u32);
-            socket.write_all(&pid.to_be_bytes())
+            let size = tcgetwinsize(&master)?;
+            let mut answer = [0; 8];
+            answer[..4].copy_from_slice(&pid.to_be_bytes());
+            answer[4..6].copy_from_slice(&size.ws_row.to_be_bytes());
+            answer[6..].copy_from_slice(&size.ws_col.to_be_bytes());
+            socket.write_all(&answer)
         }
         STOP => {
             // Confirm receipt before the owner can exit and close this socket.

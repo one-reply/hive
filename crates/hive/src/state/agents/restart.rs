@@ -25,6 +25,8 @@ impl Agents {
         self.all()
             .filter(|((host, _), agent)| {
                 host.is_local()
+                    // A job under an owner runs on through the restart.
+                    && !self.is_hosted(agent.session)
                     && self.watched.iter().any(|watched| {
                         watched.id == agent.session
                             && (watched.turn_open
@@ -43,6 +45,7 @@ mod tests {
         TerminalSession, turn_open,
     };
     use gpui_kit::{self as gpui, AppContext as _};
+    use hive_core::agent::hooks;
     use hive_core::terminal::TerminalSize;
 
     #[test]
@@ -113,6 +116,48 @@ mod tests {
         agents.read_with(cx, |agents, _| {
             assert_eq!(agents.busy(typed_at), 1);
             assert_eq!(agents.busy(quiet()), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_hosted_agent_answers_to_its_own_address_and_outlives_a_restart(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let session = cx.new(|_| TerminalSession::for_test(terminal));
+        let id = session.entity_id();
+        let address = 1 << 52 | 7;
+        let agents = cx.new(|cx| Agents::new(None, cx));
+        agents.update(cx, |agents, cx| {
+            let terminal = session.read(cx).terminal().unwrap();
+            let kind = AgentKind::ClaudeCode;
+            agents.watch(&session, &Host::Local, Some(kind), Path::new("/"), terminal);
+            agents.identify(id, address, Some(1));
+            let sighting = Sighting {
+                host: Host::Local,
+                id,
+                worktree: "/".into(),
+                kind,
+                status: AgentStatus::Idle,
+                conversation: None,
+                discovery: None,
+            };
+            agents.apply(Ok(vec![sighting]), Instant::now(), cx);
+            let report = |terminal| hooks::Report {
+                terminal,
+                session: None,
+                status: Some(AgentStatus::Working),
+                path: None,
+            };
+            // Another run of Hive may have had a pane with this entity id.
+            agents.apply_reports(vec![report(id.as_u64())], cx);
+            assert_eq!(agents.watched[0].reported, None);
+            agents.apply_reports(vec![report(address)], cx);
+            assert_eq!(agents.watched[0].reported, Some(AgentStatus::Working));
+
+            // Its turn is open, and a restart cuts nothing off.
+            assert!(agents.is_hosted(id));
+            assert_eq!(agents.busy(Instant::now()), 0);
         });
     }
 }

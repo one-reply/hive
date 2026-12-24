@@ -42,6 +42,7 @@ pub(crate) mod exit_guard;
 mod files;
 mod git;
 pub(crate) mod history;
+mod jobs;
 mod persistence;
 mod pipelines;
 mod project_center;
@@ -190,7 +191,7 @@ impl Workspace {
             });
         }
         let pipeline_runs = AppState::get(cx).pipelines.clone();
-        let observers = vec![
+        let mut observers = vec![
             cx.subscribe_in(
                 &pipeline_runs,
                 window,
@@ -366,6 +367,8 @@ impl Workspace {
             }),
         ];
 
+        observers.extend(Self::watch_jobs(window, cx));
+
         let target = projects.read(cx).target();
         let shown_files = files::WorktreeFiles::new(target.clone(), window, cx);
         let files_panel = shown_files.panel();
@@ -526,8 +529,13 @@ impl Workspace {
         let projects = self.projects.read(cx);
         self.pipeline_panels
             .retain(|(host, path), _| projects.project(host, path).is_some());
-        self.centers
-            .retain(|(host, path), _| projects.project(host, path).is_some());
+        self.centers.retain(|(host, path), center| {
+            let kept = projects.project(host, path).is_some();
+            if !kept {
+                center.stop_hosted(cx);
+            }
+            kept
+        });
     }
 
     /// The project's center, created on first use.

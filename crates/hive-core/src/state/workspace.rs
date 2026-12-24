@@ -2,7 +2,8 @@
 
 use crate::{git::diff::DiffSource, host::Host};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 mod restore;
 mod review_tabs;
@@ -61,6 +62,42 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The jobs under PTY owners on this Mac that restoring this snapshot would attach to.
+    pub fn local_ptys(&self) -> HashSet<crate::remote::pty::Id> {
+        self.ptys_of(|_| true)
+    }
+
+    /// The same, for the layout of one project only.
+    pub fn local_ptys_of(&self, host: &Host, path: &Path) -> HashSet<crate::remote::pty::Id> {
+        self.ptys_of(|project| &project.host == host && project.project == path)
+    }
+
+    fn ptys_of(
+        &self,
+        wanted: impl Fn(&ProjectWorkspace) -> bool,
+    ) -> HashSet<crate::remote::pty::Id> {
+        let mut ids = HashSet::new();
+        let mut pane = |pane: &TerminalPane| {
+            ids.extend(pane.local_pty.iter().chain(&pane.local_shell).cloned());
+            None::<()>
+        };
+        let mut tab = |tab: &Tab| {
+            if let Tab::Terminal { panes, .. } = tab {
+                panes.filter_map(&mut pane);
+            }
+        };
+        for project in self.projects.iter().filter(|project| wanted(project)) {
+            project.unavailable.iter().for_each(&mut tab);
+            if let Some(layout) = &project.layout {
+                layout.filter_map(&mut |tabs: &Tabs| {
+                    tabs.items.iter().for_each(&mut tab);
+                    None::<()>
+                });
+            }
+        }
+        ids
+    }
+
     /// Whether restoring this snapshot would reconnect the pane on this host.
     pub fn contains_remote_pty(&self, host: &Host, id: &crate::remote::pty::Id) -> bool {
         self.projects.iter().filter(|p| &p.host == host).any(|p| {
@@ -218,7 +255,21 @@ pub struct TerminalPane {
         deserialize_with = "saved_remote_pty"
     )]
     pub remote_pty: Option<crate::remote::pty::Id>,
-    /// The agent launched in a durable remote pane, for status after reattaching.
+    /// The job on this Mac that runs on when Hive quits, under its own PTY owner.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_remote_pty"
+    )]
+    pub local_pty: Option<crate::remote::pty::Id>,
+    /// The shell an agent was launched over in this pane, under an owner of its own.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_remote_pty"
+    )]
+    pub local_shell: Option<crate::remote::pty::Id>,
+    /// The agent launched in a durable pane, remote or local, for status after reattaching.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -551,11 +602,40 @@ mod tests {
     }
 
     #[test]
+    fn hosted_panes_are_listed_and_layouts_without_or_with_broken_ids_still_load() {
+        let (job, shell) = (
+            crate::remote::pty::Id::fresh(),
+            crate::remote::pty::Id::fresh(),
+        );
+        // As 1.0.88 wrote a pane, and as a hand edit might leave one.
+        for saved in [
+            r#"{"directory":"/d"}"#,
+            r#"{"directory":"/d","local_pty":7,"local_shell":"nonsense"}"#,
+        ] {
+            let pane: TerminalPane = serde_json::from_str(saved).unwrap();
+            assert_eq!((pane.local_pty, pane.local_shell), (None, None), "{saved}");
+        }
+        let tab = serde_json::json!({"kind": "terminal", "active": 0, "panes": {
+            "kind": "leaf",
+            "value": {"directory": "/d", "local_pty": job, "local_shell": shell},
+        }});
+        let workspace: Workspace = serde_json::from_value(serde_json::json!({"projects": [{
+            "project": "/home/repo",
+            "layout": {"kind": "leaf", "value": {"items": [tab], "active": 0}},
+        }]}))
+        .unwrap();
+        assert_eq!(workspace.local_ptys(), HashSet::from([job, shell]));
+        assert!(Workspace::default().local_ptys().is_empty());
+    }
+
+    #[test]
     fn removed_directories_are_pruned_without_losing_active_survivors() {
         let pane = |path: &str| Layout::Leaf {
             value: TerminalPane {
                 remote_agent: None,
                 remote_pty: None,
+                local_pty: None,
+                local_shell: None,
                 directory: PathBuf::from(path),
                 worktree: Some("/project".into()),
                 resume: None,
@@ -631,6 +711,8 @@ mod tests {
                 value: TerminalPane {
                     remote_agent: None,
                     remote_pty: None,
+                    local_pty: None,
+                    local_shell: None,
                     directory: directory.into(),
                     worktree: Some(worktree.into()),
                     resume: None,

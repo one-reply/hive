@@ -73,6 +73,11 @@ pub(crate) fn open_files(cx: &mut App) {
     open_at(Target::Page(Page::Files), cx);
 }
 
+/// Opens the Terminal page, where terminals running without a pane are listed.
+pub(crate) fn open_terminal(cx: &mut App) {
+    open_at(Target::Page(Page::Terminal), cx);
+}
+
 /// Opens the Pipelines page: the prompt library of the pipeline stages.
 pub(crate) fn open_pipelines(cx: &mut App) {
     open_at(Target::Page(Page::Pipelines), cx);
@@ -146,6 +151,13 @@ fn open_at(target: Target, cx: &mut App) {
     }
 }
 
+/// Looks again for the terminals that run without a pane.
+fn refresh_terminals(cx: &mut App) {
+    if let Some(hosts) = AppState::get(cx).local_hosts.clone() {
+        hosts.update(cx, |hosts, cx| hosts.refresh(cx));
+    }
+}
+
 /// The open settings window, found among the app's windows by its root view.
 fn settings_window(cx: &App) -> Option<WindowHandle<Root>> {
     cx.windows()
@@ -185,6 +197,7 @@ impl SettingsWindow {
         let state = AppState::get(cx);
         let (store, projects) = (state.store.clone(), state.projects.clone());
         let notifications = state.notifications.clone();
+        let local_hosts = state.local_hosts.clone();
         notifications.update(cx, |notifications, cx| notifications.refresh(cx));
         let skill_stub = cx.new(SkillStub::new);
         let search = cx.new(|cx| {
@@ -215,7 +228,7 @@ impl SettingsWindow {
                 }
             }
         });
-        Self {
+        let mut this = Self {
             view: View::Page(Page::Appearance),
             search,
             appearance: cx.new(|cx| AppearancePage::new(window, cx)),
@@ -242,10 +255,16 @@ impl SettingsWindow {
                     if window.is_window_active() {
                         notifications.update(cx, |notifications, cx| notifications.refresh(cx));
                         skill_stub.update(cx, |skill_stub, cx| skill_stub.refresh(cx));
+                        refresh_terminals(cx);
                     }
                 }),
             ],
+        };
+        if let Some(hosts) = local_hosts {
+            this._subscriptions
+                .push(cx.observe(&hosts, |_, _, cx| cx.notify()));
         }
+        this
     }
 
     fn show(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,6 +301,9 @@ impl SettingsWindow {
                 ai.refresh(cx);
             }
         });
+        if page == Page::Terminal {
+            refresh_terminals(cx);
+        }
         if page == Page::Dictation {
             self.dictation.update(cx, |card, cx| card.refresh(cx));
         }

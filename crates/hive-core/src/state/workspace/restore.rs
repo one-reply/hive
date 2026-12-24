@@ -111,6 +111,8 @@ fn last_group(layout: &mut Layout<Tabs>) -> Option<&mut Tabs> {
 }
 
 /// What restoring a saved tab finds on disk.
+// Lives only while one tab is restored, so boxing the tab would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub(super) enum Restored {
     /// The tab can open, possibly with a terminal moved to its worktree.
