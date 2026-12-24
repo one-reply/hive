@@ -7,7 +7,10 @@ use super::{
 use crate::state::terminal_session::TerminalSession;
 use gpui_kit as gpui;
 use gpui_kit::prelude::*;
-use gpui_kit::{Axis, Context, Entity, TestAppContext, VisualTestContext, WeakEntity, Window, div};
+use gpui_kit::{
+    Axis, Context, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WeakEntity,
+    Window, div, point, px,
+};
 use hive_core::host::Host;
 use hive_core::state::workspace::{Layout, Tab};
 
@@ -122,6 +125,34 @@ fn resize_keys_move_the_divider_beside_the_pane_and_the_sizes_are_saved(cx: &mut
     // No divider runs that way.
     press(ResizePaneDown, cx);
     assert_eq!(widths(&panel, cx), [before[0] + 80., before[1] - 80.]);
+}
+
+#[gpui::test]
+fn a_dragged_divider_is_still_drawn_and_saved(cx: &mut TestAppContext) {
+    let (panel, _, cx) = setup(cx);
+    let before = widths(&panel, cx);
+    let at = |x: f32| point(px(x), px(100.));
+    let none = Modifiers::none();
+
+    cx.simulate_mouse_down(at(before[0]), MouseButton::Left, none);
+    // The first move starts the drag, the next ones are reported to it.
+    cx.simulate_mouse_move(at(before[0] + 10.), MouseButton::Left, none);
+    cx.simulate_mouse_move(at(before[0] + 100.), MouseButton::Left, none);
+    cx.simulate_mouse_up(at(before[0] + 100.), MouseButton::Left, none);
+    draw(cx);
+
+    let after = widths(&panel, cx);
+    assert!(after[0] > before[0] + 50., "{before:?} {after:?}");
+    cx.read(|cx| {
+        let Tab::Terminal {
+            panes: Layout::Split { sizes, .. },
+            ..
+        } = panel.read(cx).snapshot(cx)
+        else {
+            panic!("a split");
+        };
+        assert_eq!(sizes, after);
+    });
 }
 
 #[gpui::test]
