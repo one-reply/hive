@@ -357,6 +357,11 @@ impl Store {
         self.commit(cx);
     }
 
+    pub(crate) fn set_agent_sound(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.settings.agent_sound = enabled;
+        self.commit(cx);
+    }
+
     pub(crate) fn set_keep_awake_while_agents_work(
         &mut self,
         enabled: bool,

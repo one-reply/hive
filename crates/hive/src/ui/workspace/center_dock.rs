@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ui::list_motion::{Moved, moved_item};
+use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -191,6 +192,27 @@ impl TabGroupRenderer for CenterTabs {
             _ => None,
         };
 
+        // One spinner clock for the bar: the tabs whose agents work turn in phase, and the bar
+        // wakes once per step however many they are.
+        let working = window.use_keyed_state(
+            SharedString::from(format!("center-tabs-working:{:?}", group.node())),
+            cx,
+            |_, cx| SteppedSpinner::new(cx),
+        );
+        let tabs: Vec<Tab> = visible
+            .into_iter()
+            .enumerate()
+            .map(|(position, ix)| {
+                let selected = displayed_ix == Some(ix);
+                let tab = self.render_tab(group, ix, selected, &working, window, cx);
+                match arriving {
+                    Some((arrived, amount)) if arrived == position => tab.opacity(amount),
+                    _ => tab,
+                }
+            })
+            .collect();
+        working.update(cx, |working, cx| working.keep_ticking(cx));
+
         let inset = self.tab_inset.get();
         TabBar::new("tab-bar")
             .track_scroll(&self.scroll_handle)
@@ -204,14 +226,7 @@ impl TabGroupRenderer for CenterTabs {
                     bar.ml(-FIRST_TAB_BORDER)
                 }
             })
-            .children(visible.into_iter().enumerate().map(|(position, ix)| {
-                let tab =
-                    self.render_tab(group, ix, displayed_ix == Some(ix), droppable, window, cx);
-                match arriving {
-                    Some((arrived, amount)) if arrived == position => tab.opacity(amount),
-                    _ => tab,
-                }
-            }))
+            .children(tabs)
             .last_empty_space(render_empty_space(group, droppable))
             .suffix(render_suffix(group, window, cx))
             .into_any_element()
@@ -252,7 +267,7 @@ impl CenterTabs {
         group: &TabGroupContext,
         ix: usize,
         selected: bool,
-        droppable: bool,
+        working: &Entity<SteppedSpinner>,
         window: &mut Window,
         cx: &mut App,
     ) -> Tab {
@@ -283,6 +298,12 @@ impl CenterTabs {
                     .map(|p| p.read(cx).label(cx))
             })
             .unwrap_or_else(|| "Workspace tab".into());
+        let agents = tab_icon::agents_status(panel.view(), cx);
+        // The status icon is a picture; a screen reader hears it in the tab's name.
+        let accessible_name = match agents {
+            Some(status) => format!("{accessible_name} · {}", status.label()).into(),
+            None => accessible_name,
+        };
         let label = match tab_name {
             Some(name) => name.into_any_element(),
             None => panel_title(panel, window, cx),
@@ -323,10 +344,13 @@ impl CenterTabs {
 
         Tab::new()
             .aria_label(accessible_name)
-            .when_some(tab_icon::render(panel.view(), cx), |tab, icon| {
-                // The default tab pads its label by 12px but leaves the prefix flush left.
-                tab.prefix(h_flex().relative().left_2().child(icon))
-            })
+            .when_some(
+                tab_icon::render(panel.view(), agents, working, window, cx),
+                |tab, icon| {
+                    // The default tab pads its label by 12px but leaves the prefix flush left.
+                    tab.prefix(h_flex().relative().left_2().child(icon))
+                },
+            )
             .child(label)
             // Mirrors `TabGroup::close_panel`, which refuses the last tab: that one closes
             // itself from inside `Panel::title` through `DockArea::remove_panel`.
@@ -376,7 +400,7 @@ impl CenterTabs {
                     }
                 })
             })
-            .when(droppable, |this| {
+            .when(group.is_droppable(), |this| {
                 this.drag_over::<DragPanel>(|this, _, _, cx| drop_edge(this, cx))
                     .on_drop({
                         let group = group.clone();
@@ -549,7 +573,7 @@ impl Render for TabDragPreview {
             .text_color(cx.theme().tab_foreground)
             .bg(cx.theme().tokens.tab_active)
             .opacity(0.75)
-            .children(tab_icon::render(self.panel.view(), cx))
+            .children(tab_icon::of_panel(self.panel.view(), cx))
             .child(panel_title(&self.panel, window, cx))
     }
 }

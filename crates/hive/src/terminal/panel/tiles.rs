@@ -1,6 +1,7 @@
 //! Resizable terminal tiles and their close controls.
 use super::*;
 use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::Icon;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 
 impl TerminalPanel {
@@ -67,9 +68,10 @@ impl TerminalPanel {
     }
 
     /// One pane. Among split panes, the focused one glows inward from its edges, hovering one
-    /// fades in a close button in its top-right corner and a named one shows its name there; a
-    /// lone pane has nothing to be told apart from, is closed with its tab and is named by it.
-    /// A zoomed pane is alone on screen, so it does not glow.
+    /// fades in a close button in its top-right corner, a named one shows its name there and one
+    /// whose agent asks for the user or has ended its turn wears that status. A lone pane has
+    /// nothing to be told apart from: it is closed with its tab, which also names it and shows
+    /// its agent's status. A zoomed pane is alone on screen, so it does not glow.
     pub(super) fn render_leaf(
         &self,
         view: &Entity<TerminalView>,
@@ -89,17 +91,27 @@ impl TerminalPanel {
         let close_hover = Hover::new((ElementId::from(pane_id.clone()), "close"), window, cx);
         let focused = view.read(cx).focus_handle().contains_focused(window, cx);
         let glow = transition(
-            (ElementId::from(pane_id), "focus-glow"),
+            (ElementId::from(pane_id.clone()), "focus-glow"),
             if focused && !self.zoomed { 1. } else { 0. },
             Transition::new(FOCUS_GLOW_DURATION).ease(ease_in_out),
             window,
             cx,
         );
         // The find bar takes this corner while it is open.
-        let label = {
+        let (label, searching) = {
             let view = view.read(cx);
-            view.label.clone().filter(|_| !view.is_searching())
+            (view.label.clone(), view.is_searching())
         };
+        let label = label.filter(|_| !searching);
+        // Work under way is on the agent's own screen; the badge is for what waits.
+        let status = Self::pane_agent_status(view, cx)
+            .filter(|status| status.needs_attention() && !searching)
+            .map(|status| {
+                let slot = (ElementId::from(pane_id), "agent-status");
+                // Never built: the statuses above stand still.
+                let spinner = |_: &App| Icon::empty();
+                agent_status::icon(slot, status, spinner, window, cx).size(PANE_STATUS_ICON)
+            });
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         let muted = theme.muted_foreground;
@@ -147,6 +159,17 @@ impl TerminalPanel {
                             .text_xs()
                             .text_color(muted)
                             .child(label)
+                    }))
+                    // No listeners: a click on the badge goes to the terminal.
+                    .children(status.map(|status| {
+                        h_flex()
+                            .size(PANE_CLOSE_SLOT)
+                            .justify_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .child(status)
                     }))
                     // The button's place is kept, so the name does not move as it comes and
                     // goes. An invisible button must not catch clicks meant for the terminal.

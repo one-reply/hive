@@ -99,8 +99,9 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 # of the objc2 family already in the tree, without build scripts; cpal would bring bindgen.
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioRecorder", "AVAudioSettings"] }
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
-# The menu bar item: GPUI has no status item API. Already built with these classes for GPUI.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSButton", "NSControl", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace", "NSRunningApplication"] }
+# The menu bar item and the Dock badge: GPUI has no API for either. GPUI builds the crate
+# already; NSDockTile adds one class to it.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSDockTile", "NSImage", "NSMenu", "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWorkspace", "NSRunningApplication"] }
 
 # The executable ships without its symbol table (12 MB); `hive.dSYM`, kept beside each release
 # archive, symbolicates crash reports.

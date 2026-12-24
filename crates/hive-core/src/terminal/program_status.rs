@@ -181,11 +181,30 @@ impl ProgramStatus {
         let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
     }
+
+    /// Queues what `output`, a captured piece of a program's output, reports: the PTY reader's
+    /// path without a PTY, so a test can replay a real sample.
+    #[cfg(any(test, all(feature = "desktop", feature = "test-support")))]
+    pub fn replay(&self, output: &[u8]) {
+        Scanner::default().feed(output, |signal| {
+            if let Signal::Report(state) = signal {
+                self.push(state);
+            }
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex 0.180.0 in a Hive pane, captured on 2026-12-24: the raw output around each of its
+    /// reports, 160 bytes before and 48 after. Two turns that ran to their end, the second with
+    /// the pane out of focus (hence the bell next to its `done`), then `/quit`.
+    const CODEX_TURNS: &[u8] = include_bytes!("fixtures/codex-0.180-turns.bin");
+    /// The same Codex asked to run a command it needs permission for: the request, the user's
+    /// Esc on it, then a turn the user interrupts with Esc, then `/quit`.
+    const CODEX_APPROVAL: &[u8] = include_bytes!("fixtures/codex-0.180-approval.bin");
 
     fn scan(chunks: &[&[u8]]) -> Vec<Signal> {
         let mut scanner = Scanner::default();
@@ -302,6 +321,47 @@ mod tests {
             scan(&[b"\x1b]7501;state=idle\x1b\x1b]7501;state=working\x07"]),
             vec![Signal::Report(ProgramState::Working)]
         );
+    }
+
+    /// The reports in `sample`, read in pieces of `chunk` bytes as a PTY hands them over.
+    fn replayed(sample: &[u8], chunk: usize) -> Vec<ProgramState> {
+        let status = ProgramStatus::default();
+        let mut scanner = Scanner::default();
+        for piece in sample.chunks(chunk) {
+            scanner.feed(piece, |signal| match signal {
+                Signal::Report(state) => status.push(state),
+                Signal::Query => panic!("Codex does not ask whether reports are understood"),
+            });
+        }
+        status.drain()
+    }
+
+    #[test]
+    fn codex_says_done_when_a_turn_runs_to_its_end() {
+        use ProgramState::{Clear, Done, Idle, Working};
+        // `idle` on start, on the first key of the next prompt and on `/quit`.
+        let turns = [Idle, Working, Done, Idle, Working, Done, Idle, Clear];
+        for chunk in [1, 7, 64, CODEX_TURNS.len()] {
+            assert_eq!(replayed(CODEX_TURNS, chunk), turns, "chunks of {chunk}");
+        }
+        let status = ProgramStatus::default();
+        status.replay(CODEX_TURNS);
+        assert_eq!(status.drain(), turns);
+    }
+
+    #[test]
+    fn codex_names_a_permission_request_and_goes_idle_when_the_user_stops_a_turn() {
+        use ProgramState::{Blocked, Clear, Idle, Working};
+        let asked = Blocked(Some(Blocker::Permission));
+        // Neither the refused command nor the interrupted turn ends in `done`.
+        let stopped = [Idle, Working, asked, Working, Idle, Working, Idle, Clear];
+        for chunk in [1, 7, 64, CODEX_APPROVAL.len()] {
+            assert_eq!(
+                replayed(CODEX_APPROVAL, chunk),
+                stopped,
+                "chunks of {chunk}"
+            );
+        }
     }
 
     #[test]

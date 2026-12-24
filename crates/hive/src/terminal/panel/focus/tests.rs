@@ -88,6 +88,8 @@ fn open_tab(
                 split_sizes: HashMap::new(),
                 split_states: HashMap::new(),
                 reveal,
+                // No application state here, hence no agents to watch.
+                _agents: gpui_kit::Subscription::new(|| {}),
             };
             for view in &views {
                 panel.watch_pane(view, window, cx);

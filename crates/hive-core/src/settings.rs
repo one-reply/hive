@@ -159,8 +159,10 @@ pub struct Settings {
     /// In terminals, Option with a key sends that key after ESC (Meta) instead of the
     /// character macOS puts on the combination.
     pub option_as_meta: bool,
-    /// Post a system notification when an agent needs input or approval, finishes or fails.
+    /// Post a system notification when an agent needs input or approval, or its turn fails.
     pub agent_notifications: bool,
+    /// Play the system alert sound with the same news.
+    pub agent_sound: bool,
     /// Hold an idle-sleep assertion while any agent is working, so a long turn is not cut off
     /// by the Mac going to sleep. The display can still sleep.
     pub keep_awake_while_agents_work: bool,
@@ -200,6 +202,7 @@ impl Default for Settings {
             confirm_close_running_agent: true,
             option_as_meta: false,
             agent_notifications: true,
+            agent_sound: false,
             keep_awake_while_agents_work: true,
             background_fetch: true,
             ui_font_size: UI_FONT_SIZE_DEFAULT,
@@ -558,6 +561,17 @@ mod tests {
         let saved = serde_json::to_string(&settings).expect("serializable");
         let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
         assert!(!reloaded.agent_notifications);
+    }
+
+    #[test]
+    fn agent_sound_is_off_for_older_state_and_round_trips() {
+        let settings: Settings = serde_json::from_str("{}").expect("valid json");
+        assert!(!settings.agent_sound);
+        let settings: Settings =
+            serde_json::from_str(r#"{"agent_sound":true}"#).expect("valid json");
+        let saved = serde_json::to_string(&settings).expect("serializable");
+        let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
+        assert!(reloaded.agent_sound);
     }
 
     #[test]

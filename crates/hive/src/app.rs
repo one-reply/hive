@@ -21,6 +21,7 @@ pub struct AppState {
     pub(crate) git_hosting: Entity<crate::state::git_hosting::GitHosting>,
     pub(crate) agents: Entity<Agents>,
     pub(crate) pipelines: Entity<crate::state::pipelines::Pipelines>,
+    pub(crate) attention: Entity<crate::state::attention_queue::AttentionQueue>,
     pub(crate) git: Entity<Git>,
     pub(crate) ports: Entity<crate::state::ports::Ports>,
     pub(crate) remote_changes: Entity<crate::state::remote_changes::RemoteChanges>,
@@ -36,6 +37,7 @@ pub struct AppState {
     _frame_recovery: Task<()>,
     _status_menu: (Task<()>, [Subscription; 2]),
     _dictation_overlay: Subscription,
+    _dock_badge: Subscription,
 }
 
 impl Global for AppState {}
@@ -60,6 +62,12 @@ impl AppState {
         let agents = cx.new(|cx| Agents::new(endpoint, cx));
         let pipelines =
             cx.new(|cx| crate::state::pipelines::Pipelines::new(store.clone(), &agents, cx));
+        let attention = cx
+            .new(|cx| crate::state::attention_queue::AttentionQueue::new(&agents, &pipelines, cx));
+        // The Dock icon says how many wait while Hive is behind other windows.
+        let dock_badge = cx.observe(&attention, |queue, cx| {
+            crate::notify::set_dock_badge(queue.read(cx).count())
+        });
         let git = cx.new(|cx| Git::new(projects.clone(), cx));
         let documents =
             cx.new(|cx| crate::state::documents::Documents::new(store.clone(), recovery, cx));
@@ -140,6 +148,7 @@ impl AppState {
             git_hosting,
             agents,
             pipelines,
+            attention,
             git,
             documents,
             terminals: Arc::default(),
@@ -153,6 +162,7 @@ impl AppState {
             _frame_recovery: frame_recovery,
             _status_menu: status_menu,
             _dictation_overlay: dictation_overlay,
+            _dock_badge: dock_badge,
         });
     }
 

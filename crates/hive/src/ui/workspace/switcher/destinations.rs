@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::attention::Attention;
 use crate::state::agents::AgentSession;
+use crate::state::attention_queue::Waiter;
 
 /// Where choosing a row goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,17 @@ pub(super) enum Target {
     },
     Session(EntityId),
     Pipeline(u64),
+}
+
+impl Target {
+    /// Who waits behind an attention row.
+    fn waiter(&self) -> Option<Waiter> {
+        match self {
+            Target::Session(session) => Some(Waiter::Session(*session)),
+            Target::Pipeline(run) => Some(Waiter::Run(*run)),
+            Target::Workspace { .. } => None,
+        }
+    }
 }
 
 /// What a row shows; the view picks icons and colors from it.
@@ -66,25 +78,17 @@ pub(super) struct Row {
     search: String,
 }
 
-pub(super) fn attention_section(mut rows: Vec<Row>) -> Section {
-    rows.sort_by_key(|row| !row.requires_action());
+/// The attention list in the order of the queue; `place` is a waiter's place in it. A row
+/// the queue has not caught up with yet goes last until it does.
+pub(super) fn attention_section(
+    mut rows: Vec<Row>,
+    place: impl Fn(Waiter) -> Option<usize>,
+) -> Section {
+    rows.sort_by_key(|row| row.target.waiter().and_then(&place).unwrap_or(usize::MAX));
     Section { header: None, rows }
 }
 
 impl Row {
-    fn requires_action(&self) -> bool {
-        let status = match &self.look {
-            Look::PipelineGate { .. } => return true,
-            Look::PipelineAgent { status, .. } => *status,
-            Look::Attention(attention) => attention.status,
-            _ => return false,
-        };
-        matches!(
-            status,
-            AgentStatus::WaitingInput | AgentStatus::WaitingApproval | AgentStatus::Failed
-        )
-    }
-
     fn new(look: Look, target: Target, label: String, words: &[&str]) -> Self {
         Self {
             look,
@@ -538,7 +542,7 @@ mod tests {
     }
 
     #[test]
-    fn actionable_reports_precede_finishes_and_selection_follows_the_target() {
+    fn attention_rows_follow_the_queue_and_selection_follows_the_target() {
         use super::super::attention_selection;
         let project = project(checkouts());
         let ordinary = |id, status| {
@@ -555,17 +559,24 @@ mod tests {
             gate_row(3, "omna-app", "Approve plan"),
             ordinary(5, AgentStatus::WaitingInput),
         ];
-        let section = attention_section(rows);
+        // The queue, longest wait first; it has not caught up with session 5 yet.
+        let queue = [
+            Waiter::Run(3),
+            Waiter::Session(EntityId::from(4)),
+            Waiter::Session(EntityId::from(2)),
+            Waiter::Session(EntityId::from(1)),
+        ];
+        let section = attention_section(rows, |waiter| queue.iter().position(|w| *w == waiter));
         let targets: Vec<_> = section.rows.iter().map(|row| row.target.clone()).collect();
         let session = |id: u64| Target::Session(EntityId::from(id));
         assert_eq!(
             targets,
             [
-                session(2),
-                session(4),
                 Target::Pipeline(3),
-                session(5),
-                session(1)
+                session(4),
+                session(2),
+                session(1),
+                session(5)
             ]
         );
         let sections = filter(vec![section], "omna");
@@ -573,7 +584,7 @@ mod tests {
             attention_selection(&sections, Some(&session(1)))
                 .unwrap()
                 .row,
-            4
+            3
         );
         assert_eq!(
             attention_selection(&sections, Some(&session(9)))

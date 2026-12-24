@@ -31,8 +31,8 @@ use crate::ui::git_panel::{
 use crate::ui::settings::OpenSettings;
 use crate::ui::workspace::{
     GoToLastTab, GoToTab1, GoToTab2, GoToTab3, GoToTab4, GoToTab5, GoToTab6, GoToTab7, GoToTab8,
-    NewTerminal, NextTab, OpenHistory, PreviousTab, QuickSwitch, ShowFilesPanel, ShowGitPanel,
-    ToggleGitPanel, TogglePipelines, ToggleSidebar,
+    NewTerminal, NextTab, NextWaiting, OpenHistory, PreviousTab, QuickSwitch, ShowAttention,
+    ShowFilesPanel, ShowGitPanel, ToggleGitPanel, TogglePipelines, ToggleSidebar,
 };
 
 /// Key context of window-wide shortcuts: the main window's root.
@@ -557,6 +557,20 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         category: Category::Workspace,
         context: CONTEXT,
         action: || Box::new(OpenHistory),
+    },
+    Shortcut {
+        label: "Needs attention",
+        default: "cmd-shift-a",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(ShowAttention),
+    },
+    Shortcut {
+        label: "Next waiting agent",
+        default: "cmd-j",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(NextWaiting),
     },
     Shortcut {
         label: "Split terminal right",

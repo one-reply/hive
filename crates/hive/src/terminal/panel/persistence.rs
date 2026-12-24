@@ -100,6 +100,7 @@ impl TerminalPanel {
                 split_states: HashMap::new(),
                 // The workspace focuses the tab it saved as focused; the rest stay put.
                 reveal: Reveal::Unprompted,
+                _agents: Self::watch_agents(cx),
             };
             for view in views {
                 panel.watch_pane(&view, window, cx);

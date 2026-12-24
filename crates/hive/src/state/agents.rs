@@ -966,7 +966,8 @@ fn reported_unseen(reported_at: Option<Instant>, unsighted_at: Option<Instant>) 
 /// idle such a step looks busy until its time budget runs out. The turn counts as over once
 /// the agent has been `working` since it appeared (an earlier `idle` is its start) and has
 /// then stayed `idle` with a silent terminal for [`TURN_END_GRACE`]. Outside a pipeline
-/// nothing is owed, and idle stays idle.
+/// nothing is owed, and idle stays idle: Codex 0.180 says `done` itself when a turn runs to
+/// its end, and its `idle` after work is a turn the user stopped.
 fn ended_turn(
     step: bool,
     kind: Option<AgentKind>,
@@ -1175,6 +1176,86 @@ mod tests {
                 agents.recipient(id).status
             })
         }
+
+        /// The agent prints `output`, a captured piece of what a real one printed, and Hive
+        /// collects its reports; returns the agent's status.
+        fn replay(&self, output: &[u8], cx: &mut gpui::TestAppContext) -> Option<AgentStatus> {
+            let id = self.session.entity_id();
+            self.session.read_with(cx, |session, _| {
+                session.terminal().unwrap().program_status().replay(output)
+            });
+            self.agents.update(cx, |agents, cx| {
+                agents.refresh_reports(cx);
+                agents.recipient(id).status
+            })
+        }
+
+        /// Whether the agent's last news is still waiting for the user to look.
+        fn unread(&self, cx: &mut gpui::TestAppContext) -> bool {
+            let id = self.session.entity_id();
+            self.agents.read_with(cx, |agents, _| {
+                agents.watched.iter().any(|w| w.id == id && w.unread)
+            })
+        }
+    }
+
+    /// Codex 0.180.0's output around its reports, captured in a Hive pane; `hive-core`'s
+    /// `program_status` tests say what each sample holds.
+    const CODEX_TURNS: &[u8] =
+        include_bytes!("../../../hive-core/src/terminal/fixtures/codex-0.180-turns.bin");
+    const CODEX_APPROVAL: &[u8] =
+        include_bytes!("../../../hive-core/src/terminal/fixtures/codex-0.180-approval.bin");
+
+    /// Where the first `report` sits in `sample`.
+    fn report_span(sample: &[u8], report: &str) -> std::ops::Range<usize> {
+        let report = format!("\x1b]7501;{report}\x1b\\");
+        let start = sample
+            .windows(report.len())
+            .position(|window| window == report.as_bytes())
+            .expect("the sample holds the report");
+        start..start + report.len()
+    }
+
+    #[gpui::test]
+    fn a_codex_turn_that_ran_to_its_end_in_an_ordinary_pane_waits_for_the_user(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::Done;
+        let pane = Pane::new(AgentKind::Codex, false, cx);
+        let done = report_span(CODEX_TURNS, "state=done:app=codex");
+        let (first_turn, rest) = CODEX_TURNS.split_at(done.end);
+        assert_eq!(pane.replay(first_turn, cx), Some(Done));
+        assert!(pane.unread(cx));
+        assert_eq!(*pane.attention.borrow(), [Done]);
+
+        // The first key of the next prompt is the user looking; the second turn ends like the
+        // first, and `/quit` withdraws the status.
+        assert_eq!(pane.replay(rest, cx), None);
+        assert!(!pane.unread(cx));
+        assert_eq!(*pane.attention.borrow(), [Done, Done]);
+    }
+
+    #[gpui::test]
+    fn a_codex_permission_request_is_news_and_a_turn_the_user_stopped_is_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::{Idle, WaitingApproval};
+        let pane = Pane::new(AgentKind::Codex, false, cx);
+        let asked = report_span(CODEX_APPROVAL, "state=blocked:app=codex:kind=permission");
+        let quit = report_span(CODEX_APPROVAL, "state=clear");
+        assert_eq!(
+            pane.replay(&CODEX_APPROVAL[..asked.end], cx),
+            Some(WaitingApproval)
+        );
+        assert!(pane.unread(cx));
+
+        // Esc on the request, then Esc in the middle of the next turn: both end in `idle`.
+        let (stopped, quit) = CODEX_APPROVAL[asked.end..].split_at(quit.start - asked.end);
+        assert_eq!(pane.replay(stopped, cx), Some(Idle));
+        assert_eq!(pane.poll(TURN_END_GRACE, cx), Some(Idle));
+        assert!(!pane.unread(cx));
+        assert_eq!(pane.replay(quit, cx), None);
+        assert_eq!(*pane.attention.borrow(), [WaitingApproval]);
     }
 
     #[gpui::test]

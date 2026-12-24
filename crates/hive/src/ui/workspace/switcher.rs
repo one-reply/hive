@@ -73,7 +73,8 @@ fn workspace_sections(cx: &App) -> Vec<Section> {
     sections
 }
 
-/// Unread agent reports, then pipeline agents and gates waiting for the user.
+/// Unread agent reports, pipeline agents and gates waiting for the user, in the order of the
+/// attention queue.
 fn attention_sections(cx: &App) -> Vec<Section> {
     let app = AppState::get(cx);
     let agents = app.agents.read(cx);
@@ -110,7 +111,10 @@ fn attention_sections(cx: &App) -> Vec<Section> {
             ));
         }
     }
-    vec![destinations::attention_section(rows)]
+    let queue = app.attention.read(cx);
+    vec![destinations::attention_section(rows, |waiter| {
+        queue.position(waiter)
+    })]
 }
 
 fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
@@ -288,6 +292,12 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
     let pipeline_subscription = window.observe(&pipelines, cx, move |_, window, cx| {
         refresh_list(&weak, window, cx);
     });
+    // The queue orders the attention list and settles after the agents it reads.
+    let queue = AppState::get(cx).attention.clone();
+    let weak = list.downgrade();
+    let queue_subscription = window.observe(&queue, cx, move |_, window, cx| {
+        refresh_list(&weak, window, cx);
+    });
     let initial_focus = Cell::new(true);
     window.open_dialog(cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
@@ -296,7 +306,7 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
                 list.update(cx, |list, cx| list.focus(window, cx))
             });
         }
-        let _keep_alive = (&subscription, &pipeline_subscription);
+        let _keep_alive = (&subscription, &pipeline_subscription, &queue_subscription);
         dialog
             .title(if attention {
                 "Needs attention"

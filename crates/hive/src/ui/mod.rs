@@ -1,6 +1,7 @@
 //! GPUI views. Each view observes only the state entity it renders.
 
 pub(crate) mod agent_logo;
+pub(crate) mod agent_status;
 pub mod app_menu;
 pub(crate) mod code_reference;
 pub(crate) mod conflict_panel;

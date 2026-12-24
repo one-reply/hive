@@ -18,9 +18,11 @@ use gpui_kit::*;
 use super::pane_tree::{Direction, PaneTree};
 use super::view::{TerminalView, TerminalViewEvent};
 use crate::app::AppState;
+use crate::ui::agent_status;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::keymap;
 use crate::ui::workspace::{NewTerminal, OpenHistory, right_sidebar_toggle};
+use hive_core::agent::AgentStatus;
 use hive_core::host::Host;
 
 actions!(
@@ -66,6 +68,9 @@ const PANE_CLOSE_INSET: Pixels = px(6.);
 const PANE_CLOSE_SLOT: Pixels = px(22.);
 /// A longer pane name is cut short.
 const PANE_LABEL_WIDTH: Pixels = px(160.);
+/// The icon in the status badge of a pane's agent. The badge is the size of the close button's
+/// box and stands left of it, so hovering the pane moves neither.
+const PANE_STATUS_ICON: Pixels = px(14.);
 /// The focused pane among several glows inward from its edges: this far, and this strong at
 /// the edge itself (a blurred inset shadow shows about half its color there).
 const FOCUS_GLOW_DEPTH: Pixels = px(4.);
@@ -92,6 +97,8 @@ pub struct TerminalPanel {
     /// Why this tab comes to the front the next time the dock displays it. Whoever opens a
     /// tab for the user says so here; it is spent on the first display.
     reveal: Reveal,
+    /// See [`Self::watch_agents`].
+    _agents: Subscription,
 }
 
 impl TerminalPanel {
@@ -152,10 +159,17 @@ impl TerminalPanel {
                 split_sizes: HashMap::new(),
                 split_states: HashMap::new(),
                 reveal,
+                _agents: Self::watch_agents(cx),
             };
             this.watch_pane(&view, window, cx);
             this
         })
+    }
+
+    /// The agents' statuses changed: the tiles' badges and the tab's icon show them.
+    fn watch_agents(cx: &mut Context<Self>) -> Subscription {
+        let agents = AppState::get(cx).agents.clone();
+        cx.observe(&agents, |this: &mut Self, _, cx| this.notify_group(cx))
     }
 
     fn watch_pane(
@@ -211,6 +225,22 @@ impl TerminalPanel {
         ];
         self.pane_subscriptions
             .insert(view.entity_id(), subscriptions);
+    }
+
+    /// The status of the agent in pane `view`, as the last poll saw it.
+    fn pane_agent_status(view: &Entity<TerminalView>, cx: &App) -> Option<AgentStatus> {
+        let session = view.read(cx).session().entity_id();
+        let agents = AppState::get(cx).agents.read(cx);
+        agents.agent(session).map(|agent| agent.status)
+    }
+
+    /// The status that speaks for the agents in this tab's panes, which its tab shows;
+    /// idle when no pane runs one.
+    pub(crate) fn agent_status(&self, cx: &App) -> AgentStatus {
+        let mut statuses = Vec::new();
+        self.panes
+            .for_each(&mut |view| statuses.extend(Self::pane_agent_status(view, cx)));
+        agent_status::foremost(statuses)
     }
 
     pub fn cwd(&self, cx: &App) -> Option<PathBuf> {
