@@ -120,26 +120,43 @@ fn a_newer_link_replaces_what_hive_filled_and_nothing_the_user_wrote() {
 }
 
 #[test]
-fn only_a_changed_default_configures_the_launch() {
+fn only_a_task_or_a_changed_default_configures_the_launch() {
     let default = Some(CLI_DEFAULT.to_owned());
     assert_eq!(PermissionMode::CliDefault.label(), CLI_DEFAULT);
+    let none = String::new;
     assert!(matches!(
-        launch_for(AgentKind::ClaudeCode, default.clone(), default.clone()),
+        launch_for(
+            AgentKind::ClaudeCode,
+            default.clone(),
+            default.clone(),
+            none()
+        ),
         Launch::New(AgentKind::ClaudeCode)
     ));
-    let Launch::Configured(profile) = launch_for(
+    let Launch::Configured { profile, task, .. } = launch_for(
         AgentKind::Codex,
         Some("gpt-6-codex".into()),
         Some(PermissionMode::Plan.label().into()),
+        none(),
     ) else {
         panic!("a chosen model and mode configure the launch");
     };
     assert_eq!(profile.agent, AgentKind::Codex);
     assert_eq!(profile.model, "gpt-6-codex");
     assert_eq!(profile.mode, Some(PermissionMode::Plan));
+    assert_eq!(task, "");
     // OpenCode's full screen takes neither, whatever a stale list still says.
     assert!(matches!(
-        launch_for(AgentKind::OpenCode, Some("a/b".into()), None),
+        launch_for(AgentKind::OpenCode, Some("a/b".into()), None, none()),
         Launch::New(AgentKind::OpenCode)
     ));
+    let Launch::Configured { profile, task, .. } = launch_for(
+        AgentKind::OpenCode,
+        Some("a/b".into()),
+        None,
+        "Fix it".into(),
+    ) else {
+        panic!("a task configures the launch");
+    };
+    assert_eq!((profile.model.as_str(), task.as_str()), ("", "Fix it"));
 }

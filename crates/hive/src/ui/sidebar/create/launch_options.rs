@@ -66,27 +66,39 @@ pub(super) fn selected(
     list.read(cx).selected_value().cloned()
 }
 
-/// [`Launch::New`] unless the user changed a default that `agent` lets them change.
-pub(super) fn launch_for(agent: AgentKind, model: Option<String>, mode: Option<String>) -> Launch {
+/// [`Launch::New`] unless the user gave `agent` a task, or changed a default it lets them change.
+pub(super) fn launch_for(
+    agent: AgentKind,
+    model: Option<String>,
+    mode: Option<String>,
+    task: String,
+) -> Launch {
+    // Lists left from another agent say nothing about one that takes neither.
+    let takes_options = !launch::session_modes(agent).is_empty();
     let model = model
-        .filter(|model| model != CLI_DEFAULT)
+        .filter(|model| takes_options && model != CLI_DEFAULT)
         .unwrap_or_default();
     let mode = mode
+        .filter(|_| takes_options)
         .and_then(|label| {
             PermissionMode::ALL
                 .into_iter()
                 .find(|mode| mode.label() == label)
         })
         .filter(|&mode| mode != PermissionMode::CliDefault);
-    if launch::session_modes(agent).is_empty() || (model.is_empty() && mode.is_none()) {
+    if model.is_empty() && mode.is_none() && task.is_empty() {
         return Launch::New(agent);
     }
-    Launch::Configured(Profile {
-        agent,
-        model,
-        effort: String::new(),
-        mode,
-    })
+    Launch::Configured {
+        profile: Profile {
+            agent,
+            model,
+            effort: String::new(),
+            mode,
+        },
+        task,
+        session: None,
+    }
 }
 
 impl CreateWorktree {

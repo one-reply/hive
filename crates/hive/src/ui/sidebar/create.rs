@@ -199,12 +199,15 @@ impl CreateWorktree {
         let name = self.name.read(cx).value().to_string();
         let origin = self.origin(cx);
         let agent = self.chosen_agent(cx);
-        let launch = agent
-            .map(|agent| launch_for(agent, selected(&self.model, cx), selected(&self.mode, cx)));
-        // The field is disabled for a plain terminal, so nothing in it is sent there.
-        let text = agent
-            .map(|_| self.task.read(cx).value().trim().to_owned())
-            .filter(|text| !text.is_empty());
+        // The task field is disabled for a plain terminal, so nothing in it is sent there.
+        let launch = agent.map(|agent| {
+            launch_for(
+                agent,
+                selected(&self.model, cx),
+                selected(&self.mode, cx),
+                self.task.read(cx).value().trim().to_owned(),
+            )
+        });
         self.busy = true;
         self.error = None;
         let created = self.projects.update(cx, |projects, cx| {
@@ -219,9 +222,10 @@ impl CreateWorktree {
                         window.close_dialog(cx);
                         let host = this.host.clone();
                         window.defer(cx, move |_, cx| {
-                            AppState::get(cx).agents.clone().update(cx, |agents, cx| {
-                                agents.start_with_task(host, path, launch, text, cx)
-                            });
+                            AppState::get(cx)
+                                .agents
+                                .clone()
+                                .update(cx, |agents, cx| agents.start(host, path, launch, cx));
                         });
                     }
                     Err(error) => {

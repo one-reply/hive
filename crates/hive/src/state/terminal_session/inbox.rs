@@ -9,7 +9,7 @@
 //! visibly changed the screen.
 use super::*;
 use crate::state::agents::Agents;
-use hive_core::agent::api::{ApiError, ErrorCode, WAIT_TIMEOUT};
+use hive_core::agent::api::{ApiError, ErrorCode};
 use hive_core::agent::{AgentKind, AgentStatus, ProcessTable};
 use hive_core::terminal::TermMode;
 use std::time::Instant;
@@ -89,32 +89,6 @@ impl TerminalSession {
     /// dialog, where Esc would answer for the user.
     pub(crate) fn interrupt(&mut self, cx: &mut Context<Self>) {
         self.enqueue_input(Input::Bytes(vec![0x1b]), cx);
-    }
-
-    /// Submits the task the user gave a new agent in the form that started it. It goes as
-    /// `hive agent start --prompt` does, without the envelope: it is the user's own message.
-    /// A task that cannot be delivered stays on the pane as a draft.
-    pub(crate) fn queue_task(&mut self, agent: AgentKind, task: String, cx: &mut Context<Self>) {
-        let session = cx.entity().downgrade();
-        let text = task.clone();
-        let done: Delivered = Box::new(move |result, cx| {
-            let Err(error) = result else {
-                return;
-            };
-            let reason = format!("The task was not sent. {}", error.message);
-            // A closed pane took its draft with it.
-            let _ = session.update(cx, |session, cx| {
-                session.keep_agent_draft(agent, task, reason, cx)
-            });
-        });
-        let message = Message {
-            agent,
-            text,
-            // A new worktree may first stop at a trust prompt only the user can answer.
-            deadline: Instant::now() + WAIT_TIMEOUT,
-            done,
-        };
-        self.queue_message(message, cx);
     }
 
     pub(crate) fn queue_message(&mut self, message: Message, cx: &mut Context<Self>) {
@@ -407,32 +381,6 @@ mod tests {
             awaiting_report: false,
             idle_since: exact.then(epoch),
         }
-    }
-
-    #[gpui_kit::test]
-    fn a_task_that_cannot_be_delivered_stays_on_the_pane_as_a_draft(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        use crate::state::terminal_session::{DraftStatus, TerminalSession};
-        use gpui_kit::AppContext as _;
-        use hive_core::agent::AgentKind;
-        use hive_core::terminal::{Terminal, TerminalSize};
-
-        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
-        let session = cx.new(|_| TerminalSession::for_test(terminal));
-        session.update(cx, |session, cx| {
-            session.queue_task(AgentKind::ClaudeCode, "Fix it".into(), cx);
-            session.fail_inbox(cx);
-        });
-        cx.run_until_parked();
-        session.read_with(cx, |session, _| {
-            let draft = session.agent_draft.as_ref().unwrap();
-            assert_eq!(draft.text.as_ref(), "Fix it");
-            assert!(matches!(
-                &draft.status,
-                DraftStatus::Waiting(reason) if reason.starts_with("The task was not sent.")
-            ));
-        });
     }
 
     #[test]

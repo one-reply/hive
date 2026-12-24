@@ -235,26 +235,25 @@ impl Workspace {
             }),
             cx.subscribe_in(&agents, window, |this, _, event, window, cx| match event {
                 AgentsEvent::Reveal(session) => this.reveal_session(*session, window, cx),
-                AgentsEvent::Launch(host, path, launch, task) => {
+                AgentsEvent::Launch(host, path, launch) => {
                     if let Some(project) = this.project_of(host, path, cx) {
                         this.shown = Some(project.clone());
                         this.restore_dock(window, cx);
-                        let session = this.center(&project, window, cx).open_agent(
+                        this.center(&project, window, cx).open_agent(
                             path,
                             launch.clone(),
                             window,
                             cx,
                         );
-                        let agent = launch.as_ref().map(hive_core::agent::launch::Launch::agent);
-                        if let (Some(agent), Some(task)) = (agent, task.clone()) {
-                            session.update(cx, |session, cx| session.queue_task(agent, task, cx));
-                        }
                         this.sync_active_worktrees(cx);
                         this.save_center(&project, window, cx);
                         cx.notify();
-                    } else if let Some(task) = task {
+                    } else if let Some(task) = launch
+                        .as_ref()
+                        .and_then(hive_core::agent::launch::Launch::task)
+                    {
                         // The worktree exists but no scan lists it yet: keep what was typed.
-                        cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
+                        cx.write_to_clipboard(ClipboardItem::new_string(task.to_owned()));
                         window.push_notification(
                             Notification::warning(
                                 "The new worktree is not listed yet, so its agent did not start. \

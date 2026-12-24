@@ -246,7 +246,8 @@ impl Projects {
                     async move {
                         if let Some(launch) = launch {
                             launch
-                                .check_executable(&project.host)
+                                .check_task()
+                                .and_then(|()| launch.check_executable(&project.host))
                                 .map_err(|error| error.to_string())?;
                         }
                         let created = match &origin {

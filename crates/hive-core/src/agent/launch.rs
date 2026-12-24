@@ -25,6 +25,10 @@ pub const AGENTS: [AgentKind; 4] = [
     AgentKind::Antigravity,
 ];
 
+/// The longest first task, in bytes. It travels as one argument, and encoded for SSH it must
+/// still fit the 128 KiB a Linux server accepts in one.
+pub const TASK_LIMIT: usize = 64 * 1024;
+
 /// OpenCode rejects `--session` values without this prefix.
 const OPENCODE_SESSION_PREFIX: &str = "ses_";
 static NEXT_OPENCODE_SESSION: AtomicU64 = AtomicU64::new(0);
@@ -102,8 +106,17 @@ pub(crate) fn new_opencode_session_id() -> String {
 pub enum Launch {
     /// Start a new conversation using the CLI's existing permissions and login.
     New(AgentKind),
-    /// Start a new conversation with the model and permission mode the user chose for it.
-    Configured(Profile),
+    /// Start a new conversation the user set up before it starts.
+    Configured {
+        /// The model and permission mode; an empty model and no mode keep the CLI's own.
+        profile: Profile,
+        /// The first task, empty for none. It is an argument of the launch, so each CLI holds
+        /// it behind its own trust and login prompts. Only this launch has it: what Hive
+        /// keeps to resume a conversation is the agent and the id.
+        task: String,
+        /// The id preallocated for OpenCode.
+        session: Option<ResumeSession>,
+    },
     /// Resume exactly this conversation, never the ambiguous last session.
     Resume(ResumeSession),
     /// A project-bound pipeline step with a role and a required typed handoff.
@@ -145,7 +158,7 @@ impl Launch {
         match self {
             Self::New(agent) => *agent,
             Self::Resume(session) => session.agent,
-            Self::Configured(profile) => profile.agent,
+            Self::Configured { profile, .. } => profile.agent,
             Self::Pipeline(spec) => spec.profile.agent,
         }
     }
@@ -157,6 +170,18 @@ impl Launch {
                 agent: AgentKind::OpenCode,
                 id: new_opencode_session_id(),
             }),
+            Self::Configured {
+                profile,
+                task,
+                session: None,
+            } if profile.agent == AgentKind::OpenCode => Self::Configured {
+                profile,
+                task,
+                session: Some(ResumeSession {
+                    agent: AgentKind::OpenCode,
+                    id: new_opencode_session_id(),
+                }),
+            },
             Self::Pipeline(mut spec)
                 if spec.profile.agent == AgentKind::OpenCode && spec.resume.is_none() =>
             {
@@ -172,9 +197,26 @@ impl Launch {
     /// The conversation this launch continues, when its id is known before it starts.
     pub fn session(&self) -> Option<&ResumeSession> {
         match self {
-            Self::New(_) | Self::Configured(_) => None,
+            Self::New(_) => None,
+            Self::Configured { session, .. } => session.as_ref(),
             Self::Resume(session) => Some(session),
             Self::Pipeline(spec) => spec.resume.as_ref(),
+        }
+    }
+    /// The first task this launch carries, for keeping it when the launch cannot happen.
+    pub fn task(&self) -> Option<&str> {
+        match self {
+            Self::Configured { task, .. } if !task.is_empty() => Some(task),
+            _ => None,
+        }
+    }
+    /// Refuse a task too long to hand to a CLI, before anything is created for it.
+    pub fn check_task(&self) -> Result<(), LaunchError> {
+        match self {
+            Self::Configured { task, .. } if task.len() > TASK_LIMIT => {
+                Err(LaunchError::TaskTooLong)
+            }
+            _ => Ok(()),
         }
     }
     /// Blocking: discover the binary before creating a worktree or starting a terminal.
@@ -234,9 +276,18 @@ impl Launch {
         args
     }
     fn arguments(&self, hook_settings: Option<&str>) -> Result<Vec<String>, LaunchError> {
+        self.check_task()?;
         let mut args = match self {
             Self::Pipeline(spec) => spec.arguments()?,
-            Self::Configured(profile) => pipeline::session_arguments(profile)?,
+            Self::Configured {
+                profile, session, ..
+            } => {
+                let mut args = pipeline::session_arguments(profile)?;
+                if let Some(session) = session {
+                    args.extend(["--session".into(), session.id.clone()]);
+                }
+                args
+            }
             _ => Vec::new(),
         };
         if let Self::Resume(session) = self {
@@ -265,7 +316,26 @@ impl Launch {
                 super::api::SYSTEM_PROMPT.into(),
             ]);
         }
+        if let Self::Configured { profile, task, .. } = self
+            && !task.trim_end().is_empty()
+        {
+            pipeline::push_prompt(&mut args, profile.agent, operand(task));
+        }
         Ok(args)
+    }
+}
+
+/// `task` as a text no CLI takes for a flag or for one of its own subcommands: a leading space
+/// makes it neither. `--` would not: Claude Code still runs `claude -- doctor`, and Hive adds
+/// flags after a launch's arguments, which `--` would turn into text.
+fn operand(task: &str) -> String {
+    let task = task.trim_end();
+    // Subcommands are single words; `/review` is a command the user means to run.
+    let one_word = !task.starts_with('/') && !task.contains(char::is_whitespace);
+    if task.starts_with('-') || one_word {
+        format!(" {task}")
+    } else {
+        task.to_owned()
     }
 }
 
@@ -281,6 +351,9 @@ pub enum LaunchError {
     /// The selected CLI is not installed in a supported executable location.
     #[error("{0} CLI not found. Install it, then try again.")]
     Missing(&'static str),
+    /// The first task does not fit one argument.
+    #[error("The task is over {} KB, too long to give the agent. Shorten it.", TASK_LIMIT / 1024)]
+    TaskTooLong,
     /// This agent does not support explicit interactive launches.
     #[error("Choose Claude Code, Codex, OpenCode, or Antigravity.")]
     Unsupported,
@@ -318,30 +391,46 @@ mod tests {
             Vec::<String>::new()
         );
     }
-    #[test]
-    fn a_chosen_model_and_mode_become_each_cli_flags_and_no_prompt() {
-        let configured = |agent, model: &str, mode| {
-            Launch::Configured(Profile {
+    fn configured(
+        agent: AgentKind,
+        model: &str,
+        mode: Option<PermissionMode>,
+        task: &str,
+    ) -> Launch {
+        Launch::Configured {
+            profile: Profile {
                 agent,
                 model: model.into(),
                 effort: String::new(),
                 mode,
-            })
-        };
+            },
+            task: task.into(),
+            session: None,
+        }
+    }
+
+    #[test]
+    fn a_chosen_model_and_mode_become_each_cli_flags() {
         assert_eq!(
             configured(
                 AgentKind::ClaudeCode,
                 "opus",
-                Some(PermissionMode::AcceptEdits)
+                Some(PermissionMode::AcceptEdits),
+                ""
             )
             .local_arguments(None)
             .unwrap(),
             ["--model", "opus", "--permission-mode", "acceptEdits"]
         );
         assert_eq!(
-            configured(AgentKind::Codex, "gpt-6-codex", Some(PermissionMode::Plan))
-                .local_arguments(None)
-                .unwrap(),
+            configured(
+                AgentKind::Codex,
+                "gpt-6-codex",
+                Some(PermissionMode::Plan),
+                ""
+            )
+            .local_arguments(None)
+            .unwrap(),
             [
                 "--model",
                 "gpt-6-codex",
@@ -351,7 +440,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            configured(AgentKind::Antigravity, "", Some(PermissionMode::Bypass))
+            configured(AgentKind::Antigravity, "", Some(PermissionMode::Bypass), "")
                 .local_arguments(None)
                 .unwrap(),
             ["--dangerously-skip-permissions"]
@@ -359,22 +448,137 @@ mod tests {
         // The CLI's own defaults add nothing, so this launches as `Launch::New` does.
         for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
             assert_eq!(
-                configured(agent, "", None).local_arguments(None).unwrap(),
+                configured(agent, "", None, "")
+                    .local_arguments(None)
+                    .unwrap(),
                 Launch::New(agent).local_arguments(None).unwrap()
             );
         }
         assert!(
-            configured(AgentKind::ClaudeCode, "--resume", None)
+            configured(AgentKind::ClaudeCode, "--resume", None, "")
                 .arguments(None)
                 .is_err()
         );
         // OpenCode's full screen takes neither, so a choice for it is refused, not dropped.
         assert!(session_modes(AgentKind::OpenCode).is_empty());
         assert!(
-            configured(AgentKind::OpenCode, "a/b", None)
+            configured(AgentKind::OpenCode, "a/b", None, "")
                 .arguments(None)
                 .is_err()
         );
+    }
+    #[test]
+    fn each_cli_gets_the_first_task_as_an_argument() {
+        let task = "Fix the build.\n\nKeep the tests.";
+        let args = |agent, mode| {
+            configured(agent, "", mode, task)
+                .with_known_session()
+                .local_arguments(Some("{}"))
+                .unwrap()
+        };
+        assert_eq!(
+            args(AgentKind::ClaudeCode, Some(PermissionMode::Plan)),
+            [
+                "--permission-mode",
+                "plan",
+                "--settings",
+                "{}",
+                "--append-system-prompt",
+                crate::agent::api::SYSTEM_PROMPT,
+                task
+            ]
+        );
+        assert_eq!(args(AgentKind::Codex, None), [task, "--no-daemon"]);
+        assert_eq!(
+            args(AgentKind::Antigravity, None),
+            ["--prompt-interactive", task]
+        );
+        let opencode = args(AgentKind::OpenCode, None);
+        assert_eq!(opencode[0], "--session");
+        assert!(opencode[1].starts_with(OPENCODE_SESSION_PREFIX));
+        assert_eq!(opencode[2..], ["--prompt", task, "--standalone"]);
+    }
+    #[test]
+    fn a_task_is_never_read_as_a_flag_or_a_subcommand() {
+        for (task, argument) in [
+            (
+                "--dangerously-skip-permissions",
+                " --dangerously-skip-permissions",
+            ),
+            ("- one\n- two\n", " - one\n- two"),
+            ("doctor", " doctor"),
+            ("/review", "/review"),
+            ("run the doctor", "run the doctor"),
+        ] {
+            let args = configured(AgentKind::ClaudeCode, "", None, task)
+                .arguments(None)
+                .unwrap();
+            assert_eq!(args, [argument], "{task:?}");
+        }
+        let long = "a ".repeat(TASK_LIMIT / 2 + 1);
+        assert!(matches!(
+            configured(AgentKind::ClaudeCode, "", None, &long).check_task(),
+            Err(LaunchError::TaskTooLong)
+        ));
+    }
+    #[test]
+    fn no_resume_sends_the_first_task_again() {
+        for agent in AGENTS {
+            let launch = configured(agent, "", None, "Fix the build").with_known_session();
+            // A saved pane holds OpenCode's preallocated id, or the one an agent reports later.
+            let kept = launch
+                .session()
+                .cloned()
+                .unwrap_or_else(|| ResumeSession::new(agent, "ses_reported").unwrap());
+            let saved = serde_json::to_string(&kept).unwrap();
+            assert_eq!(launch.task(), Some("Fix the build"));
+            assert!(!saved.contains("Fix the build"), "{agent:?}: {saved}");
+            let resumed = Launch::Resume(serde_json::from_str(&saved).unwrap())
+                .local_arguments(None)
+                .unwrap();
+            assert!(
+                !resumed.iter().any(|arg| arg.contains("Fix the build")
+                    || arg == "--prompt"
+                    || arg == "--prompt-interactive"),
+                "{agent:?}: {resumed:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_task_reaches_a_remote_cli_as_one_unchanged_argument() {
+        let task = "it's \"quoted\", $HOME `id` $(id) \\n ! *\n## Кроки\n- one";
+        let args = configured(AgentKind::ClaudeCode, "", None, task)
+            .arguments(None)
+            .unwrap();
+        // As `remote::pty::start` writes each argument into its login command.
+        let words: Vec<_> = args
+            .iter()
+            .map(|arg| crate::remote::pty::word(arg))
+            .collect();
+        let script = format!("printf '%s\\0' {}", words.join(" "));
+        let host = Host::Ssh {
+            target: "fixture".into(),
+        };
+        let command = host.login_command(&script, None);
+        let home = std::env::temp_dir().join(format!("hive-task-ssh-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        for shell in ["/bin/sh", "/bin/zsh", "/bin/csh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let output = crate::host::as_login_shell(&command, Path::new(shell), &home)
+                .output()
+                .unwrap();
+            let stdout = crate::host::preamble::strip(&output.stdout).unwrap();
+            assert_eq!(stdout, format!("{task}\0").as_bytes(), "{shell}");
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+
+        // Re-quoted by every layer, a newline alone would cost hundreds of bytes.
+        let longest = format!("{}end", "it's\n".repeat((TASK_LIMIT - 3) / 5));
+        let command = host.login_command(&crate::remote::pty::word(&longest), None);
+        let line = command.get_args().last().unwrap().len();
+        assert!(line < 128 * 1024, "{line}");
     }
     #[test]
     fn resume_is_exact_and_does_not_change_permissions() {

@@ -59,24 +59,6 @@ impl TerminalSession {
         );
     }
 
-    /// Keeps `text` for the user to insert, saying why it did not reach the agent. Nothing is
-    /// typed until they ask: part of it may already sit in the prompt.
-    pub(crate) fn keep_agent_draft(
-        &mut self,
-        agent: AgentKind,
-        text: String,
-        reason: String,
-        cx: &mut Context<Self>,
-    ) {
-        self.draft_task = None;
-        self.agent_draft = Some(AgentDraft {
-            agent,
-            text: text.into(),
-            status: DraftStatus::Waiting(reason.into()),
-        });
-        cx.notify();
-    }
-
     pub(crate) fn dismiss_agent_draft(&mut self, cx: &mut Context<Self>) {
         self.draft_task = None;
         self.agent_draft = None;

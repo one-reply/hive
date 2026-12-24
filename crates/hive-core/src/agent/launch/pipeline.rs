@@ -93,14 +93,26 @@ pub fn session_modes(agent: AgentKind) -> Vec<PermissionMode> {
 /// The flags that start a new interactive session with the user's model and mode.
 pub(super) fn session_arguments(profile: &Profile) -> Result<Vec<String>, LaunchError> {
     validate_pipeline_profile(profile)?;
-    if session_modes(profile.agent).is_empty() {
+    let mode = profile.mode.unwrap_or(PermissionMode::CliDefault);
+    // A CLI that takes neither is still started with a task.
+    let chosen = !profile.model.is_empty() || mode != PermissionMode::CliDefault;
+    if chosen && session_modes(profile.agent).is_empty() {
         return Err(LaunchError::Unsupported);
     }
-    let mode = profile.mode.unwrap_or(PermissionMode::CliDefault);
     let flags = mode_arguments(profile.agent, mode).ok_or(LaunchError::Unsupported)?;
     let mut args = model_arguments(profile);
     args.extend(flags.iter().map(|flag| (*flag).to_owned()));
     Ok(args)
+}
+
+/// A first prompt as each CLI takes one and submits it itself.
+pub(super) fn push_prompt(args: &mut Vec<String>, agent: AgentKind, prompt: String) {
+    match agent {
+        AgentKind::OpenCode => args.push("--prompt".into()),
+        AgentKind::Antigravity => args.push("--prompt-interactive".into()),
+        _ => {}
+    }
+    args.push(prompt);
 }
 
 /// The model and reasoning effort as the profile's CLI spells them.
@@ -270,12 +282,7 @@ impl PipelineLaunch {
                 prompt.push_str(&directory.display().to_string());
             }
             prompt.push_str(&format!("\nFinish this step by calling the Hive report tool with ticket {ticket} and your typed result, or run hive agent report '{ticket}' '<result JSON>'. No step advances until Hive acknowledges your report."));
-            match agent {
-                AgentKind::OpenCode => args.push("--prompt".into()),
-                AgentKind::Antigravity => args.push("--prompt-interactive".into()),
-                _ => {}
-            }
-            args.push(prompt);
+            push_prompt(&mut args, agent, prompt);
         }
         args.extend(folders);
         Ok(args)
