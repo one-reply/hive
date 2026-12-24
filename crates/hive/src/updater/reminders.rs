@@ -1,4 +1,4 @@
-//! Sparkle's gentle-reminder delegate; Cocoa callbacks never borrow GPUI entities.
+//! Sparkle's updater and gentle-reminder delegate; Cocoa callbacks never borrow GPUI entities.
 
 use async_channel::Sender;
 use objc2::rc::Retained;
@@ -9,11 +9,19 @@ use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString};
 const NO_UPDATE_ERROR: isize = 1001;
 const INSTALLATION_CANCELED_ERROR: isize = 4007;
 
+/// What Sparkle tells the app, in order.
+pub(crate) enum Notice {
+    /// The version to remind about, or none.
+    Reminder(Option<String>),
+    /// The update session ended in an error or a cancellation, downloaded update and all.
+    Aborted,
+}
+
 define_class!(
     // NSObject imposes no subclassing requirements. Sparkle weakly references this delegate.
     #[unsafe(super = NSObject)]
     #[thread_kind = MainThreadOnly]
-    #[ivars = Sender<Option<String>>]
+    #[ivars = Sender<Notice>]
     #[name = "HiveUpdateReminders"]
     pub(super) struct Reminders;
 
@@ -53,28 +61,36 @@ define_class!(
             self.publish(None);
         }
 
+        // Sparkle calls this just before its installer asks Hive to quit.
+        #[unsafe(method(updaterWillRelaunchApplication:))]
+        fn will_relaunch(&self, _updater: &AnyObject) {
+            crate::quit::expect_update(true);
+        }
+
         #[unsafe(method(updater:didAbortWithError:))]
         fn aborted(&self, _updater: &AnyObject, error: &NSError) {
             if !matches!(error.code(), NO_UPDATE_ERROR | INSTALLATION_CANCELED_ERROR) {
                 tracing::warn!(code = error.code(), error = %error.localizedDescription(), "update check failed");
             }
-            self.publish(None);
+            crate::quit::expect_update(false);
+            self.send(Notice::Aborted);
         }
     }
 );
 
 impl Reminders {
-    pub(super) fn new(
-        sender: Sender<Option<String>>,
-        main_thread: MainThreadMarker,
-    ) -> Retained<Self> {
+    pub(super) fn new(sender: Sender<Notice>, main_thread: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(main_thread).set_ivars(sender);
         // NSObject's initializer returns the retained instance with our Rust ivars intact.
         unsafe { msg_send![super(this), init] }
     }
 
     fn publish(&self, version: Option<String>) {
-        // Only the latest reminder matters; a closed receiver means the application is exiting.
-        let _ = self.ivars().force_send(version);
+        self.send(Notice::Reminder(version));
+    }
+
+    fn send(&self, notice: Notice) {
+        // The channel is unbounded: a closed receiver means the application is exiting.
+        let _ = self.ivars().try_send(notice);
     }
 }

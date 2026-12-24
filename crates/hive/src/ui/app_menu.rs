@@ -51,6 +51,12 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &About, cx| show_about(cx));
     cx.on_action(|_: &CheckForUpdates, cx| {
+        // Sparkle's own way back to a downloaded update would ask without the answer that
+        // waits for the agents, so Hive asks that question itself.
+        if crate::ui::workspace::exit_guard::asks_about_update(cx) {
+            with_dialog_window(cx, crate::ui::workspace::exit_guard::install_update);
+            return;
+        }
         let result = AppState::get(cx)
             .updates
             .read(cx)
@@ -154,9 +160,9 @@ fn show_about(cx: &mut App) {
     show_alert("Hive", detail, cx);
 }
 
-/// Shows an alert on the active window, or on any open one, opening the main window when none
-/// is left. Deferred for the reason `with_active_window` gives.
-fn show_alert(message: &'static str, detail: String, cx: &mut App) {
+/// Brings forward the active window, or any open one, opening the main window when none is
+/// left, and runs `act` in it. Deferred for the reason `with_active_window` gives.
+fn with_dialog_window(cx: &mut App, act: impl FnOnce(&mut Window, &mut App) + 'static) {
     cx.defer(move |cx| {
         if crate::dialog_window(cx).is_none() {
             crate::open_main_window(cx);
@@ -164,15 +170,22 @@ fn show_alert(message: &'static str, detail: String, cx: &mut App) {
         let Some(handle) = crate::dialog_window(cx) else {
             return;
         };
-        let answer = handle.update(cx, |_, window, cx| {
+        let result = handle.update(cx, |_, window, cx| {
             window.activate_window();
-            window.prompt(PromptLevel::Info, message, Some(&detail), &["OK"], cx)
+            act(window, cx)
         });
-        match answer {
-            // Awaited so the alert isn't torn down with its dropped receiver.
-            Ok(answer) => cx.foreground_executor().spawn(answer).detach(),
-            Err(err) => tracing::warn!(%err, "failed to show the app alert"),
+        if let Err(err) = result {
+            tracing::warn!(%err, "failed to act on a window");
         }
+    });
+}
+
+/// Shows an alert on the window [`with_dialog_window`] picks.
+fn show_alert(message: &'static str, detail: String, cx: &mut App) {
+    with_dialog_window(cx, move |window, cx| {
+        let answer = window.prompt(PromptLevel::Info, message, Some(&detail), &["OK"], cx);
+        // Awaited so the alert isn't torn down with its dropped receiver.
+        cx.foreground_executor().spawn(answer).detach();
     });
 }
 
