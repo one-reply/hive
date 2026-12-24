@@ -83,6 +83,21 @@ impl fmt::Display for Id {
     }
 }
 
+/// `text` as one word of the script `sh` runs. An agent's task travels as base64: every SSH
+/// layer quotes the line again, which multiplies quotes and newlines past what a server takes.
+pub(crate) fn word(text: &str) -> String {
+    use base64::Engine as _;
+    // `$(..)` drops trailing newlines, so a text ending in one is quoted as it is.
+    if text.ends_with('\n') || !text.contains(['\n', '\'', '\\', '!']) {
+        return crate::host::quote(text);
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+    format!(
+        "\"$(printf %s {} | base64 -d)\"",
+        crate::host::quote(&encoded)
+    )
+}
+
 const HELPER: &str = concat!(
     "exec \"$HOME/.hive/bin/hive-remote-",
     env!("CARGO_PKG_VERSION"),
@@ -101,7 +116,7 @@ fn call(
     let mut script = format!("{HELPER}{action} {id}");
     for arg in args {
         script.push(' ');
-        script.push_str(&crate::host::quote(arg));
+        script.push_str(&word(arg));
     }
     let output = command::run(
         host.login_command(&script, cwd),

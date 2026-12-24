@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 mod provision;
 pub use provision::{INCLUDE_FILE, IncludePatterns, ProvisionError, copy_included, run_setup};
+mod request;
+pub use request::create_for_request;
 
 /// Pool for generated worktree names: plants bees forage on.
 const NAMES: &[&str] = &[
@@ -297,13 +299,13 @@ mod tests {
     }
 
     /// A repository with one commit in its own temporary folder, removed when dropped.
-    struct Fixture {
-        root: PathBuf,
-        repo: PathBuf,
+    pub(super) struct Fixture {
+        pub(super) root: PathBuf,
+        pub(super) repo: PathBuf,
     }
 
     impl Fixture {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             let root =
                 std::env::temp_dir().join(format!("hive-worktree-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
@@ -318,7 +320,7 @@ mod tests {
         }
 
         /// Adds an empty commit and returns its id.
-        fn commit(&self, message: &str) -> String {
+        pub(super) fn commit(&self, message: &str) -> String {
             testing::run(
                 &self.repo,
                 &["commit", "-q", "--allow-empty", "-m", message],
@@ -326,7 +328,7 @@ mod tests {
             testing::run(&self.repo, &["rev-parse", "HEAD"])
         }
 
-        fn project(&self) -> Project {
+        pub(super) fn project(&self) -> Project {
             scan(&ProjectRef::new(self.repo.clone(), Host::Local)).unwrap()
         }
 

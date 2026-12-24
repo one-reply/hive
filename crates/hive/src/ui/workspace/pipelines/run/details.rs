@@ -41,9 +41,7 @@ impl RunView {
                 Stage::Review(_) => PipelineRole::Review,
                 _ => PipelineRole::Plan,
             };
-            meta.push(super::super::inspector::mode_label(
-                profile.mode.unwrap_or(role.default_mode()),
-            ));
+            meta.push(profile.mode.unwrap_or(role.default_mode()).label());
             detail = detail.child(subtle(meta.join(" · "), cx));
             if !step.instruction.trim().is_empty() {
                 detail = detail.child(div().text_sm().child(step.instruction.clone()));

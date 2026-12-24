@@ -12,7 +12,7 @@ impl TemplateEditor {
         let mode = self.mode();
         let options = pipeline_modes(form.agent)
             .into_iter()
-            .map(|mode| (mode, mode_label(mode).to_owned()))
+            .map(|mode| (mode, mode.label().to_owned()))
             .collect();
         setting(
             Lucide::ShieldCheck,
@@ -32,16 +32,6 @@ impl TemplateEditor {
     /// What the chosen mode means, under the row it shares with Reasoning.
     pub(super) fn mode_note(&self, cx: &App) -> Div {
         subtle(mode_summary(self.mode()), cx)
-    }
-}
-
-pub(in crate::ui::workspace::pipelines) fn mode_label(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::CliDefault => "CLI default",
-        PermissionMode::Plan => "Plan (read-only)",
-        PermissionMode::AcceptEdits => "Accept edits",
-        PermissionMode::Auto => "Auto",
-        PermissionMode::Bypass => "Bypass permissions",
     }
 }
 
@@ -78,7 +68,7 @@ fn mode_summary(mode: PermissionMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::{PermissionMode, mode_icon, mode_label, mode_summary};
+    use super::{PermissionMode, mode_icon, mode_summary};
 
     #[test]
     fn each_mode_has_its_own_icon() {
@@ -98,7 +88,7 @@ mod tests {
         assert!(mode_summary(PermissionMode::AcceptEdits).contains("still ask"));
         assert!(mode_summary(PermissionMode::Bypass).starts_with("Warning"));
         for mode in PermissionMode::ALL {
-            assert!(!mode_label(mode).is_empty() && !mode_summary(mode).is_empty());
+            assert!(!mode.label().is_empty() && !mode_summary(mode).is_empty());
         }
     }
 }

@@ -237,6 +237,7 @@ impl TerminalSession {
         };
         let pipeline = matches!(launch, Some(Launch::Pipeline(_)));
         let launched_agent = launch.as_ref().map(Launch::agent);
+        let unsent = launch.as_ref().and_then(Launch::task).map(str::to_owned);
         let resume = launch.as_ref().and_then(Launch::session).cloned();
         let remote_host = host.clone();
         let owning_worktree = worktree.clone();
@@ -438,8 +439,16 @@ impl TerminalSession {
                         }
                         SessionStatus::Ready(terminal)
                     }
-                    Err(error) => {
+                    Err(mut error) => {
                         tracing::error!(directory = ?this.directory, %error, "failed to start terminal");
+                        // A start that fails must not lose what the user typed for the agent.
+                        if let Some(task) = unsent {
+                            cx.write_to_clipboard(ClipboardItem::new_string(task));
+                            error = format!(
+                                "{}. The task is on the clipboard.",
+                                error.trim_end_matches('.')
+                            );
+                        }
                         SessionStatus::Failed(error)
                     },
                 };

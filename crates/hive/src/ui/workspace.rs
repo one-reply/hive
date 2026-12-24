@@ -268,6 +268,19 @@ impl Workspace {
                         this.sync_active_worktrees(cx);
                         this.save_center(&project, window, cx);
                         cx.notify();
+                    } else if let Some(task) = launch
+                        .as_ref()
+                        .and_then(hive_core::agent::launch::Launch::task)
+                    {
+                        // The worktree exists but no scan lists it yet: keep what was typed.
+                        cx.write_to_clipboard(ClipboardItem::new_string(task.to_owned()));
+                        window.push_notification(
+                            Notification::warning(
+                                "The new worktree is not listed yet, so its agent did not start. \
+                                 The task is on the clipboard.",
+                            ),
+                            cx,
+                        );
                     }
                 }
                 // Each worktree's Files marks the files its agents change.

@@ -1,0 +1,1 @@
+{"body":"Adds GitHub App installation tokens (`ghs_`) to the `--attach` token allowlist. The upload endpoint decides whether the token can upload.","headRefName":"attach-installation-tokens","headRefOid":"fa812ef2b1ab1240ca023b7a4b720cbeef7fbdcd","isCrossRepository":true,"number":14804,"title":"Allow server to arbitrate which GitHub App installation tokens can attach files"}
