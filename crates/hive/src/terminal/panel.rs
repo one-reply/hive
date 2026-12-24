@@ -166,10 +166,13 @@ impl TerminalPanel {
         })
     }
 
-    /// The agents' statuses changed: the tiles' badges and the tab's icon show them.
+    /// The agents' statuses changed: the tiles' badges and the tab's icon show them. A panel
+    /// without application state has no agents to watch.
     fn watch_agents(cx: &mut Context<Self>) -> Subscription {
-        let agents = AppState::get(cx).agents.clone();
-        cx.observe(&agents, |this: &mut Self, _, cx| this.notify_group(cx))
+        match cx.try_global::<AppState>().map(|app| app.agents.clone()) {
+            Some(agents) => cx.observe(&agents, |this: &mut Self, _, cx| this.notify_group(cx)),
+            None => Subscription::new(|| {}),
+        }
     }
 
     fn watch_pane(
@@ -230,7 +233,7 @@ impl TerminalPanel {
     /// The status of the agent in pane `view`, as the last poll saw it.
     fn pane_agent_status(view: &Entity<TerminalView>, cx: &App) -> Option<AgentStatus> {
         let session = view.read(cx).session().entity_id();
-        let agents = AppState::get(cx).agents.read(cx);
+        let agents = cx.try_global::<AppState>()?.agents.read(cx);
         agents.agent(session).map(|agent| agent.status)
     }
 
