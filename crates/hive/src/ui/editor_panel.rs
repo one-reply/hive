@@ -237,18 +237,8 @@ impl EditorPanel {
                     if (this.last_position.0, this.last_position.1)
                         != (cursor.line, cursor.character)
                     {
-                        let offset = editor.cursor();
-                        let trigger = offset
-                            .checked_sub(1)
-                            .and_then(|start| {
-                                editor
-                                    .text()
-                                    .is_char_boundary(start)
-                                    .then(|| editor.text().slice(start..offset).to_string())
-                            })
-                            .is_some_and(|last| matches!(last.as_str(), "(" | ","));
-                        let refresh =
-                            trigger || this.signature.is_some() || this._signature.is_some();
+                        // Only Show signature opens the hint; once open, it follows the caret.
+                        let refresh = this.signature.is_some() || this._signature.is_some();
                         this.signature = None;
                         this._signature = None;
                         if refresh && editor.focus_handle(cx).is_focused(window) {
