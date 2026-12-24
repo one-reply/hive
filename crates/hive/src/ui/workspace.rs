@@ -46,6 +46,7 @@ mod pipelines;
 mod project_center;
 mod right_tab;
 pub(crate) mod switcher;
+mod tab_keys;
 
 use crate::state::store::SaveError;
 pub(crate) use git::right_sidebar_toggle;
@@ -53,6 +54,10 @@ use gpui_kit::component::{WindowExt as _, notification::Notification};
 pub(crate) use pipelines::{PipelinesOverview, task_key_bindings};
 use project_center::ProjectCenter;
 use right_tab::{RightTab, RightTabs};
+pub(crate) use tab_keys::{
+    GoToLastTab, GoToTab1, GoToTab2, GoToTab3, GoToTab4, GoToTab5, GoToTab6, GoToTab7, GoToTab8,
+    NextTab, PreviousTab,
+};
 
 // Bound in `ui::keymap`, where the user can reassign them.
 actions!(
@@ -314,6 +319,7 @@ impl Workspace {
             }),
             // Entering or leaving fullscreen resizes the window; there is no dedicated event.
             cx.observe_window_bounds(window, |this, window, cx| {
+                crate::window_frame::remember(window, cx);
                 let fullscreen = window.is_fullscreen();
                 if this.fullscreen != fullscreen {
                     this.fullscreen = fullscreen;
@@ -781,7 +787,7 @@ impl Render for Workspace {
             .when(open && left >= 1., |el| {
                 el.child(self.render_sidebar_resize_handle(cx))
             });
-        v_flex()
+        Self::tab_actions(v_flex(), cx)
             .size_full()
             .track_focus(&self.focus)
             .key_context("Workspace")

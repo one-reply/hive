@@ -79,11 +79,14 @@ fn open_tab(
                 host: Host::Local,
                 panes: tree,
                 active: views[0].clone(),
+                zoomed: false,
+                title: None,
                 pane_subscriptions: HashMap::new(),
                 area: dock.downgrade(),
                 group: None,
                 alone: false,
                 split_sizes: HashMap::new(),
+                split_states: HashMap::new(),
                 reveal,
             };
             for view in &views {

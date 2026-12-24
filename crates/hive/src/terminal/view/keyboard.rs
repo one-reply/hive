@@ -11,9 +11,13 @@ impl TerminalView {
     pub(super) fn key_down(
         &mut self,
         event: &KeyDownEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The find bar sits inside this tile: what is typed there is not the program's.
+        if !self.focus_handle.is_focused(window) {
+            return;
+        }
         let keystroke = &event.keystroke;
         // A `cmd-…` chord is the app's, and macOS does not say when its key goes up.
         if !keystroke.modifiers.platform && !self.held_keys.contains(&keystroke.key) {

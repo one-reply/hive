@@ -1,5 +1,20 @@
 use super::{Column, Point, TermMode, Terminal};
+use crate::settings::{TERMINAL_SCROLLBACK_DEFAULT, clamp_terminal_scrollback};
 use alacritty_terminal::grid::{Dimensions as _, Scroll};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// One setting serves every terminal, also those of pipeline steps that no window shows.
+static SCROLLBACK: AtomicUsize = AtomicUsize::new(TERMINAL_SCROLLBACK_DEFAULT);
+
+/// Sets how many lines of history terminals opened from now on keep, within the bounds of the
+/// setting. Terminals already running keep theirs, so lowering it drops nothing.
+pub fn set_scrollback(lines: usize) {
+    SCROLLBACK.store(clamp_terminal_scrollback(lines), Ordering::Relaxed);
+}
+
+pub(super) fn scrollback() -> usize {
+    SCROLLBACK.load(Ordering::Relaxed)
+}
 
 /// Keyboard modifiers held during a wheel event.
 #[derive(Clone, Copy, Debug, Default)]
@@ -306,5 +321,16 @@ mod tests {
         let shell = terminal_with_output("1\r\n2\r\n3\r\n4\r\n5");
         assert_eq!(shell.scroll_wheel(1, point, modifiers), None);
         assert_eq!(shell.term.lock().grid().display_offset(), 1);
+    }
+
+    #[test]
+    fn a_new_terminal_keeps_the_configured_history_and_a_running_one_is_left_alone() {
+        let lines = "x\r\n".repeat(3_000);
+        let before = terminal_with_output(&lines);
+        set_scrollback(1);
+        let after = terminal_with_output(&lines);
+        set_scrollback(TERMINAL_SCROLLBACK_DEFAULT);
+        assert_eq!(after.term.lock().grid().history_size(), 1_000);
+        assert_eq!(before.term.lock().grid().history_size(), 2_997);
     }
 }

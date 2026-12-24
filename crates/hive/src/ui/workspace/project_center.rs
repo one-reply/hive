@@ -17,7 +17,9 @@ mod files;
 mod persistence;
 mod recent;
 mod spawn;
+mod tabs;
 mod worktree_tabs;
+pub(super) use tabs::TabJump;
 
 pub(super) struct ProjectCenter {
     pub(super) host: Host,

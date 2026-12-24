@@ -13,6 +13,7 @@ mod status_item;
 mod terminal;
 mod ui;
 mod updater;
+mod window_frame;
 
 use gpui_kit::base::Root;
 use gpui_kit::component::TitleBar;
@@ -140,16 +141,14 @@ fn report_login_environment(error: &hive_core::host::environment::CaptureError, 
 }
 
 fn open_main_window(cx: &mut App) {
+    let (display_id, window_bounds) = window_frame::restored(cx);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Hive".into()),
             ..TitleBar::title_bar_options()
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1200.), px(760.)),
-            cx,
-        ))),
+        display_id,
+        window_bounds: Some(window_bounds),
         ..TitleBar::window_options()
     };
     if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {

@@ -85,12 +85,12 @@ pub(super) fn grid_point<T>(term: &Term<T>, point: Point<usize>) -> Point {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::terminal::TerminalSize;
     use alacritty_terminal::vte::ansi::Processor;
 
-    fn terminal(text: &str, cols: u16, rows: u16) -> Terminal {
+    pub(in crate::terminal) fn terminal(text: &str, cols: u16, rows: u16) -> Terminal {
         // cat leaves the grid untouched until input arrives, unlike an interactive shell.
         let terminal =
             Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(cols, rows)).unwrap();

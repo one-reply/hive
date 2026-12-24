@@ -2,7 +2,7 @@
 //! installed agent CLIs, launched here or below an occupied pane.
 use super::*;
 use crate::app::AppState;
-use crate::terminal::panel::{ClosePane, SplitDown, SplitRight};
+use crate::terminal::panel::{ClosePane, RenamePane, RenameTab, SplitDown, SplitRight, ToggleZoom};
 use crate::ui::agent_logo;
 use crate::ui::workspace::OpenHistory;
 use gpui_kit::assets::IconName as Lucide;
@@ -50,6 +50,7 @@ impl TerminalView {
                 .action_context(focus_handle.clone())
                 .menu_with_icon_and_disabled("Copy", Lucide::Copy, Box::new(Copy), !has_selection)
                 .menu_with_icon("Paste", Lucide::ClipboardPaste, Box::new(Paste))
+                .menu_with_icon("Find…", Lucide::Search, Box::new(Find))
                 .separator();
             agents
                 .into_iter()
@@ -85,6 +86,9 @@ impl TerminalView {
                     Lucide::SquareSplitVertical,
                     Box::new(SplitDown),
                 )
+                .menu_with_icon("Zoom Pane", Lucide::Maximize2, Box::new(ToggleZoom))
+                .menu_with_icon("Rename Pane…", Lucide::Pencil, Box::new(RenamePane))
+                .menu_with_icon("Rename Tab…", Lucide::Pencil, Box::new(RenameTab))
                 .separator()
                 .when(
                     remote && session.read(cx).terminal().is_some() && !session.read(cx).exited,

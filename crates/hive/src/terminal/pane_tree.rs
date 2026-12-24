@@ -1,6 +1,8 @@
 //! Layout of the panes inside one terminal tab: a tree of splits whose leaves are panes.
 //! Pure data, so the split/close rules are testable without a window.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use gpui_kit::Axis;
 
 /// The side of a pane that keyboard focus moves toward.
@@ -10,6 +12,29 @@ pub(crate) enum Direction {
     Right,
     Up,
     Down,
+}
+
+impl Direction {
+    /// The axis a divider moving this way runs along.
+    pub(crate) fn axis(self) -> Axis {
+        match self {
+            Self::Left | Self::Right => Axis::Horizontal,
+            Self::Up | Self::Down => Axis::Vertical,
+        }
+    }
+}
+
+/// How much pane `ix` of a split of `count` grows when its divider moves `step` toward
+/// `direction`. The divider after the pane moves; the last pane has none after it, so the one
+/// before it does, and moving that one right or down takes space from the pane.
+pub(crate) fn growth(ix: usize, count: usize, direction: Direction, step: f32) -> f32 {
+    let toward_end = matches!(direction, Direction::Right | Direction::Down);
+    let has_divider_after = ix + 1 < count;
+    if toward_end == has_divider_after {
+        step
+    } else {
+        -step
+    }
 }
 
 /// A pane's place inside the tab, in fractions of the tab's width and height.
@@ -43,17 +68,74 @@ impl Frame {
 /// Frames come from sums of fractions; panes that touch must still count as touching.
 const FRAME_TOLERANCE: f32 = 1e-4;
 
+/// Tells splits apart, so each keeps its own sizes however its panes move.
+static NEXT_SPLIT: AtomicU64 = AtomicU64::new(0);
+
 /// A `Split` always has at least two children, and never a child split along its own axis
 /// (same-axis splits are flattened into one row/column, like Orca and Zed do).
 pub(crate) enum PaneTree<T> {
     Leaf(T),
     Split {
+        key: u64,
         axis: Axis,
         children: Vec<PaneTree<T>>,
     },
 }
 
 impl<T: Clone + PartialEq> PaneTree<T> {
+    /// A new split of `children` along `axis`.
+    pub(crate) fn branch(axis: Axis, children: Vec<PaneTree<T>>) -> Self {
+        Self::Split {
+            key: NEXT_SPLIT.fetch_add(1, Ordering::Relaxed),
+            axis,
+            children,
+        }
+    }
+
+    /// Every split, outermost first.
+    pub(crate) fn for_each_split(&self, visit: &mut impl FnMut(&Self)) {
+        if let Self::Split { children, .. } = self {
+            visit(self);
+            for child in children {
+                child.for_each_split(visit);
+            }
+        }
+    }
+
+    /// Exchanges the places of two panes. `false`, changing nothing, unless both are here.
+    pub(crate) fn swap(&mut self, first: &T, second: &T) -> bool {
+        if first == second || !self.contains(first) || !self.contains(second) {
+            return false;
+        }
+        self.exchange(first, second);
+        true
+    }
+
+    fn exchange(&mut self, first: &T, second: &T) {
+        match self {
+            Self::Leaf(leaf) if leaf == first => *leaf = second.clone(),
+            Self::Leaf(leaf) if leaf == second => *leaf = first.clone(),
+            Self::Leaf(_) => {}
+            Self::Split { children, .. } => {
+                for child in children {
+                    child.exchange(first, second);
+                }
+            }
+        }
+    }
+
+    /// The innermost split along `along` that holds `target`, with the index of the child it
+    /// is in: the split whose divider a resize of that pane moves.
+    pub(crate) fn enclosing_split(&self, target: &T, along: Axis) -> Option<(&Self, usize)> {
+        let Self::Split { axis, children, .. } = self else {
+            return None;
+        };
+        let ix = children.iter().position(|child| child.contains(target))?;
+        children[ix]
+            .enclosing_split(target, along)
+            .or_else(|| (*axis == along).then_some((self, ix)))
+    }
+
     pub(crate) fn for_each(&self, visit: &mut impl FnMut(&T)) {
         match self {
             Self::Leaf(leaf) => visit(leaf),
@@ -72,15 +154,13 @@ impl<T: Clone + PartialEq> PaneTree<T> {
                     return false;
                 }
                 let old = Self::Leaf(leaf.clone());
-                *self = Self::Split {
-                    axis,
-                    children: vec![old, Self::Leaf(new)],
-                };
+                *self = Self::branch(axis, vec![old, Self::Leaf(new)]);
                 true
             }
             Self::Split {
                 axis: own_axis,
                 children,
+                ..
             } => {
                 if *own_axis == axis
                     && let Some(ix) = children.iter().position(|child| child.is_leaf(target))
@@ -100,7 +180,7 @@ impl<T: Clone + PartialEq> PaneTree<T> {
     /// before it, else the one after it. `None` when `target` is missing or is the only pane
     /// (closing the last pane means closing the tab, which is the caller's call).
     pub(crate) fn remove(&mut self, target: &T) -> Option<T> {
-        let Self::Split { axis, children } = self else {
+        let Self::Split { axis, children, .. } = self else {
             return None;
         };
         if let Some(ix) = children.iter().position(|child| child.is_leaf(target)) {
@@ -200,7 +280,7 @@ impl<T: Clone + PartialEq> PaneTree<T> {
     ) {
         let (axis, children) = match self {
             Self::Leaf(leaf) => return frames.push((leaf, frame)),
-            Self::Split { axis, children } => (*axis, children),
+            Self::Split { axis, children, .. } => (*axis, children),
         };
         let shares = lookup(self)
             .filter(|shares| shares.len() == children.len() && shares.iter().all(|s| *s > 0.))
@@ -243,7 +323,7 @@ mod tests {
     fn shape(tree: &PaneTree<u32>) -> String {
         match tree {
             PaneTree::Leaf(leaf) => leaf.to_string(),
-            PaneTree::Split { axis, children } => {
+            PaneTree::Split { axis, children, .. } => {
                 let tag = match axis {
                     Axis::Horizontal => "H",
                     Axis::Vertical => "V",
@@ -399,6 +479,81 @@ mod tests {
         let tree = PaneTree::Leaf(1);
         assert_eq!(tree.neighbor(&1, Direction::Right, &equal), None);
         assert_eq!(grid().neighbor(&9, Direction::Right, &equal), None);
+    }
+
+    #[test]
+    fn swapping_exchanges_two_panes_and_keeps_the_splits() {
+        let mut tree = grid();
+        let keys = |tree: &PaneTree<u32>| {
+            let mut keys = Vec::new();
+            tree.for_each_split(&mut |split| {
+                if let PaneTree::Split { key, .. } = split {
+                    keys.push(*key);
+                }
+            });
+            keys
+        };
+        let before = keys(&tree);
+        assert!(tree.swap(&1, &4));
+        assert_eq!(shape(&tree), "V[H[4 2] H[3 1]]");
+        assert_eq!(keys(&tree), before);
+        assert!(!tree.swap(&1, &1));
+        assert!(!tree.swap(&1, &9));
+        assert_eq!(shape(&tree), "V[H[4 2] H[3 1]]");
+    }
+
+    #[test]
+    fn every_split_has_its_own_key_even_when_nested_splits_look_alike() {
+        // H[V[H[1 4] 3] 2]: the two rows share their first pane and their count.
+        let mut tree = PaneTree::Leaf(1);
+        tree.split(&1, 2, Axis::Horizontal);
+        tree.split(&1, 3, Axis::Vertical);
+        tree.split(&1, 4, Axis::Horizontal);
+        assert_eq!(shape(&tree), "H[V[H[1 4] 3] 2]");
+        let mut keys = Vec::new();
+        tree.for_each_split(&mut |split| {
+            if let PaneTree::Split { key, .. } = split {
+                keys.push(*key);
+            }
+        });
+        assert_eq!(keys.len(), 3);
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), 3);
+    }
+
+    #[test]
+    fn a_resize_takes_the_innermost_split_along_its_direction() {
+        // V[H[1 2] H[3 4]]
+        let tree = grid();
+        let at = |pane, direction: Direction| {
+            tree.enclosing_split(&pane, direction.axis())
+                .map(|(split, ix)| (shape(split), ix))
+        };
+        assert_eq!(at(4, Direction::Left), Some(("H[3 4]".into(), 1)));
+        assert_eq!(at(4, Direction::Up), Some(("V[H[1 2] H[3 4]]".into(), 1)));
+        assert_eq!(at(9, Direction::Up), None);
+        let mut row = PaneTree::Leaf(1);
+        row.split(&1, 2, Axis::Horizontal);
+        assert!(row.enclosing_split(&1, Axis::Vertical).is_none());
+        assert!(
+            PaneTree::Leaf(1)
+                .enclosing_split(&1, Axis::Horizontal)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_resize_moves_the_divider_after_the_pane_or_before_the_last_one() {
+        use Direction::{Down, Left, Right, Up};
+        // The first of two: its divider is on its right.
+        assert_eq!(growth(0, 2, Right, 40.), 40.);
+        assert_eq!(growth(0, 2, Left, 40.), -40.);
+        // The last: its divider is on its left, so moving it right shrinks the pane.
+        assert_eq!(growth(1, 2, Right, 40.), -40.);
+        assert_eq!(growth(1, 2, Left, 40.), 40.);
+        assert_eq!(growth(1, 3, Down, 40.), 40.);
+        assert_eq!(growth(2, 3, Up, 40.), 40.);
     }
 
     #[test]
