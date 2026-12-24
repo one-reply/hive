@@ -54,6 +54,10 @@ pub(crate) struct TerminalSession {
     pub(crate) resume: Option<ResumeSession>,
     focused: bool,
     pub(crate) last_focused: Option<std::time::Instant>,
+    /// When input was last sent into this terminal: keys, pastes, another agent's message.
+    /// Unlike its [`Activity`](hive_core::terminal::Activity), a resize or a focus report is
+    /// not input here.
+    pub(crate) typed_at: Option<std::time::Instant>,
     pub(crate) launched_agent: Option<hive_core::agent::AgentKind>,
     pub(crate) agent_draft: Option<AgentDraft>,
     draft_task: Option<Task<()>>,
@@ -139,6 +143,7 @@ impl TerminalSession {
             report_grant: None,
             focused: false,
             last_focused: None,
+            typed_at: None,
             launched_agent: None,
             agent_draft: None,
             draft_task: None,
@@ -468,6 +473,7 @@ impl TerminalSession {
             report_grant: None,
             focused: false,
             last_focused: None,
+            typed_at: None,
             launched_agent,
             agent_draft: None,
             draft_task: None,

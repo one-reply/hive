@@ -105,6 +105,8 @@ impl Mirror for Screen {
                 );
             }
             Signal::Query => query = true,
+            // The Mac reads the sequence itself in the output it attaches to.
+            Signal::Notify => {}
         });
         if query && !self.attachment.is_attached() {
             QUERY_REPLY.to_vec()

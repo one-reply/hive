@@ -123,6 +123,7 @@ impl Dimensions for TerminalSize {
 pub struct Listener {
     events: Publisher,
     activity: Activity,
+    program_status: ProgramStatus,
     clipboard: Arc<std::sync::Mutex<Option<String>>>,
     /// Filled in once the event loop exists; requests before that are dropped.
     pty: Arc<std::sync::Mutex<Option<EventLoopSender>>>,
@@ -149,6 +150,8 @@ impl EventListener for Listener {
             AlacEvent::ClipboardStore(ClipboardType::Clipboard, text) => {
                 *self.clipboard.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
             }
+            // A BEL of its own: the parser does not raise one that ends a sequence.
+            AlacEvent::Bell => self.program_status.ring(),
             event => {
                 // The event loop wakes the UI after every PTY read.
                 if matches!(event, AlacEvent::Wakeup) {
@@ -223,9 +226,11 @@ impl Terminal {
         let completion = Arc::new(Completion::default());
         let window_size = size.window_size();
         let activity = Activity::default();
+        let program_status = ProgramStatus::default();
         let listener = Listener {
             events: events.clone(),
             activity: activity.clone(),
+            program_status: program_status.clone(),
             clipboard: Arc::default(),
             pty: Arc::new(std::sync::Mutex::new(None)),
             size: Arc::new(std::sync::Mutex::new(window_size)),
@@ -249,7 +254,6 @@ impl Terminal {
         let term = Arc::new(FairMutex::new(term));
 
         let shell_pid = child.id();
-        let program_status = ProgramStatus::default();
         let pty = ManagedPty::new(
             child,
             file,
@@ -316,7 +320,7 @@ impl Terminal {
         self.activity.clone()
     }
 
-    /// What the terminal's program reported about itself through OSC 7501.
+    /// What the terminal's program told it about itself: OSC 7501 reports and rings.
     pub fn program_status(&self) -> ProgramStatus {
         self.program_status.clone()
     }
