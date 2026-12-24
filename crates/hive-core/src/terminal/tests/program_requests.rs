@@ -1,5 +1,5 @@
 //! What a program may ask of the terminal that holds it: to hear of focus changes and to put
-//! text on the clipboard.
+//! text on the clipboard. And what it must not manage: to stop the terminal.
 
 use super::*;
 
@@ -55,4 +55,15 @@ fn a_program_can_put_text_on_the_clipboard_but_cannot_read_it() {
     wait_for(|| screen_text(&terminal).contains("E[0n"));
     assert_eq!(terminal.take_clipboard().as_deref(), Some("second"));
     assert_eq!(terminal.take_clipboard(), None);
+}
+
+#[test]
+fn a_program_that_floods_the_keyboard_mode_stack_does_not_stop_the_terminal() {
+    // One push more than `alacritty_terminal` has room for, then a status request: the thread
+    // that reads the PTY is still there to answer it.
+    let terminal = program(
+        r"i=0; while [ $i -le 4096 ]; do printf '\033[>1u'; i=$((i+1)); done; printf '\033[5n'; head -c 4 | tr '\033' E",
+    );
+    wait_for(|| screen_text(&terminal).contains("E[0n"));
+    assert!(terminal.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
 }
