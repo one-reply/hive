@@ -65,7 +65,7 @@ impl TerminalView {
         self.shell_after_exit = false;
         let directory = self.restore_directory(cx);
         let worktree = self.cwd.clone();
-        let focused = self.focus_handle.is_focused(window);
+        let focused = self.has_keyboard(window);
         let host = self.session.read(cx).host.clone();
         let session = self
             .shell
@@ -113,15 +113,17 @@ impl TerminalView {
         self.session
             .update(cx, |session, _| session.set_focused(false));
         session.update(cx, |session, _| {
-            session.set_focused(self.focus_handle.is_focused(window));
+            session.set_focused(self.has_keyboard(window));
             if let Some(grid) = self.grid {
                 session.resize(grid.cols, grid.rows);
             }
         });
         self._session_subscriptions = Self::subscribe_session(&session, window, cx);
         self.session = session;
-        // A composition begun for the program that left is not text for the one replacing it.
+        // A composition begun for the program that left is not text for the one replacing it,
+        // and the keys still down did not go down for it.
         self.marked_text = None;
+        self.held_keys.clear();
         self.restart_cursor_blink(cx);
         self.stop_selection();
         self.scroll_remainder = 0.;

@@ -1139,7 +1139,13 @@ mod tests {
                 continue;
             }
             // Option as Meta sends the most keys to the shell, so it is the case to hold.
-            if crate::terminal::keys::to_bytes(&keystroke, TermMode::default(), true).is_none() {
+            let pty_key = crate::terminal::keys::to_bytes(
+                &keystroke,
+                crate::terminal::keys::EventType::Press,
+                TermMode::default(),
+                true,
+            );
+            if pty_key.is_none() {
                 continue;
             }
             let (bindings, pending) = keymap.bindings_for_input(&[keystroke], &terminal);

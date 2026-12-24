@@ -1,6 +1,8 @@
 use super::*;
 use std::time::Duration;
 
+mod program_requests;
+
 fn shell() -> Terminal {
     Terminal::spawn(None, Some("/bin/sh"), TerminalSize::new(80, 24)).unwrap()
 }
@@ -394,6 +396,7 @@ fn the_exit_note_counts_while_darwin_still_holds_the_exiting_shell() {
     let listener = Listener {
         events: events.clone(),
         activity: Activity::default(),
+        clipboard: Arc::default(),
         pty: Arc::default(),
         size: Arc::new(std::sync::Mutex::new(
             TerminalSize::new(80, 24).window_size(),

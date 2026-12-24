@@ -1,6 +1,6 @@
 //! Terminal presentation and keyboard/scroll dispatch to its session entity.
 //!
-//! Keys with a terminal sequence are written from `key_down`; text comes back from the
+//! Keys with a terminal sequence are written from `keyboard`; text comes back from the
 //! system's text input through `composition` (see [`super::input`]).
 
 use std::path::{Path, PathBuf};
@@ -22,13 +22,13 @@ use hive_core::terminal::{ScrollModifiers, SelectionType};
 
 use super::element::TerminalElement;
 use super::glyph_cache::GlyphCache;
-use super::keys;
 use super::mouse::GridGeometry;
 use crate::ui::keymap;
 
 mod composition;
 mod cursor;
 mod draft;
+mod keyboard;
 mod link;
 mod menu;
 mod selection;
@@ -63,6 +63,8 @@ pub struct TerminalView {
     link_hover: link::LinkHover,
     /// Text the input method is composing; see `composition`.
     marked_text: Option<String>,
+    /// Keys this terminal saw go down and not yet up; see `keyboard`.
+    held_keys: Vec<String>,
     _subscriptions: Vec<Subscription>,
     _session_subscriptions: Vec<Subscription>,
 }
@@ -133,24 +135,23 @@ impl TerminalView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let subscriptions = vec![
-            cx.on_focus(&focus_handle, window, |this, _, cx| {
+            cx.on_focus(&focus_handle, window, |this, window, cx| {
                 this.restart_cursor_blink(cx);
-                this.session
-                    .update(cx, |session, _| session.set_focused(true));
+                this.keyboard_moved(window, cx);
                 cx.notify();
             }),
-            cx.on_blur(&focus_handle, window, |this, _, cx| {
+            cx.on_blur(&focus_handle, window, |this, window, cx| {
                 this.restart_cursor_blink(cx);
                 this.stop_selection();
                 // The input method works on the focused field only; what it left here
                 // unfinished would stay drawn at the cursor forever.
                 this.marked_text = None;
-                this.session
-                    .update(cx, |session, _| session.set_focused(false));
+                this.keyboard_moved(window, cx);
                 cx.notify();
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.restart_cursor_blink(cx);
+                this.keyboard_moved(window, cx);
                 if !window.is_window_active() {
                     this.stop_selection();
                     this.clear_link_hover(cx);
@@ -174,6 +175,7 @@ impl TerminalView {
             selection_scroll_remainder: 0.,
             link_hover: link::LinkHover::default(),
             marked_text: None,
+            held_keys: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -252,27 +254,6 @@ impl TerminalView {
 
     fn copy(&self, cx: &mut Context<Self>) {
         self.session.update(cx, |session, cx| session.copy(cx));
-    }
-
-    /// Writes the keys that have a terminal sequence. A key left unhandled here goes on to
-    /// the system's text input, which is how text is typed.
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let option_as_meta = option_as_meta(cx);
-        let handled = self.session.update(cx, |session, cx| {
-            let Some(terminal) = session.terminal().filter(|_| !session.exited) else {
-                return false;
-            };
-            if let Some(bytes) = keys::to_bytes(&event.keystroke, terminal.mode(), option_as_meta) {
-                session.write_input(bytes, cx);
-                return true;
-            }
-            false
-        });
-        if handled {
-            self.restart_cursor_blink(cx);
-            self.stop_selection();
-            cx.stop_propagation();
-        }
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) {
@@ -434,6 +415,7 @@ impl Render for TerminalView {
                     .on_drop(cx.listener(Self::drop_file))
                     .on_drop(cx.listener(Self::drop_external_paths))
                     .on_key_down(cx.listener(Self::key_down))
+                    .on_key_up(cx.listener(Self::key_up))
                     .on_action(cx.listener(|this, action: &PasteTranscript, _, cx| {
                         if this.session.read(cx).is_running()
                             && let Some(text) = action.take(cx)
