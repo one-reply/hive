@@ -29,10 +29,12 @@ pub(super) fn takes_focus(reveal: Reveal, keyboard_was_here: bool) -> bool {
 }
 
 impl TerminalPanel {
-    /// Whether the keyboard is in one of this tab's panes.
+    /// Whether the keyboard is in one of this tab's panes, its find bar included.
     pub(super) fn holds_focus(&self, window: &Window, cx: &App) -> bool {
         self.panes
-            .find(&|view: &Entity<TerminalView>| view.read(cx).focus_handle().is_focused(window))
+            .find(&|view: &Entity<TerminalView>| {
+                view.read(cx).focus_handle().contains_focused(window, cx)
+            })
             .is_some()
     }
 

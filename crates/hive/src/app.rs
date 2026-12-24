@@ -49,6 +49,8 @@ impl AppState {
         cx: &mut App,
     ) {
         let store = cx.new(|cx| Store::new(loaded, access, cx));
+        // Before any terminal is restored.
+        hive_core::terminal::set_scrollback(store.read(cx).state.settings.terminal_scrollback());
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let usage = cx.new(Usage::new);
         let ai_providers = cx.new(AiProviders::new);

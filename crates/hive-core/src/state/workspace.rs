@@ -6,6 +6,11 @@ use std::path::PathBuf;
 
 mod restore;
 mod review_tabs;
+mod titles;
+mod window;
+
+pub use titles::{TITLE_MAX_CHARS, clean_title};
+pub use window::{Rect, Screen, WindowFrame};
 
 /// Project and worktree selected in the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +51,9 @@ pub struct Workspace {
     pub forwarded_ports: Vec<ForwardedPort>,
     /// Last sidebar selection.
     pub selection: Option<Selection>,
+    /// Where the main window was; absent until it has been moved or resized once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowFrame>,
     /// Layouts of projects that have been opened, including deliberately empty ones.
     /// One unreadable layout is dropped rather than costing every project its tabs.
     #[serde(deserialize_with = "super::lenient::elements")]
@@ -224,6 +232,13 @@ pub struct TerminalPane {
         deserialize_with = "crate::agent::api::deserialize_name"
     )]
     pub name: Option<String>,
+    /// The name the user gave the pane, shown in place of its automatic title.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "titles::deserialize"
+    )]
+    pub label: Option<String>,
 }
 
 fn saved_remote_pty<'de, D: serde::Deserializer<'de>>(
@@ -266,6 +281,13 @@ pub enum Tab {
         /// Focused pane in depth-first order.
         #[serde(default)]
         active: usize,
+        /// The name the user gave the tab, shown in place of the focused pane's title.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "titles::deserialize"
+        )]
+        title: Option<String>,
     },
     /// A diff reloaded from Git rather than saved patch contents.
     Diff {
@@ -451,6 +473,53 @@ mod tests {
     }
 
     #[test]
+    fn names_and_the_window_place_are_optional_and_round_trip() {
+        // A snapshot as 1.0.88 wrote it: no window, tab title or pane label.
+        let old = r#"{"projects":[{"project":"/p","layout":{"kind":"leaf","value":{"active":0,
+            "items":[{"kind":"terminal","active":0,"panes":{"kind":"leaf","value":{
+            "directory":"/p"}}}]}}}]}"#;
+        let workspace: Workspace = serde_json::from_str(old).unwrap();
+        assert_eq!(workspace.window, None);
+        let written = serde_json::to_string(&workspace).unwrap();
+        for absent in ["window", "title", "label"] {
+            assert!(!written.contains(absent), "{absent}: {written}");
+        }
+
+        let named = old
+            .replace(
+                r#""active":0,"panes""#,
+                r#""active":0,"title":" api ","panes""#,
+            )
+            .replace(r#""directory":"/p""#, r#""directory":"/p","label":"logs""#)
+            .replace(
+                r#"{"projects""#,
+                r#"{"window":{"x":10,"y":30,"width":900,"height":600,"future":1},"projects""#,
+            );
+        let workspace: Workspace = serde_json::from_str(&named).unwrap();
+        assert_eq!(
+            workspace.window,
+            Some(WindowFrame {
+                x: 10.,
+                y: 30.,
+                width: 900.,
+                height: 600.,
+                fullscreen: false,
+                display: None,
+            })
+        );
+        let written = serde_json::to_string(&workspace).unwrap();
+        assert!(written.contains(r#""title":"api""#), "{written}");
+        assert!(written.contains(r#""label":"logs""#), "{written}");
+        assert_eq!(
+            serde_json::from_str::<Workspace>(&written).unwrap(),
+            workspace
+        );
+
+        let pane: TerminalPane = serde_json::from_str(r#"{"directory":"/p","label":7}"#).unwrap();
+        assert_eq!(pane.label, None);
+    }
+
+    #[test]
     fn snapshot_round_trip_retains_empty_projects_and_diff_context() {
         let json = r#"{
             "selection":{"project":"/project","worktree":"/branch"},
@@ -491,6 +560,7 @@ mod tests {
                 worktree: Some("/project".into()),
                 resume: None,
                 name: None,
+                label: None,
             },
         };
         let tab = Tab::Terminal {
@@ -500,6 +570,7 @@ mod tests {
                 sizes: vec![120., 240.],
             },
             active: 1,
+            title: None,
         };
         let saved = ProjectWorkspace {
             project: "/project".into(),
@@ -517,6 +588,7 @@ mod tests {
         let mut workspace = Workspace {
             forwarded_ports: vec![],
             selection: None,
+            window: None,
             projects: vec![saved],
         };
         workspace.prepare_with(
@@ -534,7 +606,8 @@ mod tests {
                 value: Tabs {
                     items: vec![Tab::Terminal {
                         panes: pane("/kept"),
-                        active: 0
+                        active: 0,
+                        title: None
                     }],
                     active: 0,
                 }
@@ -562,9 +635,11 @@ mod tests {
                     worktree: Some(worktree.into()),
                     resume: None,
                     name: None,
+                    label: None,
                 },
             },
             active: 0,
+            title: None,
         }
     }
 
@@ -575,6 +650,7 @@ mod tests {
         let workspace = Workspace {
             forwarded_ports: vec![],
             selection: None,
+            window: None,
             projects: vec![ProjectWorkspace {
                 project: "/home/repo".into(),
                 host: Host::Local,

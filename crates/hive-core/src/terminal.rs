@@ -17,6 +17,7 @@ mod process;
 pub use crate::program_status;
 mod pty;
 mod scroll;
+mod search;
 mod selection;
 pub use crate::terminal_activity::Activity;
 pub use colors::{Palette, indexed, set_palette};
@@ -26,7 +27,8 @@ pub use events::TerminalUpdate;
 pub use link::{SourceLink, TerminalLink};
 pub use program_status::ProgramStatus;
 use pty::{Completion, ManagedPty};
-pub use scroll::ScrollModifiers;
+pub use scroll::{ScrollModifiers, set_scrollback};
+pub use search::{SearchQuery, SearchStep};
 
 use alacritty_terminal::event::{
     Event as AlacEvent, EventListener, Notify as _, OnResize as _, WindowSize,
@@ -230,6 +232,7 @@ impl Terminal {
         };
 
         let config = Config {
+            scrolling_history: scroll::scrollback(),
             default_cursor_style: alacritty_terminal::vte::ansi::CursorStyle {
                 blinking: true,
                 ..Default::default()

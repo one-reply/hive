@@ -31,6 +31,7 @@ mod draft;
 mod keyboard;
 mod link;
 mod menu;
+mod search;
 mod selection;
 mod session;
 mod source;
@@ -65,6 +66,10 @@ pub struct TerminalView {
     marked_text: Option<String>,
     /// Keys this terminal saw go down and not yet up; see `keyboard`.
     held_keys: Vec<String>,
+    /// The find bar, while it is open; see `search`.
+    search: Option<search::Search>,
+    /// The name the user gave this pane; it stays when the pane's session is replaced.
+    pub(crate) label: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
     _session_subscriptions: Vec<Subscription>,
 }
@@ -176,6 +181,8 @@ impl TerminalView {
             link_hover: link::LinkHover::default(),
             marked_text: None,
             held_keys: Vec::new(),
+            search: None,
+            label: None,
             _subscriptions: subscriptions,
         }
     }
@@ -205,9 +212,17 @@ impl TerminalView {
         self.session.read(cx).exited
     }
 
+    /// The user's name for this pane, else [`Self::automatic_title`].
+    pub fn title(&self, cx: &App) -> String {
+        match &self.label {
+            Some(label) => label.to_string(),
+            None => self.automatic_title(cx),
+        }
+    }
+
     /// Shell-set title (without a `user@host:` prefix, capped so tabs stay narrow), else the
     /// cwd's last component, else "Terminal".
-    pub fn title(&self, cx: &App) -> String {
+    pub(crate) fn automatic_title(&self, cx: &App) -> String {
         if let Some(title) = self
             .session
             .read(cx)
@@ -349,6 +364,7 @@ impl Render for TerminalView {
         let host = self.session.read(cx).host.clone();
         let bg = cx.theme().background;
         let draft = self.render_agent_draft(window, cx);
+        let search = self.render_search(window, cx);
         let drop_session = self.session.clone();
         let disconnected = !host.is_local()
             && (self.session.read(cx).exited
@@ -390,6 +406,7 @@ impl Render for TerminalView {
             .child(
                 div()
                     .id("terminal")
+                    .relative()
                     .track_focus(&self.focus_handle)
                     .key_context(keymap::TERMINAL_VIEW_CONTEXT)
                     .w_full()
@@ -416,8 +433,11 @@ impl Render for TerminalView {
                     .on_drop(cx.listener(Self::drop_external_paths))
                     .on_key_down(cx.listener(Self::key_down))
                     .on_key_up(cx.listener(Self::key_up))
-                    .on_action(cx.listener(|this, action: &PasteTranscript, _, cx| {
-                        if this.session.read(cx).is_running()
+                    .on_action(cx.listener(|this, action: &PasteTranscript, window, cx| {
+                        // Speech aimed at the find bar is not for the program.
+                        if !this.focus_handle.is_focused(window) {
+                            cx.propagate();
+                        } else if this.session.read(cx).is_running()
                             && let Some(text) = action.take(cx)
                         {
                             this.restart_cursor_blink(cx);
@@ -429,6 +449,9 @@ impl Render for TerminalView {
                     .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
                     .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
                     .on_action(cx.listener(|this, _: &component::input::Copy, _, cx| this.copy(cx)))
+                    .on_action(
+                        cx.listener(|this, _: &Find, window, cx| this.open_search(window, cx)),
+                    )
                     .on_scroll(cx.listener(Self::scroll_wheel))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::context_mouse_down))
@@ -444,6 +467,7 @@ impl Render for TerminalView {
                             TerminalElement::new(cx.entity(), focused).into_any_element()
                         }
                     })
+                    .children(search)
                     .context_menu(self.context_menu(cx)),
             )
     }
@@ -463,7 +487,7 @@ fn shorten_title(title: &str, max_chars: usize) -> String {
     format!("…{tail}")
 }
 
-actions!(terminal, [Copy, Paste]);
+actions!(terminal, [Copy, Paste, Find]);
 
 /// Whether Option is Meta in terminals. Read on every key, so the switch in Settings takes
 /// effect in open terminals; a view outside the application (a test window) has no settings

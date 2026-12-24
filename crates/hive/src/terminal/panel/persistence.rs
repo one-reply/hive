@@ -8,7 +8,11 @@ impl TerminalPanel {
         let mut index = 0;
         let mut active = 0;
         let panes = self.snapshot_panes(&self.panes, &mut index, &mut active, cx);
-        Tab::Terminal { panes, active }
+        Tab::Terminal {
+            panes,
+            active,
+            title: self.title.as_ref().map(ToString::to_string),
+        }
     }
 
     fn snapshot_panes(
@@ -39,17 +43,22 @@ impl TerminalPanel {
                             .filter(|_| !self.host.is_local() || !session.exited),
                         // A command pane comes back as a plain shell, so without its name.
                         name: session.name.clone().filter(|_| session.command.is_none()),
+                        label: view.read(cx).label.as_ref().map(ToString::to_string),
                     },
                 }
             }
-            PaneTree::Split { axis, children } => Layout::Split {
+            PaneTree::Split {
+                key,
+                axis,
+                children,
+            } => Layout::Split {
                 axis: match axis {
                     Axis::Horizontal => SplitAxis::Horizontal,
                     Axis::Vertical => SplitAxis::Vertical,
                 },
                 sizes: self
                     .split_sizes
-                    .get(&Self::split_id(pane, *axis, children.len()))
+                    .get(&Self::split_id(*key, children.len()))
                     .cloned()
                     .unwrap_or_default(),
                 children: children
@@ -64,6 +73,7 @@ impl TerminalPanel {
         host: &Host,
         panes: &Layout<TerminalPane>,
         active: usize,
+        title: Option<&str>,
         area: WeakEntity<DockArea>,
         window: &mut Window,
         cx: &mut App,
@@ -80,11 +90,14 @@ impl TerminalPanel {
                 host: host.clone(),
                 panes: tree,
                 active,
+                zoomed: false,
+                title: title.map(|title| title.to_owned().into()),
                 pane_subscriptions: HashMap::new(),
                 area,
                 group: None,
                 alone: false,
                 split_sizes: sizes,
+                split_states: HashMap::new(),
                 // The workspace focuses the tab it saved as focused; the rest stay put.
                 reveal: Reveal::Unprompted,
             };
@@ -95,16 +108,9 @@ impl TerminalPanel {
         }))
     }
 
-    pub(super) fn split_id(
-        pane: &PaneTree<Entity<TerminalView>>,
-        axis: Axis,
-        count: usize,
-    ) -> SharedString {
-        format!(
-            "pane-split-{axis:?}-{}-{count}",
-            pane.first_leaf().entity_id()
-        )
-        .into()
+    /// Names one split's sizes and dividers while it has `count` children.
+    pub(super) fn split_id(key: u64, count: usize) -> SharedString {
+        format!("pane-split-{key}-{count}").into()
     }
 }
 
@@ -148,6 +154,9 @@ fn restore_panes(
                     }
                 }
             });
+            if let Some(label) = &value.label {
+                view.update(cx, |view, _| view.label = Some(label.clone().into()));
+            }
             if value.name.is_some() {
                 let session = view.read(cx).session().clone();
                 session.update(cx, |session, cx| session.set_name(value.name.clone(), cx));
@@ -169,11 +178,10 @@ fn restore_panes(
                 .filter_map(|child| restore_panes(host, child, sizes, views, window, cx))
                 .collect();
             let count = children.len();
-            let tree = PaneTree::Split { axis, children };
-            sizes.insert(
-                TerminalPanel::split_id(&tree, axis, count),
-                saved_sizes.clone(),
-            );
+            let tree = PaneTree::branch(axis, children);
+            if let PaneTree::Split { key, .. } = &tree {
+                sizes.insert(TerminalPanel::split_id(*key, count), saved_sizes.clone());
+            }
             Some(tree)
         }
         Layout::Unknown => None,

@@ -68,29 +68,11 @@ impl ProjectCenter {
     }
 
     pub(in crate::ui::workspace) fn switch_recent(&mut self, window: &mut Window, cx: &mut App) {
-        let dock = self.dock.read(cx);
-        let Some(layout) = dock.layout(DockPlacement::Center) else {
-            return;
-        };
-        let ids: Vec<_> = layout.panels().collect();
-        let focused = ids
-            .iter()
-            .copied()
-            .find(|id| {
-                dock.panel(*id)
-                    .is_some_and(|p| p.focus_handle(cx).contains_focused(window, cx))
-            })
-            .or(self.focused);
-        let Some(id) = self.recent_tabs.next(&ids, focused, window.modifiers()) else {
-            return;
-        };
-        let focus = dock.panel(id).map(|p| p.focus_handle(cx));
-        self.dock
-            .update(cx, |dock, cx| dock.select_panel(id, window, cx));
-        if let Some(focus) = focus {
-            focus.focus(window, cx);
+        let ids = self.center_tabs(cx);
+        let focused = self.focused_tab(&ids, window, cx);
+        if let Some(id) = self.recent_tabs.next(&ids, focused, window.modifiers()) {
+            self.show_tab(id, window, cx);
         }
-        self.focused = Some(id);
     }
 }
 

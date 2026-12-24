@@ -106,11 +106,14 @@ mod tests {
                     host: Host::Local,
                     panes: tree,
                     active: left.clone(),
+                    zoomed: false,
+                    title: None,
                     pane_subscriptions: HashMap::new(),
                     area: dock.downgrade(),
                     group: None,
                     alone: false,
                     split_sizes: HashMap::new(),
+                    split_states: HashMap::new(),
                     reveal: Reveal::Requested,
                 };
                 panel.watch_pane(&left, window, cx);
