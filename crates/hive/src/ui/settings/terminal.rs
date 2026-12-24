@@ -141,7 +141,7 @@ fn orphans(window: &mut Window, cx: &mut App) -> Option<Section> {
         .map(|(ix, orphan)| orphan_row(ix, &hosts, orphan, window, cx))
         .collect();
     Some(
-        Section::titled("Running without a pane")
+        Section::titled("Running without a tab")
             .description("Terminals Hive started that no tab shows.")
             .rows(rows),
     )
