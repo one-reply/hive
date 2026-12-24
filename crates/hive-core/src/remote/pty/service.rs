@@ -6,10 +6,10 @@ mod telemetry;
 mod worktree;
 
 use super::Id;
-use crate::pty_server::{self, ATTACH, STATUS};
+use crate::pty_server::{self, ATTACH, STATUS, SocketPath};
 use rustix::termios::Winsize;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::{net::UnixListener, process::CommandExt};
 use std::path::{Path, PathBuf};
@@ -92,13 +92,6 @@ fn start(id: &Id, args: &[OsString]) -> io::Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
     command.args(["pty", "own", &id.to_string()]).args(args);
     pty_server::launch(command)
-}
-
-struct SocketPath<'a>(&'a Path);
-impl Drop for SocketPath<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0);
-    }
 }
 
 fn own(id: &Id, path: &Path, args: &[OsString]) -> io::Result<()> {

@@ -149,40 +149,6 @@ impl ManagedPty {
             ExitWatch::Timer => poll.delete_filter(EXITING),
         }
     }
-
-    fn has_exited(&self) -> io::Result<bool> {
-        process::waitid(
-            WaitId::Pid(self.pid()),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        )
-        // Darwin can report stopped children despite WEXITED; do not treat that as exit.
-        .map(|status| {
-            status.is_some_and(|status| status.exited() || status.killed() || status.dumped())
-        })
-        .map_err(Into::into)
-    }
-
-    fn terminate_session(&self) {
-        let session = self.pid();
-        let members = session_members(session);
-        signal_groups(session, &members, Signal::HUP);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < deadline {
-            let shell_running = !self.has_exited().unwrap_or_else(|error| {
-                tracing::warn!(pid = session.as_raw_nonzero().get(), %error, "could not inspect PTY child");
-                false
-            });
-            let other_running = members
-                .iter()
-                .any(|pid| *pid != session && process::getsid(Some(*pid)).ok() == Some(session));
-            if !shell_running && !other_running {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Re-scan after the grace period: a signal handler may have started another job.
-        signal_groups(session, &session_members(session), Signal::KILL);
-    }
 }
 
 impl EventedReadWrite for ManagedPty {
@@ -264,7 +230,7 @@ impl OnResize for ManagedPty {
 
 impl Drop for ManagedPty {
     fn drop(&mut self) {
-        self.terminate_session();
+        terminate_session(self.pid());
         // Darwin can keep a killed child in tty drain after the reader stops consuming output.
         if let Err(error) =
             rustix::termios::tcflush(&self.reader.file, rustix::termios::QueueSelector::IOFlush)
@@ -281,6 +247,41 @@ impl Drop for ManagedPty {
         self.events.close();
         self.completion.finish(exit_code);
     }
+}
+
+/// Whether `pid`, a child of this process not yet reaped, has ended.
+fn has_exited(pid: Pid) -> io::Result<bool> {
+    process::waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+    )
+    // Darwin can report stopped children despite WEXITED; do not treat that as exit.
+    .map(|status| {
+        status.is_some_and(|status| status.exited() || status.killed() || status.dumped())
+    })
+    .map_err(Into::into)
+}
+
+/// Ends every process of the session `session` leads, a child of this process not yet reaped.
+pub(crate) fn terminate_session(session: Pid) {
+    let members = session_members(session);
+    signal_groups(session, &members, Signal::HUP);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        let shell_running = !has_exited(session).unwrap_or_else(|error| {
+            tracing::warn!(pid = session.as_raw_nonzero().get(), %error, "could not inspect PTY child");
+            false
+        });
+        let other_running = members
+            .iter()
+            .any(|pid| *pid != session && process::getsid(Some(*pid)).ok() == Some(session));
+        if !shell_running && !other_running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Re-scan after the grace period: a signal handler may have started another job.
+    signal_groups(session, &session_members(session), Signal::KILL);
 }
 
 fn session_members(session: Pid) -> Vec<Pid> {

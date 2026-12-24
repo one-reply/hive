@@ -18,6 +18,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 use std::process::{Child, ExitStatus};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -36,6 +37,15 @@ const SIZE: u8 = b'S';
 const CHUNK: usize = 8192;
 /// Output chunks a client may be behind by.
 const BACKLOG: usize = 64;
+
+/// Removes an owner's socket when the owner leaves.
+pub(crate) struct SocketPath<'a>(pub(crate) &'a Path);
+impl Drop for SocketPath<'_> {
+    fn drop(&mut self) {
+        // A socket already gone is what this wants.
+        let _ = std::fs::remove_file(self.0);
+    }
+}
 
 /// The job's process id; `None` once it exited, so that no signal reaches a reused id.
 pub(crate) type Running = Mutex<Option<Pid>>;
@@ -99,7 +109,7 @@ impl Attachment {
         self.client.is_some()
     }
 
-    fn attach(
+    pub(crate) fn attach(
         &mut self,
         socket: UnixStream,
         output: SyncSender<Vec<u8>>,

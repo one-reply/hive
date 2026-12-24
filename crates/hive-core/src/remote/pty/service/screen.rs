@@ -1,5 +1,5 @@
 use super::telemetry;
-use crate::program_status::{Blocker, ProgramState, QUERY_REPLY, Scanner, Signal};
+use crate::program_status::{self, ProgramState, QUERY_REPLY, Scanner, Signal};
 use crate::{
     agent::{AgentKind, AgentStatus, hooks, launch::ResumeSession},
     pty_server::{Attachment, Mirror, Running},
@@ -165,20 +165,7 @@ impl Mirror for Screen {
             result.push_str(&visible.state_formatted());
         }
         if let Some(state) = self.status {
-            let state = match state {
-                ProgramState::Idle => "idle",
-                ProgramState::Working => "working",
-                ProgramState::Done => "done",
-                ProgramState::Clear => "clear",
-                ProgramState::Error => "error",
-                ProgramState::Blocked(None) => "blocked",
-                ProgramState::Blocked(Some(Blocker::Permission)) => "blocked:kind=permission",
-                ProgramState::Blocked(Some(Blocker::Question)) => "blocked:kind=question",
-                ProgramState::Blocked(Some(Blocker::Auth)) => "blocked:kind=auth",
-            };
-            result.push_str("\x1b]7501;state=");
-            result.push_str(state);
-            result.push('\u{7}');
+            result.push_str(&program_status::report_sequence(state));
         }
         result.into_bytes()
     }

@@ -30,11 +30,16 @@ pub fn set_palette(palette: Palette) {
 // ponytail: a color the program set itself with OSC 4/10/11 is drawn but not reported, because
 // the request arrives while the event loop holds the grid; answer from the UI thread if a
 // program is found that reads back its own color.
-pub(super) fn reported(index: usize) -> Option<Rgb> {
+pub(crate) fn reported(index: usize) -> Option<Rgb> {
     PALETTE
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .and_then(|palette| palette.color(index))
+}
+
+/// The colors set by [`set_palette`], to hand to an owner that answers queries on its own.
+pub(crate) fn current() -> Option<Palette> {
+    *PALETTE.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Palette {

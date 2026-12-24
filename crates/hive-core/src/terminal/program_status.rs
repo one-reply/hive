@@ -190,6 +190,23 @@ impl Scanner {
     }
 }
 
+/// The sequence that reports `state` again, for an owner that draws its screen on attach.
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+pub(crate) fn report_sequence(state: ProgramState) -> String {
+    let state = match state {
+        ProgramState::Idle => "idle",
+        ProgramState::Working => "working",
+        ProgramState::Done => "done",
+        ProgramState::Clear => "clear",
+        ProgramState::Error => "error",
+        ProgramState::Blocked(None) => "blocked",
+        ProgramState::Blocked(Some(Blocker::Permission)) => "blocked:kind=permission",
+        ProgramState::Blocked(Some(Blocker::Question)) => "blocked:kind=question",
+        ProgramState::Blocked(Some(Blocker::Auth)) => "blocked:kind=auth",
+    };
+    format!("\x1b]7501;state={state}\x07")
+}
+
 /// What one terminal's program told it, kept by the PTY reader until the app collects it.
 #[derive(Clone, Debug, Default)]
 pub struct ProgramStatus {

@@ -27,6 +27,8 @@ pub mod language_service;
 pub mod line_edit;
 #[cfg(feature = "desktop")]
 pub mod llm;
+#[cfg(feature = "desktop")]
+pub mod local_pty;
 #[cfg(any(feature = "desktop", feature = "remote-helper"))]
 pub mod pipeline;
 #[cfg(any(feature = "desktop", feature = "remote-helper"))]

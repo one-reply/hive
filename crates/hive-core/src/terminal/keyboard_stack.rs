@@ -23,7 +23,7 @@ const ALT_SCREEN: u16 = 1049;
 const CANCEL: u8 = 0x18;
 
 #[derive(Default)]
-pub(super) struct KeyboardStackGuard {
+pub(crate) struct KeyboardStackGuard {
     parser: Parser,
     depths: Depths,
 }
@@ -31,7 +31,7 @@ pub(super) struct KeyboardStackGuard {
 impl KeyboardStackGuard {
     /// Replaces the final byte of every push the stack has no room for, so the parser behind
     /// this one drops the sequence. Everything else passes through untouched.
-    pub(super) fn filter(&mut self, bytes: &mut [u8]) {
+    pub(crate) fn filter(&mut self, bytes: &mut [u8]) {
         let mut done = 0;
         while done < bytes.len() {
             let parsed = self

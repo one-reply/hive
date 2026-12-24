@@ -36,28 +36,7 @@ pub(super) fn spawn(
     // the session, attaches its controlling terminal and installs all three stdio fds.
     unsafe {
         command.pre_exec(move || {
-            // std inherits the spawning thread's signal mask, and Hive spawns from executor
-            // threads that block signals. A child that never unblocks them (Claude Code)
-            // would miss SIGWINCH for good and keep drawing at its startup size.
-            let mut unblocked = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-            if libc::sigemptyset(unblocked.as_mut_ptr()) != 0
-                || libc::sigprocmask(libc::SIG_SETMASK, unblocked.as_ptr(), std::ptr::null_mut())
-                    != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            for signal in [
-                libc::SIGCHLD,
-                libc::SIGHUP,
-                libc::SIGINT,
-                libc::SIGQUIT,
-                libc::SIGTERM,
-                libc::SIGALRM,
-            ] {
-                if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-            }
+            reset_signals()?;
             rustix_openpty::login_tty(slave.take().expect("spawn calls pre_exec once"))?;
             Ok(())
         });
@@ -68,6 +47,43 @@ pub(super) fn spawn(
         .spawn()
         .map_err(TerminalError::pty("start the process"))?;
     Ok((child, File::from(pty.controller)))
+}
+
+/// [`spawn`] for a reader that waits for the output, at the size of a pane not yet laid out.
+pub(crate) fn spawn_waiting(command: Command) -> io::Result<(Child, File)> {
+    let size = super::TerminalSize::new(80, 24).window_size();
+    let (child, controller) = spawn(command, size).map_err(io::Error::other)?;
+    let flags = fcntl_getfl(&controller)?;
+    fcntl_setfl(&controller, flags - OFlags::NONBLOCK)?;
+    Ok((child, controller))
+}
+
+/// std inherits the spawning thread's signal mask, and Hive spawns from executor threads that
+/// block signals. A child that never unblocks them (Claude Code) would miss SIGWINCH for good
+/// and keep drawing at its startup size. Only async-signal-safe calls: it runs before exec.
+pub(crate) fn reset_signals() -> io::Result<()> {
+    let mut unblocked = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // The set is initialized by `sigemptyset` before it is read.
+    unsafe {
+        if libc::sigemptyset(unblocked.as_mut_ptr()) != 0
+            || libc::sigprocmask(libc::SIG_SETMASK, unblocked.as_ptr(), std::ptr::null_mut()) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        for signal in [
+            libc::SIGCHLD,
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGTERM,
+            libc::SIGALRM,
+        ] {
+            if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn command(cwd: Option<&Path>, shell: Option<&str>) -> io::Result<Command> {
