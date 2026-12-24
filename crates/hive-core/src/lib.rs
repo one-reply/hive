@@ -49,6 +49,8 @@ mod package_manager;
 mod path_encoding;
 #[path = "terminal/program_status.rs"]
 pub mod program_status;
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+mod pty_server;
 pub mod remote;
 #[cfg(any(feature = "desktop", feature = "remote-helper"))]
 #[path = "terminal/activity.rs"]
