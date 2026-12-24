@@ -55,7 +55,8 @@ pub(crate) enum AgentsEvent {
     /// Show and focus the pane of this session.
     Reveal(EntityId),
     Attention(EntityId, AgentStatus),
-    Launch(Host, PathBuf, Option<Launch>),
+    /// Open a pane running the launch, and give its new agent the task when there is one.
+    Launch(Host, PathBuf, Option<Launch>, Option<String>),
     /// `hive agent start`: open a named agent beside the caller's pane; the workspace answers
     /// with [`Agents::started`].
     Spawn(SpawnRequest),
@@ -454,7 +455,19 @@ impl Agents {
         launch: Option<Launch>,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(AgentsEvent::Launch(host, worktree, launch));
+        cx.emit(AgentsEvent::Launch(host, worktree, launch, None));
+    }
+
+    /// [`Self::start`] for an agent the user gave its first task in the same form.
+    pub(crate) fn start_with_task(
+        &mut self,
+        host: Host,
+        worktree: PathBuf,
+        launch: Option<Launch>,
+        task: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(AgentsEvent::Launch(host, worktree, launch, task));
     }
 
     pub(crate) fn endpoint(&self) -> Option<PaneEndpoint> {

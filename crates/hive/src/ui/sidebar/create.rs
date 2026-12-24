@@ -1,66 +1,42 @@
-//! Create a worktree and optionally launch its first agent.
+//! Create a worktree and optionally start its first agent, on a task typed here or read from
+//! an issue or pull request.
 use super::*;
+use crate::state::{pipelines::Pipelines, projects::Origin};
 use crate::ui::{
-    agent_logo,
     dialog::{field, initial_focus},
     disclosure::inline_error,
 };
 use gpui_kit::component::{
-    Disableable as _, Icon, IndexPath,
-    searchable_list::{SearchableListItem, SearchableVec},
-    select::{Select, SelectState},
+    Disableable as _, IndexPath,
+    input::{InputEvent, Textarea, TextareaState},
+    searchable_list::SearchableVec,
+    select::{Select, SelectEvent, SelectState},
 };
-use hive_core::agent::{
-    AgentKind,
-    launch::{self, Launch},
-};
+use hive_core::agent::launch;
+use hive_core::git::pull_request::task::Source;
+
+mod launch_options;
+mod link_field;
+use launch_options::{CLI_DEFAULT, StartItem, launch_for, selected};
 
 const WIDTH: Pixels = px(480.);
 const DEFAULT_BASE: &str = "Default branch";
+/// The Task field grows with its text between these many rows.
+const TASK_ROWS: (usize, usize) = (3, 8);
+const LINK_FIRST: &str = "Load the link first, or clear it.";
 
-/// A "Start with" choice: a plain terminal (`None`) or an agent.
-#[derive(Clone, IntoElement)]
-struct StartItem(Option<AgentKind>);
-
-impl StartItem {
-    fn name(&self) -> &'static str {
-        self.0.map_or("Terminal", AgentKind::name)
-    }
-}
-
-impl SearchableListItem for StartItem {
-    type Value = Option<AgentKind>;
-    fn title(&self) -> SharedString {
-        self.name().into()
-    }
-    fn display_title(&self) -> Option<AnyElement> {
-        Some(self.clone().into_any_element())
-    }
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.clone()
-    }
-    fn value(&self) -> &Option<AgentKind> {
-        &self.0
-    }
-}
-
-impl RenderOnce for StartItem {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let icon = match self.0 {
-            Some(kind) => agent_logo::icon(kind, cx),
-            None => Icon::new(Lucide::SquareTerminal),
-        };
-        h_flex()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .child(icon.size_4().flex_none())
-            .child(div().min_w_0().truncate().child(self.name()))
-    }
+/// A muted line under a field.
+fn note(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
 }
 
 struct CreateWorktree {
     projects: Entity<Projects>,
+    /// Holds the model catalogs. Absent only where the app's state is not set up.
+    pipelines: Option<Entity<Pipelines>>,
     project: PathBuf,
     host: Host,
     name: Entity<InputState>,
@@ -68,10 +44,24 @@ struct CreateWorktree {
     cancel: FocusHandle,
     base: Entity<SelectState<SearchableVec<String>>>,
     agent: Entity<SelectState<SearchableVec<StartItem>>>,
+    model: Entity<SelectState<SearchableVec<String>>>,
+    mode: Entity<SelectState<SearchableVec<String>>>,
+    /// The chosen agent's models as the model list shows them.
+    catalog: Vec<String>,
+    task: Entity<TextareaState>,
+    link: Entity<InputState>,
+    /// What the link in its field names, once read.
+    source: Option<Source>,
+    /// The task and name Hive filled in last, which a newer link may replace.
+    inserted_task: String,
+    suggested_name: String,
+    /// The link being read.
+    reading: Option<Task<()>>,
     error: Option<String>,
     busy: bool,
     _load: Task<()>,
     _create: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl CreateWorktree {
@@ -84,30 +74,67 @@ impl CreateWorktree {
     ) -> Self {
         let name =
             cx.new(|cx| InputState::new(window, cx).placeholder("Task name, or leave empty"));
-        let base = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(vec![DEFAULT_BASE.to_owned()]),
-                Some(IndexPath::default()),
-                window,
-                cx,
-            )
-            .searchable(true)
+        let link = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("GitHub or GitLab issue, PR or MR address")
         });
+        let task = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(TASK_ROWS.0, TASK_ROWS.1)
+                .placeholder("What the agent should do, or leave empty")
+        });
+        let mut list = |items: Vec<String>, searchable: bool| {
+            cx.new(|cx| {
+                SelectState::new(
+                    SearchableVec::new(items),
+                    Some(IndexPath::default()),
+                    window,
+                    cx,
+                )
+                .searchable(searchable)
+            })
+        };
+        let base = list(vec![DEFAULT_BASE.to_owned()], true);
+        let model = list(vec![CLI_DEFAULT.to_owned()], true);
+        let mode = list(vec![CLI_DEFAULT.to_owned()], false);
         let agent = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(
-                    std::iter::once(StartItem(None))
-                        .chain(launch::AGENTS.map(|kind| StartItem(Some(kind))))
-                        .collect::<Vec<_>>(),
-                ),
+                SearchableVec::new(StartItem::all()),
                 Some(IndexPath::default()),
                 window,
                 cx,
             )
         });
-        let task = projects.read(cx).bases(&host, &project, cx);
+        let pipelines = cx.try_global::<AppState>().map(|app| app.pipelines.clone());
+        let mut subscriptions = vec![
+            cx.subscribe_in(
+                &agent,
+                window,
+                |this, _, _: &SelectEvent<SearchableVec<StartItem>>, window, cx| {
+                    this.agent_changed(window, cx)
+                },
+            ),
+            cx.subscribe_in(
+                &link,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => this.link_edited(cx),
+                    InputEvent::PressEnter { .. } => this.read_link(window, cx),
+                    _ => {}
+                },
+            ),
+            // The permission warning follows the choice.
+            cx.subscribe(&mode, |_, _, _: &SelectEvent<SearchableVec<String>>, cx| {
+                cx.notify()
+            }),
+        ];
+        if let Some(pipelines) = &pipelines {
+            subscriptions.push(cx.observe_in(pipelines, window, |this, _, window, cx| {
+                this.refresh_models(window, cx)
+            }));
+        }
+        let bases = projects.read(cx).bases(&host, &project, cx);
         let load = cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result = bases.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(mut branches) => {
@@ -123,6 +150,7 @@ impl CreateWorktree {
         });
         Self {
             projects,
+            pipelines,
             project,
             host,
             name,
@@ -130,51 +158,70 @@ impl CreateWorktree {
             cancel: cx.focus_handle(),
             base,
             agent,
+            model,
+            mode,
+            catalog: Vec::new(),
+            task,
+            link,
+            source: None,
+            inserted_task: String::new(),
+            suggested_name: String::new(),
+            reading: None,
             error: None,
             busy: false,
             _load: load,
             _create: None,
+            _subscriptions: subscriptions,
         }
     }
 
+    /// Where the worktree starts: the loaded request's branch, else the chosen base.
+    fn origin(&self, cx: &App) -> Origin {
+        if let Some(head) = self.source.as_ref().and_then(Source::head) {
+            return Origin::Request(head.clone());
+        }
+        Origin::Base(
+            selected(&self.base, cx)
+                .filter(|base| base != DEFAULT_BASE)
+                .unwrap_or_default(),
+        )
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.reading.is_some() {
+            return;
+        }
+        if self.source.is_none() && !self.link.read(cx).value().trim().is_empty() {
+            self.error = Some(LINK_FIRST.into());
+            cx.notify();
             return;
         }
         let name = self.name.read(cx).value().to_string();
-        let base = self
-            .base
-            .read(cx)
-            .selected_value()
-            .filter(|s| s.as_str() != DEFAULT_BASE)
-            .cloned()
-            .unwrap_or_default();
-        let launch = self
-            .agent
-            .read(cx)
-            .selected_value()
-            .copied()
-            .flatten()
-            .map(Launch::New);
+        let origin = self.origin(cx);
+        let agent = self.chosen_agent(cx);
+        let launch = agent
+            .map(|agent| launch_for(agent, selected(&self.model, cx), selected(&self.mode, cx)));
+        // The field is disabled for a plain terminal, so nothing in it is sent there.
+        let text = agent
+            .map(|_| self.task.read(cx).value().trim().to_owned())
+            .filter(|text| !text.is_empty());
         self.busy = true;
         self.error = None;
-        let task = self.projects.update(cx, |projects, cx| {
-            projects.create_worktree(&self.host, &self.project, name, base, launch.clone(), cx)
+        let created = self.projects.update(cx, |projects, cx| {
+            projects.create_worktree(&self.host, &self.project, name, origin, launch.clone(), cx)
         });
         self._create = Some(cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result = created.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
                     Ok(path) => {
                         window.close_dialog(cx);
-                        let launch = launch.clone();
                         let host = this.host.clone();
                         window.defer(cx, move |_, cx| {
-                            AppState::get(cx)
-                                .agents
-                                .clone()
-                                .update(cx, |agents, cx| agents.start(host, path, launch, cx));
+                            AppState::get(cx).agents.clone().update(cx, |agents, cx| {
+                                agents.start_with_task(host, path, launch, text, cx)
+                            });
                         });
                     }
                     Err(error) => {
@@ -206,23 +253,55 @@ impl Render for CreateWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let create_hover = Hover::new("create-start", window, cx);
         let cancel_hover = Hover::new("cancel-create", window, cx);
+        let terminal = self.chosen_agent(cx).is_none();
         v_flex()
             .gap_3()
+            .child(self.render_link(window, cx))
             .child(field(
                 "Task name",
                 TextField::input(Input::new(&self.name).disabled(self.busy), &self.name, cx),
                 cx,
             ))
-            .child(field(
-                "Base branch",
-                Select::new(&self.base).disabled(self.busy).w_full(),
-                cx,
-            ))
+            .child(match self.source.as_ref().and_then(Source::head) {
+                Some(head) => field(
+                    "Branch",
+                    div().text_sm().child(format!(
+                        "{}{}",
+                        head.local_branch(),
+                        if head.is_fork() { ", from a fork" } else { "" }
+                    )),
+                    cx,
+                ),
+                None => field(
+                    "Base branch",
+                    Select::new(&self.base).disabled(self.busy).w_full(),
+                    cx,
+                ),
+            })
             .child(field(
                 "Start with",
                 Select::new(&self.agent).disabled(self.busy).w_full(),
                 cx,
             ))
+            .children(self.render_agent_options(cx))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field(
+                        "Task",
+                        TextField::textarea(
+                            Textarea::new(&self.task).disabled(self.busy || terminal),
+                            &self.task,
+                            cx,
+                        ),
+                        cx,
+                    ))
+                    .children(
+                        terminal.then(|| {
+                            note("Choose an agent under Start with to send it a task.", cx)
+                        }),
+                    ),
+            )
             .children(inline_error(
                 "create-worktree-error",
                 self.error.clone().map(Into::into),
@@ -262,7 +341,7 @@ impl Render for CreateWorktree {
                             .icon(Lucide::Play)
                             .label("Create & Start")
                             .loading(self.busy)
-                            .disabled(self.busy)
+                            .disabled(self.busy || self.reading.is_some())
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                             .smooth_hover(ButtonLook::Primary, &create_hover, cx),
                     ),
@@ -310,46 +389,4 @@ fn show_form(title: String, form: Entity<CreateWorktree>, window: &mut Window, c
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{CreateWorktree, Host, Projects, Store, show_form};
-    use crate::ui::destructive::testing::{is_open, press, settle, window};
-    use gpui_kit as gpui;
-    use gpui_kit::{AppContext as _, Focusable as _, TestAppContext};
-
-    #[gpui::test]
-    fn enter_from_the_task_field_runs_creation_and_keeps_a_failed_form_open(
-        cx: &mut TestAppContext,
-    ) {
-        let cx = window(cx);
-        let form = cx.update(|window, cx| {
-            let store = cx.new(Store::with_held_recovery);
-            let projects = cx.new(|cx| Projects::new(&store, cx));
-            let form = cx.new(|cx| {
-                CreateWorktree::new(projects, "/removed".into(), Host::Local, window, cx)
-            });
-            show_form("New worktree".into(), form.clone(), window, cx);
-            form
-        });
-        settle(cx);
-        cx.update(|window, cx| {
-            assert!(form.read(cx).name.focus_handle(cx).is_focused(window));
-            // Clear the earlier base-branch lookup error to distinguish a new submission.
-            form.update(cx, |form, _| form.error = None);
-        });
-        cx.simulate_input("feature");
-        press("enter", cx);
-        assert!(is_open(cx));
-        cx.update(|window, cx| {
-            let form = form.read(cx);
-            assert_eq!(
-                form.error.as_deref(),
-                Some("Project is no longer available")
-            );
-            assert_eq!(form.name.read(cx).value().as_str(), "feature");
-            window.focus(&form.cancel.clone(), cx);
-        });
-        settle(cx);
-        press("enter", cx);
-        assert!(!is_open(cx));
-    }
-}
+mod tests;

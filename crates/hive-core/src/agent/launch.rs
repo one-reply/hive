@@ -3,11 +3,12 @@ mod catalog;
 pub use catalog::pipeline_models;
 mod pipeline;
 pub use pipeline::{
-    PipelineLaunch, PipelineRole, pipeline_efforts, pipeline_modes, validate_pipeline_profile,
+    PipelineLaunch, PipelineRole, pipeline_efforts, pipeline_modes, session_modes,
+    validate_pipeline_profile,
 };
 
 use super::AgentKind;
-use crate::{command, host::Host};
+use crate::{command, host::Host, pipeline::Profile};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
@@ -101,6 +102,8 @@ pub(crate) fn new_opencode_session_id() -> String {
 pub enum Launch {
     /// Start a new conversation using the CLI's existing permissions and login.
     New(AgentKind),
+    /// Start a new conversation with the model and permission mode the user chose for it.
+    Configured(Profile),
     /// Resume exactly this conversation, never the ambiguous last session.
     Resume(ResumeSession),
     /// A project-bound pipeline step with a role and a required typed handoff.
@@ -142,6 +145,7 @@ impl Launch {
         match self {
             Self::New(agent) => *agent,
             Self::Resume(session) => session.agent,
+            Self::Configured(profile) => profile.agent,
             Self::Pipeline(spec) => spec.profile.agent,
         }
     }
@@ -168,7 +172,7 @@ impl Launch {
     /// The conversation this launch continues, when its id is known before it starts.
     pub fn session(&self) -> Option<&ResumeSession> {
         match self {
-            Self::New(_) => None,
+            Self::New(_) | Self::Configured(_) => None,
             Self::Resume(session) => Some(session),
             Self::Pipeline(spec) => spec.resume.as_ref(),
         }
@@ -232,6 +236,7 @@ impl Launch {
     fn arguments(&self, hook_settings: Option<&str>) -> Result<Vec<String>, LaunchError> {
         let mut args = match self {
             Self::Pipeline(spec) => spec.arguments()?,
+            Self::Configured(profile) => pipeline::session_arguments(profile)?,
             _ => Vec::new(),
         };
         if let Self::Resume(session) = self {
@@ -287,6 +292,7 @@ pub enum LaunchError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::PermissionMode;
     #[test]
     fn interactive_agents_get_the_selected_worktree_as_both_cwd_and_pwd() {
         let cwd = Path::new("/tmp/selected worktree");
@@ -310,6 +316,64 @@ mod tests {
                 .arguments(Some("{}"))
                 .unwrap(),
             Vec::<String>::new()
+        );
+    }
+    #[test]
+    fn a_chosen_model_and_mode_become_each_cli_flags_and_no_prompt() {
+        let configured = |agent, model: &str, mode| {
+            Launch::Configured(Profile {
+                agent,
+                model: model.into(),
+                effort: String::new(),
+                mode,
+            })
+        };
+        assert_eq!(
+            configured(
+                AgentKind::ClaudeCode,
+                "opus",
+                Some(PermissionMode::AcceptEdits)
+            )
+            .local_arguments(None)
+            .unwrap(),
+            ["--model", "opus", "--permission-mode", "acceptEdits"]
+        );
+        assert_eq!(
+            configured(AgentKind::Codex, "gpt-6-codex", Some(PermissionMode::Plan))
+                .local_arguments(None)
+                .unwrap(),
+            [
+                "--model",
+                "gpt-6-codex",
+                "--sandbox",
+                "read-only",
+                "--no-daemon"
+            ]
+        );
+        assert_eq!(
+            configured(AgentKind::Antigravity, "", Some(PermissionMode::Bypass))
+                .local_arguments(None)
+                .unwrap(),
+            ["--dangerously-skip-permissions"]
+        );
+        // The CLI's own defaults add nothing, so this launches as `Launch::New` does.
+        for agent in [AgentKind::ClaudeCode, AgentKind::Codex] {
+            assert_eq!(
+                configured(agent, "", None).local_arguments(None).unwrap(),
+                Launch::New(agent).local_arguments(None).unwrap()
+            );
+        }
+        assert!(
+            configured(AgentKind::ClaudeCode, "--resume", None)
+                .arguments(None)
+                .is_err()
+        );
+        // OpenCode's full screen takes neither, so a choice for it is refused, not dropped.
+        assert!(session_modes(AgentKind::OpenCode).is_empty());
+        assert!(
+            configured(AgentKind::OpenCode, "a/b", None)
+                .arguments(None)
+                .is_err()
         );
     }
     #[test]

@@ -15,7 +15,6 @@ mod models;
 mod modes;
 use instructions::PromptPicker;
 use models::ModelPicker;
-pub(super) use modes::mode_label;
 pub(super) struct Inspector {
     picker: ModelPicker,
     pub(super) name: Entity<InputState>,

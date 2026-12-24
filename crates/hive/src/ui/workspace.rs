@@ -235,19 +235,33 @@ impl Workspace {
             }),
             cx.subscribe_in(&agents, window, |this, _, event, window, cx| match event {
                 AgentsEvent::Reveal(session) => this.reveal_session(*session, window, cx),
-                AgentsEvent::Launch(host, path, launch) => {
+                AgentsEvent::Launch(host, path, launch, task) => {
                     if let Some(project) = this.project_of(host, path, cx) {
                         this.shown = Some(project.clone());
                         this.restore_dock(window, cx);
-                        this.center(&project, window, cx).open_agent(
+                        let session = this.center(&project, window, cx).open_agent(
                             path,
                             launch.clone(),
                             window,
                             cx,
                         );
+                        let agent = launch.as_ref().map(hive_core::agent::launch::Launch::agent);
+                        if let (Some(agent), Some(task)) = (agent, task.clone()) {
+                            session.update(cx, |session, cx| session.queue_task(agent, task, cx));
+                        }
                         this.sync_active_worktrees(cx);
                         this.save_center(&project, window, cx);
                         cx.notify();
+                    } else if let Some(task) = task {
+                        // The worktree exists but no scan lists it yet: keep what was typed.
+                        cx.write_to_clipboard(ClipboardItem::new_string(task.clone()));
+                        window.push_notification(
+                            Notification::warning(
+                                "The new worktree is not listed yet, so its agent did not start. \
+                                 The task is on the clipboard.",
+                            ),
+                            cx,
+                        );
                     }
                 }
                 // Each worktree's Files marks the files its agents change.

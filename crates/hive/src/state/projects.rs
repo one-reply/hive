@@ -9,10 +9,25 @@ use hive_core::worktree::{self, Removal, WorktreeError};
 
 use super::store::Store;
 use hive_core::agent::launch::Launch;
+use hive_core::git::pull_request::task;
 
 mod creating;
 
 pub(crate) use hive_core::state::workspace::Selection;
+
+/// Where a new worktree starts.
+pub enum Origin {
+    /// On a new branch off this base; an empty one takes the repository's default.
+    Base(String),
+    /// On the branch of a pull or merge request.
+    Request(task::RequestHead),
+}
+
+impl From<String> for Origin {
+    fn from(base: String) -> Self {
+        Self::Base(base)
+    }
+}
 
 /// Scanned projects (git worktrees etc.), the current selection and worktree lifecycle.
 /// Rescans whenever the [`Store`]'s project list changes and after creating/removing a worktree.
@@ -190,6 +205,21 @@ impl Projects {
         })
     }
 
+    /// Reads the issue or pull / merge request at `link` with the CLI on the project's host.
+    pub(crate) fn task_source(
+        &self,
+        host: &Host,
+        project: &Path,
+        link: task::Link,
+        cx: &App,
+    ) -> Task<Result<task::Source, String>> {
+        let project = self.project(host, project).cloned();
+        cx.background_executor().spawn(async move {
+            let project = project.ok_or("Project is no longer available")?;
+            task::fetch(&project.host, &project.path, &link).map_err(|error| error.to_string())
+        })
+    }
+
     /// Creates a worktree (generated name when `name` is blank), copies the ignored files the
     /// project's `.worktreeinclude` names into a local one, rescans and returns its path.
     pub fn create_worktree(
@@ -197,13 +227,14 @@ impl Projects {
         host: &Host,
         project: &Path,
         name: String,
-        base: String,
+        origin: impl Into<Origin>,
         launch: Option<Launch>,
         cx: &mut Context<Self>,
     ) -> Task<Result<PathBuf, String>> {
         let Some(project) = self.project(host, project).cloned() else {
             return Task::ready(Err("Project is no longer available".into()));
         };
+        let origin = origin.into();
         let stop = self.creating.begin(&project.host, &project.path);
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -218,8 +249,15 @@ impl Projects {
                                 .check_executable(&project.host)
                                 .map_err(|error| error.to_string())?;
                         }
-                        let created = worktree::create(&project, Some(&name), Some(&base), &stop)
-                            .map_err(creating::failure)?;
+                        let created = match &origin {
+                            Origin::Base(base) => {
+                                worktree::create(&project, Some(&name), Some(base), &stop)
+                            }
+                            Origin::Request(head) => {
+                                worktree::create_for_request(&project, Some(&name), head, &stop)
+                            }
+                        }
+                        .map_err(creating::failure)?;
                         // shortcut: `.worktreeinclude` is copied with local file I/O; copy over
                         // the host when SSH projects ask for it.
                         if project.host.is_local() {

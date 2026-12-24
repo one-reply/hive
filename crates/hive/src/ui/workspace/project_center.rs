@@ -10,6 +10,7 @@ use gpui_kit::component::dock::{BasePanelView, DockEvent, Panel};
 use super::center_dock::CenterDock;
 use super::*;
 use crate::state::git::{ConflictRequest, DiffRequest};
+use crate::state::terminal_session::TerminalSession;
 use crate::terminal::panel::Reveal;
 
 mod agent_draft;
@@ -238,7 +239,7 @@ impl ProjectCenter {
         launch: Option<hive_core::agent::launch::Launch>,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Entity<TerminalSession> {
         let panel = TerminalPanel::open_with_launch(
             &self.host,
             Some(cwd),
@@ -248,9 +249,11 @@ impl ProjectCenter {
             window,
             cx,
         );
+        let session = panel.read(cx).active_session(cx);
         self.add(panel_handle(panel.clone()), window, cx);
         self.terminals.push(panel);
         self.sync_alone(cx);
+        session
     }
 
     /// Activates the diff tab for `request`, or opens one.
