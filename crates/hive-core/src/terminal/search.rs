@@ -16,8 +16,6 @@ use super::Terminal;
 /// How far past the screen a soft-wrapped line is followed when highlighting: one line can
 /// fill the whole scrollback, and this runs on every frame.
 const WRAPPED_ROWS: i32 = 100;
-/// Rows at the top of the screen that the search bar covers.
-const COVERED_ROWS: i32 = 2;
 
 /// Which match to go to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,10 +65,11 @@ impl SearchQuery {
 
 impl Terminal {
     /// Selects the match `step` leads to, wrapping around the buffer, and scrolls it into
-    /// view. `false`, with nothing selected, when there is none.
+    /// view, below the `covered` rows at the top that the search bar hides as far as the
+    /// history allows. `false`, with nothing selected, when there is no match.
     // shortcut: a query with no match reads the whole scrollback on the caller's thread; move
     // it off that thread if typing lags at the largest scrollback.
-    pub fn search(&self, query: &SearchQuery, step: SearchStep) -> bool {
+    pub fn search(&self, query: &SearchQuery, step: SearchStep, covered: usize) -> bool {
         let mut term = self.term.lock();
         let current = term
             .selection
@@ -105,20 +104,38 @@ impl Terminal {
             offset,
             term.screen_lines(),
             term.grid().history_size(),
+            covered,
         );
         term.scroll_display(Scroll::Delta(wanted as i32 - offset as i32));
         true
     }
+
+    /// The rows of the view that the selection, the current match while searching, starts and
+    /// ends on: 0 is the top row, and a row outside the screen is off view.
+    pub fn selection_rows(&self) -> Option<RangeInclusive<i32>> {
+        let term = self.term.lock();
+        let range = term.selection.as_ref()?.to_range(&*term)?;
+        let offset = term.grid().display_offset() as i32;
+        Some(range.start.line.0 + offset..=range.end.line.0 + offset)
+    }
 }
 
 /// The scroll offset that shows grid `line`: the current one when the line is in view below
-/// the search bar, else the one that puts it in the middle, as far as the history allows.
-fn offset_showing(line: i32, offset: usize, screen_lines: usize, history: usize) -> usize {
-    let row = line + offset as i32;
-    if (COVERED_ROWS..screen_lines as i32).contains(&row) {
+/// the `covered` rows, else the one that puts it in the middle, or just below those rows on a
+/// short screen, as far as the history allows.
+fn offset_showing(
+    line: i32,
+    offset: usize,
+    screen_lines: usize,
+    history: usize,
+    covered: usize,
+) -> usize {
+    let (screen, covered) = (screen_lines as i32, covered as i32);
+    if (covered..screen).contains(&(line + offset as i32)) {
         return offset;
     }
-    (screen_lines as i32 / 2 - line).clamp(0, history as i32) as usize
+    let row = (screen / 2).max(covered).min(screen - 1);
+    (row - line).clamp(0, history as i32) as usize
 }
 
 #[cfg(test)]
@@ -146,41 +163,41 @@ mod tests {
     fn starts_at_the_latest_match_and_walks_both_ways_around_the_buffer() {
         let terminal = terminal("one a\r\ntwo a\r\nthree a", 20, 5);
         let a = query("a");
-        assert!(terminal.search(&a, SearchStep::Here));
+        assert!(terminal.search(&a, SearchStep::Here, 2));
         assert_eq!(at(&terminal), (2, 6));
-        assert!(terminal.search(&a, SearchStep::Older));
+        assert!(terminal.search(&a, SearchStep::Older, 2));
         assert_eq!(at(&terminal), (1, 4));
-        assert!(terminal.search(&a, SearchStep::Older));
+        assert!(terminal.search(&a, SearchStep::Older, 2));
         assert_eq!(at(&terminal), (0, 4));
-        assert!(terminal.search(&a, SearchStep::Older));
+        assert!(terminal.search(&a, SearchStep::Older, 2));
         assert_eq!(at(&terminal), (2, 6), "wraps to the newest");
-        assert!(terminal.search(&a, SearchStep::Newer));
+        assert!(terminal.search(&a, SearchStep::Newer, 2));
         assert_eq!(at(&terminal), (0, 4), "wraps to the oldest");
-        assert!(terminal.search(&a, SearchStep::Newer));
+        assert!(terminal.search(&a, SearchStep::Newer, 2));
         assert_eq!(at(&terminal), (1, 4));
     }
 
     #[test]
     fn a_longer_query_keeps_the_match_being_typed() {
         let terminal = terminal("fox\r\nfog\r\nfar", 20, 5);
-        assert!(terminal.search(&query("f"), SearchStep::Here));
-        assert!(terminal.search(&query("f"), SearchStep::Older));
+        assert!(terminal.search(&query("f"), SearchStep::Here, 2));
+        assert!(terminal.search(&query("f"), SearchStep::Older, 2));
         assert_eq!(at(&terminal), (1, 0));
-        assert!(terminal.search(&query("fog"), SearchStep::Here));
+        assert!(terminal.search(&query("fog"), SearchStep::Here, 2));
         assert_eq!(at(&terminal), (1, 0));
         assert_eq!(terminal.selected_text().as_deref(), Some("fog"));
-        assert!(!terminal.search(&query("fogs"), SearchStep::Here));
+        assert!(!terminal.search(&query("fogs"), SearchStep::Here, 2));
         assert_eq!(terminal.selected_text(), None);
     }
 
     #[test]
     fn text_is_literal_and_case_counts_only_when_the_query_has_a_capital() {
         let terminal = terminal("axb A.B a.b", 20, 2);
-        assert!(terminal.search(&query("a.b"), SearchStep::Here));
+        assert!(terminal.search(&query("a.b"), SearchStep::Here, 2));
         assert_eq!(at(&terminal), (0, 8));
-        assert!(terminal.search(&query("a.b"), SearchStep::Older));
+        assert!(terminal.search(&query("a.b"), SearchStep::Older, 2));
         assert_eq!(at(&terminal), (0, 4));
-        assert!(terminal.search(&query("A.B"), SearchStep::Older));
+        assert!(terminal.search(&query("A.B"), SearchStep::Older, 2));
         assert_eq!(at(&terminal), (0, 4), "the only capital match");
         assert!(SearchQuery::new("").is_none());
     }
@@ -189,25 +206,25 @@ mod tests {
     fn a_match_in_the_history_is_scrolled_into_view_below_the_bar() {
         let text: String = (0..40).map(|n| format!("line {n}\r\n")).collect();
         let terminal = terminal(&text, 20, 6);
-        assert!(terminal.search(&query("line 3"), SearchStep::Here));
+        assert!(terminal.search(&query("line 3"), SearchStep::Here, 2));
         assert_eq!(terminal.selected_text().as_deref(), Some("line 3"));
         assert_eq!(
             at(&terminal).0,
             4,
             "the newest, `line 39`, is already in view"
         );
-        assert!(terminal.search(&query("line 7"), SearchStep::Here));
+        assert!(terminal.search(&query("line 7"), SearchStep::Here, 2));
         assert_eq!(at(&terminal).0, 3, "centred");
-        assert!(terminal.search(&query("line 38"), SearchStep::Here));
+        assert!(terminal.search(&query("line 38"), SearchStep::Here, 2));
         assert!((2..6).contains(&at(&terminal).0));
     }
 
     #[test]
     fn finds_text_across_a_soft_wrap_and_wide_characters() {
         let terminal = terminal("abcdefgh\r\n界界x", 6, 4);
-        assert!(terminal.search(&query("efgh"), SearchStep::Here));
+        assert!(terminal.search(&query("efgh"), SearchStep::Here, 2));
         assert_eq!(terminal.selected_text().as_deref(), Some("efgh"));
-        assert!(terminal.search(&query("界x"), SearchStep::Here));
+        assert!(terminal.search(&query("界x"), SearchStep::Here, 2));
         assert_eq!(terminal.selected_text().as_deref(), Some("界x"));
     }
 
@@ -229,13 +246,38 @@ mod tests {
 
     #[test]
     fn a_line_is_left_where_it_is_unless_it_is_out_of_view_or_under_the_bar() {
-        assert_eq!(offset_showing(3, 0, 10, 100), 0);
-        assert_eq!(offset_showing(-20, 25, 10, 100), 25);
-        assert_eq!(offset_showing(-20, 0, 10, 100), 25);
-        assert_eq!(offset_showing(-20, 20, 10, 100), 25, "under the bar");
-        assert_eq!(offset_showing(-99, 0, 10, 100), 100, "the oldest rows");
-        assert_eq!(offset_showing(1, 0, 10, 100), 4);
-        assert_eq!(offset_showing(9, 50, 10, 100), 0);
-        assert_eq!(offset_showing(1, 0, 10, 0), 0, "no history to scroll");
+        let offset =
+            |line, offset, screen, history| offset_showing(line, offset, screen, history, 2);
+        assert_eq!(offset(3, 0, 10, 100), 0);
+        assert_eq!(offset(-20, 25, 10, 100), 25);
+        assert_eq!(offset(-20, 0, 10, 100), 25);
+        assert_eq!(offset(-20, 20, 10, 100), 25, "under the bar");
+        assert_eq!(
+            offset(-99, 0, 10, 100),
+            100,
+            "the oldest rows stay under it"
+        );
+        assert_eq!(offset(1, 0, 10, 100), 4);
+        assert_eq!(offset(9, 50, 10, 100), 0);
+        assert_eq!(offset(1, 0, 10, 0), 0, "no history to scroll");
+        assert_eq!(
+            offset(-20, 0, 3, 100),
+            22,
+            "below the bar on a short screen"
+        );
+        assert_eq!(offset(-20, 0, 1, 100), 20, "a screen the bar covers whole");
+        // A taller bar, at a large interface font over a small terminal one.
+        assert_eq!(offset_showing(-20, 23, 10, 100, 4), 25);
+    }
+
+    #[test]
+    fn the_selection_is_told_by_the_rows_of_the_view() {
+        let text: String = (0..40).map(|n| format!("line {n}\r\n")).collect();
+        let terminal = terminal(&text, 20, 6);
+        assert_eq!(terminal.selection_rows(), None);
+        assert!(terminal.search(&query("line 0"), SearchStep::Here, 2));
+        assert_eq!(terminal.selection_rows(), Some(0..=0), "nothing above it");
+        terminal.scroll(-3);
+        assert_eq!(terminal.selection_rows(), Some(-3..=-3));
     }
 }

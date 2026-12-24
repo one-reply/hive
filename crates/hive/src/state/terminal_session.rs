@@ -632,17 +632,19 @@ impl TerminalSession {
         }
     }
 
-    /// Selects and scrolls to the match `step` leads to; `false` when there is none.
+    /// Selects and scrolls to the match `step` leads to, keeping it out of the `covered` rows
+    /// at the top; `false` when there is none.
     pub(crate) fn search(
         &mut self,
         query: &SearchQuery,
         step: SearchStep,
+        covered: usize,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(terminal) = self.terminal() else {
             return false;
         };
-        let found = terminal.search(query, step);
+        let found = terminal.search(query, step, covered);
         cx.notify();
         found
     }

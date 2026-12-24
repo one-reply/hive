@@ -1,11 +1,11 @@
 //! The find bar as the window drives it: what is typed there stays out of the program.
 
 use super::super::{Find, TerminalView};
-use super::step_for_return;
+use super::{hidden_at_top, rows_above, step_for_return};
 use crate::state::terminal_session::TerminalSession;
 use alacritty_terminal::vte::ansi::Processor;
 use gpui_kit as gpui;
-use gpui_kit::{AppContext as _, Entity, KeyBinding, TestAppContext, VisualTestContext};
+use gpui_kit::{AppContext as _, Entity, KeyBinding, TestAppContext, VisualTestContext, px};
 use hive_core::terminal::{SearchStep, Terminal, TerminalSize};
 
 fn setup(cx: &mut TestAppContext) -> (Entity<TerminalView>, &mut VisualTestContext) {
@@ -103,6 +103,53 @@ fn find_again_returns_to_the_field_with_its_text_selected(cx: &mut TestAppContex
         "the old text was replaced"
     );
     assert_eq!(written(&view, cx), b"");
+}
+
+#[gpui::test]
+fn the_bar_moves_to_the_bottom_for_a_match_on_the_first_row(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    cx.simulate_input("apple");
+    draw(cx);
+    let top = cx
+        .debug_bounds("terminal-search")
+        .expect("the bar")
+        .origin
+        .y;
+    assert_eq!(selected_row(&view, cx), Some(2), "below the bar");
+
+    // No history: the match on the first row cannot be scrolled out from under it.
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert_eq!(selected_row(&view, cx), Some(0));
+    let moved = cx
+        .debug_bounds("terminal-search")
+        .expect("the bar")
+        .origin
+        .y;
+    assert!(moved > top + px(100.), "{top:?} {moved:?}");
+
+    // The field kept the keyboard through the move, and comes back up with the match.
+    cx.simulate_keystrokes("shift-enter");
+    draw(cx);
+    assert_eq!(selected_row(&view, cx), Some(2));
+    assert_eq!(cx.debug_bounds("terminal-search").unwrap().origin.y, top);
+    assert_eq!(written(&view, cx), b"");
+}
+
+#[test]
+fn only_a_match_on_the_rows_under_the_bar_moves_it() {
+    // The bar ends 30px below the first row's top.
+    assert_eq!(rows_above(px(30.), px(17.)), 2);
+    assert_eq!(rows_above(px(44.), px(14.)), 4);
+    assert_eq!(rows_above(px(30.), px(36.)), 1);
+    assert!(hidden_at_top(Some(0..=0), 2));
+    assert!(hidden_at_top(Some(1..=1), 2));
+    assert!(!hidden_at_top(Some(2..=2), 2));
+    assert!(hidden_at_top(Some(-1..=0), 2), "wrapped into view");
+    assert!(!hidden_at_top(Some(-3..=-3), 2), "scrolled away");
+    assert!(!hidden_at_top(None, 2));
 }
 
 #[test]

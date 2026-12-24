@@ -17,7 +17,7 @@ use super::view::TerminalView;
 const MIN_FONT_SIZE: Pixels = px(11.);
 /// Zed's "standard" terminal line height: tight like a native terminal, still readable.
 const LINE_HEIGHT_RATIO: f32 = 1.3;
-const GRID_PADDING: Pixels = px(4.);
+pub(super) const GRID_PADDING: Pixels = px(4.);
 
 pub struct TerminalElement {
     view: Entity<TerminalView>,
