@@ -98,10 +98,12 @@ extern "C-unwind" fn should_terminate(_: *mut AnyObject, _: Sel, _: *mut AnyObje
     if APPROVED.swap(false, Ordering::SeqCst) {
         return 1; // NSTerminateNow
     }
-    if !PENDING.swap(true, Ordering::SeqCst)
-        && !REQUESTS
-            .get()
-            .is_some_and(|sender| sender.try_send(()).is_ok())
+    if PENDING.swap(true, Ordering::SeqCst) {
+        // The open question answers this request too; a later quit is not the update's.
+        UPDATE.store(false, Ordering::SeqCst);
+    } else if !REQUESTS
+        .get()
+        .is_some_and(|sender| sender.try_send(()).is_ok())
     {
         PENDING.store(false, Ordering::SeqCst);
         return 0; // NSTerminateCancel
@@ -171,6 +173,17 @@ mod tests {
             0
         );
         assert!(receiver.is_empty());
+        // Sparkle asking while a question is already open leaves nothing for a later quit.
+        expect_update(true);
+        assert_eq!(
+            should_terminate(
+                std::ptr::null_mut(),
+                sel!(applicationShouldTerminate:),
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        assert!(!Request::new().is_for_update());
         // Only the request that follows Sparkle's notice is the update's.
         expect_update(true);
         assert!(Request::new().is_for_update());
