@@ -78,6 +78,8 @@ impl Screen {
                 );
             }
             Signal::Query => query = true,
+            // The Mac reads the sequence itself in the output it attaches to.
+            Signal::Notify => {}
         });
         if let Some(client) = &self.client
             && client.output.try_send(bytes.to_vec()).is_err()

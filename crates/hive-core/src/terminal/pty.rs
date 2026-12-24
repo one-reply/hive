@@ -60,8 +60,8 @@ impl Completion {
     }
 }
 
-/// The PTY's output as alacritty reads it, with OSC 7501 reports picked out on the way: its
-/// parser would drop them. The support query is answered from here too, ahead of any reply the
+/// The PTY's output as alacritty reads it, with OSC 7501 reports and notifications picked out
+/// on the way: its parser would drop them. The support query is answered from here too, ahead of any reply the
 /// parser queues for the same chunk, which is the order a probing program expects. The one
 /// thing changed on the way is a keyboard mode push that alacritty would panic on.
 pub(super) struct StatusReader {
@@ -86,6 +86,7 @@ impl Read for StatusReader {
         scanner.feed(&buf[..read], |signal| match signal {
             program_status::Signal::Report(state) => status.push(state),
             program_status::Signal::Query => listener.write(program_status::QUERY_REPLY.to_vec()),
+            program_status::Signal::Notify => status.ring(),
         });
         Ok(read)
     }

@@ -1,18 +1,23 @@
-//! The Program Status Protocol (OSC 7501): a program tells its terminal that it is working,
-//! done or waiting on the user, so Hive need not guess from output timing. Claude Code, Codex
-//! and OpenCode emit it; Claude Code and OpenCode only after the terminal answers the support
-//! query. Spec revision 0.4: <https://www.superlogical.com/rex/docs/build/program-status>.
+//! What a program tells its terminal about itself. The Program Status Protocol (OSC 7501)
+//! says that it is working, done or waiting on the user, so Hive need not guess from output
+//! timing. Claude Code, Codex and OpenCode emit it; Claude Code and OpenCode only after the
+//! terminal answers the support query. Spec revision 0.4:
+//! <https://www.superlogical.com/rex/docs/build/program-status>. A program that says nothing
+//! of the kind can still ring for the user: BEL, `OSC 9` or `OSC 777;notify`.
 //!
 //! alacritty's parser drops unknown OSC sequences before its handler sees them, so the PTY
-//! reader runs every chunk through a scanner of its own before the parser gets it.
+//! reader runs every chunk through a scanner of its own before the parser gets it. A BEL is
+//! left to that parser, which alone knows whether it ends another sequence.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
-const INTRODUCER: &[u8] = b"\x1b]7501;";
-/// Reports are a few dozen bytes; a longer one is noise or abuse, never something to buffer.
+const INTRODUCER: &[u8] = b"\x1b]";
+/// Reports are a few dozen bytes and notifications a line; a longer sequence is noise, abuse
+/// or one Hive does not read, never something to buffer.
 const MAX_PAYLOAD: usize = 4096;
 /// Reports the app has not collected yet. The app drains every tick, so this only bounds a
 /// program that floods reports while nobody looks.
@@ -48,12 +53,37 @@ pub enum Blocker {
     Auth,
 }
 
-/// One complete OSC 7501 sequence.
+/// One complete sequence Hive reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Signal {
     Report(ProgramState),
     /// `OSC 7501 ; ?`: the program asks whether the terminal understands reports.
     Query,
+    /// `OSC 9 ; message` or `OSC 777 ; notify ; …`: the program rings for the user. Its text
+    /// is the program's own and is not kept.
+    Notify,
+}
+
+/// What the text between `OSC` and its terminator says to Hive.
+fn sequence(body: &[u8]) -> Option<Signal> {
+    if let Some(payload) = body.strip_prefix(b"7501;") {
+        return parse(payload);
+    }
+    is_notification(body).then_some(Signal::Notify)
+}
+
+fn is_notification(body: &[u8]) -> bool {
+    if body.starts_with(b"777;notify;") {
+        return true;
+    }
+    // ConEmu's numbered commands share OSC 9, such as `9;4` progress and `9;9` directory.
+    body.strip_prefix(b"9;").is_some_and(|message| {
+        let first = message
+            .split(|&byte| byte == b';')
+            .next()
+            .unwrap_or_default();
+        !first.is_empty() && !first.iter().all(u8::is_ascii_digit)
+    })
 }
 
 /// Parses the payload between `OSC 7501 ;` and the terminator. Unknown keys and blocker kinds
@@ -92,8 +122,8 @@ pub(crate) fn parse(payload: &[u8]) -> Option<Signal> {
     Some(Signal::Report(state))
 }
 
-/// Finds OSC 7501 sequences in PTY output without consuming it. Fed chunk by chunk, so a
-/// sequence split across reads is still found.
+/// Finds the OSC sequences Hive reads in PTY output without consuming it. Fed chunk by chunk,
+/// so a sequence split across reads is still found.
 #[derive(Debug, Default)]
 pub(crate) struct Scanner {
     /// Bytes of [`INTRODUCER`] matched so far; its full length while inside a payload.
@@ -148,7 +178,7 @@ impl Scanner {
             self.payload.push(byte);
             return None;
         }
-        let signal = parse(&self.payload);
+        let signal = sequence(&self.payload);
         self.reset();
         signal
     }
@@ -160,16 +190,20 @@ impl Scanner {
     }
 }
 
-/// Reports from one terminal's program, queued by the PTY reader until the app collects them.
-/// A queue rather than the latest state: a turn shorter than the app's tick must still be
-/// seen as working.
+/// What one terminal's program told it, kept by the PTY reader until the app collects it.
 #[derive(Clone, Debug, Default)]
-pub struct ProgramStatus(Arc<Mutex<VecDeque<ProgramState>>>);
+pub struct ProgramStatus {
+    /// A queue rather than the latest state: a turn shorter than the app's tick must still be
+    /// seen as working.
+    reports: Arc<Mutex<VecDeque<ProgramState>>>,
+    /// When the program last rang, if not collected yet.
+    rang: Arc<Mutex<Option<Instant>>>,
+}
 
 impl ProgramStatus {
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn push(&self, state: ProgramState) {
-        let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = self.reports.lock().unwrap_or_else(|e| e.into_inner());
         if queue.len() == BACKLOG {
             queue.pop_front();
         }
@@ -178,18 +212,29 @@ impl ProgramStatus {
 
     /// Reports since the last call, oldest first.
     pub fn drain(&self) -> Vec<ProgramState> {
-        let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut queue = self.reports.lock().unwrap_or_else(|e| e.into_inner());
         queue.drain(..).collect()
     }
 
-    /// Queues what `output`, a captured piece of a program's output, reports: the PTY reader's
-    /// path without a PTY, so a test can replay a real sample.
+    /// The program rang: BEL or a notification sequence.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn ring(&self) {
+        *self.rang.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+
+    /// When the program last rang since the last call; any number of rings are one.
+    pub fn take_ring(&self) -> Option<Instant> {
+        self.rang.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Keeps what `output`, a captured piece of a program's output, says in its OSC sequences:
+    /// the PTY reader's path without a PTY, so a test can replay a real sample.
     #[cfg(any(test, all(feature = "desktop", feature = "test-support")))]
     pub fn replay(&self, output: &[u8]) {
-        Scanner::default().feed(output, |signal| {
-            if let Signal::Report(state) = signal {
-                self.push(state);
-            }
+        Scanner::default().feed(output, |signal| match signal {
+            Signal::Report(state) => self.push(state),
+            Signal::Notify => self.ring(),
+            Signal::Query => {}
         });
     }
 }
@@ -331,6 +376,7 @@ mod tests {
             scanner.feed(piece, |signal| match signal {
                 Signal::Report(state) => status.push(state),
                 Signal::Query => panic!("Codex does not ask whether reports are understood"),
+                Signal::Notify => panic!("Codex in a Hive pane sends no notification sequence"),
             });
         }
         status.drain()
@@ -362,6 +408,71 @@ mod tests {
                 "chunks of {chunk}"
             );
         }
+    }
+
+    #[test]
+    fn messages_in_osc_9_and_osc_777_ring_however_they_are_read() {
+        for sequence in [
+            &b"\x1b]9;Agent turn complete\x07"[..],
+            b"\x1b]9;3 tests failed\x1b\\",
+            "\x1b]9;\u{433}\u{43e}\u{442}\u{43e}\u{432}\u{43e}; done\x07".as_bytes(),
+            b"\x1b]777;notify;title;body\x1b\\",
+            b"\x1b]777;notify;title\x07",
+        ] {
+            for chunk in [1, 3, sequence.len()] {
+                let chunks: Vec<&[u8]> = sequence.chunks(chunk).collect();
+                assert_eq!(scan(&chunks), [Signal::Notify], "{sequence:?} by {chunk}");
+            }
+        }
+    }
+
+    #[test]
+    fn progress_numbered_commands_and_other_sequences_do_not_ring() {
+        for sequence in [
+            &b"\x1b]9;4;1;40\x07"[..],
+            b"\x1b]9;4;0\x07",
+            b"\x1b]9;4\x1b\\",
+            b"\x1b]9;9;/tmp\x07",
+            b"\x1b]9;\x07",
+            b"\x1b]9\x07",
+            b"\x1b]99;;kitty\x07",
+            b"\x1b]777;precmd\x07",
+            b"\x1b]777;notify\x07",
+            b"\x1b]2;9;not a message\x07",
+            b"\x1b]8;;https://example.com\x07",
+            b"9;plain text\x07",
+        ] {
+            assert_eq!(scan(&[sequence]), [], "{sequence:?}");
+        }
+    }
+
+    #[test]
+    fn a_truncated_or_broken_notification_does_not_ring() {
+        assert_eq!(scan(&[b"\x1b]9;half a mess"]), []);
+        assert_eq!(scan(&[b"\x1b]9;half\nand the next line\x07"]), []);
+        assert_eq!(scan(&[b"\x1b]9;half\x18\x07"]), []);
+        let mut oversized = b"\x1b]9;".to_vec();
+        oversized.extend(std::iter::repeat_n(b'a', MAX_PAYLOAD));
+        oversized.push(BEL);
+        assert_eq!(scan(&[&oversized]), []);
+        // Another sequence cuts it off and is read on its own.
+        assert_eq!(scan(&[b"\x1b]9;half\x1b]9;4;1;5\x07"]), []);
+        for cut in [
+            &b"\x1b]9;half\x1b]9;whole\x07"[..],
+            b"\x1b]9;half\x1b[0m\x1b]9;whole\x07",
+        ] {
+            assert_eq!(scan(&[cut]), [Signal::Notify], "{cut:?}");
+        }
+    }
+
+    #[test]
+    fn rings_are_collected_as_one() {
+        let status = ProgramStatus::default();
+        assert_eq!(status.take_ring(), None);
+        status.replay(b"\x1b]9;one\x07\x1b]9;two\x07");
+        assert!(status.take_ring().is_some());
+        assert_eq!(status.take_ring(), None);
+        assert!(status.drain().is_empty(), "a ring is not a status report");
     }
 
     #[test]

@@ -96,6 +96,7 @@ impl TerminalSession {
         if self.exited || self.terminal().is_none() {
             return;
         }
+        self.typed_at = Some(std::time::Instant::now());
         if self
             .terminal()
             .is_some_and(|terminal| terminal.clear_selection())
