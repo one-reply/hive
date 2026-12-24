@@ -1,6 +1,7 @@
 //! Resizable terminal tiles and their close controls.
 use super::*;
 use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::Icon;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 
 impl TerminalPanel {
@@ -59,9 +60,10 @@ impl TerminalPanel {
         }
     }
 
-    /// One pane. Among split panes, the focused one glows inward from its edges and hovering
-    /// one fades in a close button in its top-right corner; a lone pane has nothing to be told
-    /// apart from and is closed with its tab instead.
+    /// One pane. Among split panes, the focused one glows inward from its edges, hovering
+    /// one fades in a close button in its top-right corner, and one whose agent asks for the
+    /// user or has ended its turn wears that status beside the corner. A lone pane has nothing
+    /// to be told apart from: it is closed with its tab, which also shows its agent's status.
     fn render_leaf(
         &self,
         view: &Entity<TerminalView>,
@@ -81,12 +83,21 @@ impl TerminalPanel {
         let close_hover = Hover::new((ElementId::from(pane_id.clone()), "close"), window, cx);
         let focused = view.read(cx).focus_handle().is_focused(window);
         let glow = transition(
-            (ElementId::from(pane_id), "focus-glow"),
+            (ElementId::from(pane_id.clone()), "focus-glow"),
             if focused { 1. } else { 0. },
             Transition::new(FOCUS_GLOW_DURATION).ease(ease_in_out),
             window,
             cx,
         );
+        // Work under way is on the agent's own screen; the badge is for what waits.
+        let status = Self::pane_agent_status(view, cx)
+            .filter(|status| status.needs_attention())
+            .map(|status| {
+                let slot = (ElementId::from(pane_id), "agent-status");
+                // Never built: the statuses above stand still.
+                let spinner = |_: &App| Icon::empty();
+                agent_status::icon(slot, status, spinner, window, cx).size(PANE_STATUS_ICON)
+            });
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
         let glow_color = focus_glow_color(theme.foreground, glow);
@@ -113,6 +124,22 @@ impl TerminalPanel {
                         .blur_radius(FOCUS_GLOW_DEPTH)
                         .inset(),
                 ]))
+            })
+            // No listeners here either: a click on the badge goes to the terminal.
+            .when_some(status, |pane, status| {
+                pane.child(
+                    h_flex()
+                        .absolute()
+                        .top(PANE_CLOSE_INSET)
+                        .right(PANE_STATUS_INSET)
+                        .size(PANE_STATUS_SIZE)
+                        .justify_center()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(border)
+                        .bg(background)
+                        .child(status),
+                )
             })
             // An invisible button must not catch clicks meant for the terminal.
             .when(hover.progress() > 0., |pane| {

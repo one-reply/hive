@@ -27,9 +27,6 @@ const STRIP_BACKGROUND_OPACITY: f32 = 0.03;
 const STRIP_HOVER_OPACITY: f32 = 0.07;
 const STRIP_BORDER_OPACITY: f32 = 0.06;
 const PILL_BACKGROUND_OPACITY: f32 = 0.06;
-/// A new status icon grows from this scale to its own size while it fades in, never past it.
-const ARRIVAL_SCALE: f32 = 0.85;
-const ARRIVAL_DURATION: Duration = Duration::from_millis(220);
 /// How long the card keeps the tint of an agent that just came to need the user.
 const FLASH_DURATION: Duration = Duration::from_millis(650);
 const FLASH_OPACITY: f32 = 0.12;
@@ -94,7 +91,8 @@ impl Sidebar {
                 (session.status, arrived)
             })
             .collect();
-        let attention = flash(&arrivals).map(|(status, left)| (status_color(status, cx), left));
+        let attention =
+            flash(&arrivals).map(|(status, left)| (agent_status::color(status, cx), left));
         let open = !live.is_empty()
             && self
                 .agents_open
@@ -190,16 +188,7 @@ impl Sidebar {
         let hover = Hover::new((ElementId::from(strip_id.clone()), "hover"), window, cx);
         let fg = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
-        let status = [
-            AgentStatus::Failed,
-            AgentStatus::WaitingApproval,
-            AgentStatus::WaitingInput,
-            AgentStatus::Working,
-            AgentStatus::Done,
-        ]
-        .into_iter()
-        .find(|status| sessions.iter().any(|s| s.status == *status))
-        .unwrap_or(AgentStatus::Idle);
+        let status = agent_status::foremost(sessions.iter().map(|session| session.status));
         let hidden = sessions.len().saturating_sub(STRIP_LOGOS);
         let pill = h_flex()
             .h(STRIP_HEIGHT - px(6.))
@@ -340,9 +329,7 @@ fn render_session(
         })
 }
 
-/// The icon of `status` in `slot`; a changed status replaces the old icon at once and grows and
-/// fades in from nothing. An agent works for minutes, so its indicator steps: a per-frame spinner would redraw
-/// the window at display rate the whole time.
+/// The status icon of a strip or a session row, turning on the sidebar's spinner clock.
 fn status_icon(
     slot: impl Into<ElementId>,
     status: AgentStatus,
@@ -350,35 +337,9 @@ fn status_icon(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let grow = Transition::new(ARRIVAL_DURATION).ease(ease_out_quint());
-    let arrived = entering_with(slot, status, grow, window, cx);
-    let scale = ARRIVAL_SCALE + (1. - ARRIVAL_SCALE) * arrived;
-    let glyph = match status {
-        // The spinner turns already; a scale would replace its rotation.
-        AgentStatus::Working => None,
-        AgentStatus::WaitingInput | AgentStatus::WaitingApproval => Some(Lucide::CircleAlert),
-        AgentStatus::Done => Some(Lucide::CircleCheck),
-        AgentStatus::Failed => Some(Lucide::CircleX),
-        AgentStatus::Idle => Some(Lucide::Circle),
-    };
-    let icon = match glyph {
-        Some(glyph) => Icon::new(glyph).transform(Transformation::scale(size(scale, scale))),
-        None => working.icon(cx),
-    };
-    icon.size_3()
-        .text_color(status_color(status, cx).opacity(arrived))
+    agent_status::icon(slot, status, |cx| working.icon(cx), window, cx)
+        .size_3()
         .into_any_element()
-}
-
-fn status_color(status: AgentStatus, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match status {
-        AgentStatus::Working => rgb(ACTIVE_COLOR).into(),
-        AgentStatus::WaitingInput | AgentStatus::WaitingApproval => theme.warning,
-        AgentStatus::Done => theme.success,
-        AgentStatus::Failed => theme.danger,
-        AgentStatus::Idle => theme.muted_foreground,
-    }
 }
 
 /// The status whose tint a card shows, with how much of it is left: the agent that most

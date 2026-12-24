@@ -697,7 +697,7 @@ impl Agents {
     }
 
     /// The agent the last poll saw in `session`.
-    pub(super) fn agent(&self, session: EntityId) -> Option<&AgentSession> {
+    pub(crate) fn agent(&self, session: EntityId) -> Option<&AgentSession> {
         self.all()
             .map(|(_, agent)| agent)
             .find(|agent| agent.session == session)

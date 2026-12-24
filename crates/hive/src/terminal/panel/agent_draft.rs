@@ -112,6 +112,8 @@ mod tests {
                     alone: false,
                     split_sizes: HashMap::new(),
                     reveal: Reveal::Requested,
+                    // No application state here, hence no agents to watch.
+                    _agents: gpui_kit::Subscription::new(|| {}),
                 };
                 panel.watch_pane(&left, window, cx);
                 panel.watch_pane(&right, window, cx);

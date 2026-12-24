@@ -1,23 +1,50 @@
 use crate::{
     terminal::panel::TerminalPanel,
     ui::{
-        conflict_panel::ConflictPanel, diff_panel::DiffPanel, editor_panel::EditorPanel,
-        files_panel::icons,
+        agent_status, conflict_panel::ConflictPanel, diff_panel::DiffPanel,
+        editor_panel::EditorPanel, files_panel::icons, stepped_spinner::SteppedSpinner,
     },
 };
 use gpui_kit::{
-    AnyElement, AnyView, App, Hsla, IntoElement, Rems, Styled,
+    AnyElement, AnyView, App, Entity, Hsla, IntoElement, Rems, Styled, Window,
     assets::IconName as Lucide,
     component::{ActiveTheme as _, Icon, theme::ThemeColor},
     rems,
 };
+use hive_core::agent::AgentStatus;
 use hive_core::settings::FileIcons;
 use std::any::TypeId;
 
 const FILE_ICON_SIZE: Rems = rems(1.);
 const PANEL_ICON_SIZE: Rems = rems(14. / 16.);
 
-pub(super) fn render(view: AnyView, cx: &App) -> Option<AnyElement> {
+/// What the agents of a terminal tab are doing, when that is worth showing: a tab without
+/// agents, or with idle ones, looks like any terminal.
+pub(super) fn agents_status(view: AnyView, cx: &App) -> Option<AgentStatus> {
+    let terminal = view.downcast::<TerminalPanel>().ok()?;
+    Some(terminal.read(cx).agent_status(cx)).filter(|status| *status != AgentStatus::Idle)
+}
+
+/// The icon before a tab's title: `agents`, the status from [`agents_status`], in place of
+/// the panel's own icon. `working` is the tab bar's spinner clock.
+pub(super) fn render(
+    view: AnyView,
+    agents: Option<AgentStatus>,
+    working: &Entity<SteppedSpinner>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let Some(status) = agents else {
+        return of_panel(view, cx);
+    };
+    let slot = ("tab-agent-status", view.entity_id());
+    let spinner = |cx: &App| working.read(cx).icon(cx);
+    let icon = agent_status::icon(slot, status, spinner, window, cx);
+    Some(icon.size(PANEL_ICON_SIZE).flex_none().into_any_element())
+}
+
+/// The icon of the panel itself: a file's type, the terminal or the Git glyph.
+pub(super) fn of_panel(view: AnyView, cx: &App) -> Option<AnyElement> {
     match view.downcast::<EditorPanel>() {
         Ok(editor) => {
             let document = editor.read(cx).document.read(cx);

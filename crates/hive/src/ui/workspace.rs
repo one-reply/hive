@@ -21,6 +21,7 @@ use hive_core::settings::clamp_sidebar_width;
 
 use crate::app::AppState;
 use crate::state::agents::{AgentSession, AgentsEvent};
+use crate::state::attention_queue::{Waiter, interrupts};
 use crate::state::files::SearchMode;
 use crate::state::pipelines::{RunWaits, Waiting};
 use crate::state::projects::Projects;
@@ -60,6 +61,8 @@ actions!(
     [
         ShowCommands,
         QuickSwitch,
+        ShowAttention,
+        NextWaiting,
         OpenHistory,
         NewTerminal,
         ToggleSidebar,
@@ -131,6 +134,19 @@ fn run_notice_key(run: u64) -> (&'static str, u64) {
     ("pipeline-run", run)
 }
 
+/// Shows whoever is next in the attention queue; with nobody waiting, the empty list says so.
+fn show_next_waiting(window: &mut Window, cx: &mut App) {
+    let app = AppState::get(cx);
+    let (agents, pipelines) = (app.agents.clone(), app.pipelines.clone());
+    match app.attention.clone().update(cx, |queue, _| queue.advance()) {
+        Some(Waiter::Session(session)) => {
+            agents.update(cx, |agents, cx| agents.reveal(session, cx))
+        }
+        Some(Waiter::Run(run)) => pipelines.update(cx, |pipelines, cx| pipelines.reveal(run, cx)),
+        None => switcher::open(true, window, cx),
+    }
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.on_window_should_close(cx, |window, cx| {
@@ -188,13 +204,12 @@ impl Workspace {
                 &pipeline_runs,
                 window,
                 |_, pipelines, event: &RunWaits, window, cx| {
-                    if !AppState::get(cx)
-                        .store
-                        .read(cx)
-                        .state
-                        .settings
-                        .agent_notifications
-                    {
+                    let settings = &AppState::get(cx).store.read(cx).state.settings;
+                    let asks = matches!(event.reason, Waiting::Gate(_) | Waiting::Failed(_));
+                    if asks && settings.agent_sound {
+                        window.play_system_bell();
+                    }
+                    if !settings.agent_notifications {
                         return;
                     }
                     let Some((title, body)) = pipelines.read(cx).notice(event, cx) else {
@@ -286,10 +301,19 @@ impl Workspace {
                 }
                 AgentsEvent::Attention(session, status) => {
                     let app = AppState::get(cx);
-                    if !app.store.read(cx).state.settings.agent_notifications {
+                    let session = *session;
+                    let step = app.pipelines.read(cx).ticket_for_session(session).is_some();
+                    // A turn that ran to its end waits in the attention queue without a word.
+                    if !interrupts(*status, step) {
                         return;
                     }
-                    let session = *session;
+                    let settings = &app.store.read(cx).state.settings;
+                    if settings.agent_sound {
+                        window.play_system_bell();
+                    }
+                    if !settings.agent_notifications {
+                        return;
+                    }
                     let agents = app.agents.clone();
                     let (title, body) = this.attention_text(session, *status, cx);
                     window.push_notification(
@@ -854,6 +878,10 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|_, _: &QuickSwitch, window, cx| switcher::open(false, window, cx)),
             )
+            .on_action(
+                cx.listener(|_, _: &ShowAttention, window, cx| switcher::open(true, window, cx)),
+            )
+            .on_action(cx.listener(|_, _: &NextWaiting, window, cx| show_next_waiting(window, cx)))
             .on_action(
                 cx.listener(|_, _: &OpenHistory, window, cx| history::open_selected(window, cx)),
             )
