@@ -53,6 +53,8 @@ enum Mode<'a> {
     Version,
     Skill,
     Hook(&'a [OsString]),
+    /// The owner of a pane's job, or the bridge that shows it; Hive starts both itself.
+    Pty(&'a [OsString]),
     Mcp(&'a [OsString]),
     Agent(&'a [OsString]),
     SkillStub(&'a [OsString]),
@@ -82,6 +84,7 @@ fn mode(args: &[OsString], origin: Origin) -> Mode<'_> {
         Some("--version" | "-V") => Mode::Version,
         Some("--skill") => Mode::Skill,
         Some("--agent-hook") => Mode::Hook(rest),
+        Some("pty") => Mode::Pty(rest),
         Some("mcp") => Mode::Mcp(rest),
         Some("agent") => Mode::Agent(rest),
         Some("skill") => Mode::SkillStub(rest),
@@ -99,6 +102,7 @@ pub(crate) fn run(args: &[OsString], origin: Origin) -> Option<ExitCode> {
         Mode::Version => print(concat!("hive ", env!("CARGO_PKG_VERSION"))),
         Mode::Skill => print(api::SKILL.trim_end()),
         Mode::Hook(args) => forward_hook(args),
+        Mode::Pty(args) => pty(args),
         Mode::Mcp(args) => crate::mcp::run(args),
         Mode::Agent(args) => api::cli::run(args),
         Mode::SkillStub(args) => skill_stub(args),
@@ -143,6 +147,16 @@ fn skill_stub(args: &[OsString]) -> ExitCode {
     match (print(&lines.join("\n")), failed) {
         (_, true) => ExitCode::from(1),
         (code, false) => code,
+    }
+}
+
+fn pty(args: &[OsString]) -> ExitCode {
+    match hive_core::local_pty::dispatch(args.iter().cloned()) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            eprintln!("hive: {error}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -256,6 +270,8 @@ mod tests {
         let hook = line(&["hive", "--agent-hook", "/tmp/hh/e", "7"]);
         assert_eq!(from_shell(&hook), Mode::Hook(&hook[2..]));
         assert_eq!(from_shell(&line(&["hive", "--skill"])), Mode::Skill);
+        let pty = line(&["hive", "pty", "attach", "/tmp/s"]);
+        assert_eq!(from_shell(&pty), Mode::Pty(&pty[2..]));
         let stub = line(&["hive", "skill", "install"]);
         assert_eq!(from_shell(&stub), Mode::SkillStub(&stub[2..]));
     }

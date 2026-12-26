@@ -1,7 +1,9 @@
 //! A terminal's asynchronous startup, input and retained event subscription.
 use gpui_kit::*;
 use hive_core::host::Host;
-use hive_core::terminal::{Point, ScrollModifiers, SelectionType, Side, Terminal, TerminalSize};
+use hive_core::terminal::{
+    Point, ScrollModifiers, SearchQuery, SearchStep, SelectionType, Side, Terminal, TerminalSize,
+};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -13,6 +15,7 @@ use hive_core::agent::{
 };
 
 mod draft;
+mod hosted;
 mod inbox;
 mod input;
 mod launch;
@@ -35,11 +38,19 @@ pub(crate) enum SessionEvent {
     PasteFailed(String),
     StartAgent(hive_core::agent::AgentKind, AgentPlacement),
     LaunchFailed(String),
+    /// The job runs in the pane itself, so it ends with Hive; why no owner took it.
+    NotHosted(String),
+    /// A restored pane found its job gone and resumed the conversation in a new one.
+    ResumedAnew,
 }
 
 pub(crate) struct TerminalSession {
     pub(crate) remote_pty: Option<hive_core::remote::pty::Id>,
-    remote_launch: std::sync::Arc<std::sync::Mutex<RemoteLaunch>>,
+    /// The job on this Mac that runs under its own PTY owner and outlives Hive.
+    pub(crate) local_pty: Option<hive_core::local_pty::Id>,
+    /// That job's process; the terminal runs the bridge to it.
+    job: Option<u32>,
+    pty_launch: std::sync::Arc<std::sync::Mutex<PtyLaunch>>,
     pub(crate) host: Host,
     pub(crate) status: SessionStatus,
     pub(crate) title: Option<String>,
@@ -52,6 +63,10 @@ pub(crate) struct TerminalSession {
     pub(crate) resume: Option<ResumeSession>,
     focused: bool,
     pub(crate) last_focused: Option<std::time::Instant>,
+    /// When input was last sent into this terminal: keys, pastes, another agent's message.
+    /// Unlike its [`Activity`](hive_core::terminal::Activity), a resize or a focus report is
+    /// not input here.
+    pub(crate) typed_at: Option<std::time::Instant>,
     pub(crate) launched_agent: Option<hive_core::agent::AgentKind>,
     pub(crate) agent_draft: Option<AgentDraft>,
     draft_task: Option<Task<()>>,
@@ -89,15 +104,23 @@ enum Start {
     Command(String),
 }
 
+/// A saved pane's PTY, to attach to instead of starting one.
+enum Existing {
+    Remote(hive_core::remote::pty::Id),
+    /// A job under an owner on this Mac; when it is gone, the pane starts anew under its id.
+    Local(hive_core::local_pty::Id),
+}
+
+/// What a pane sent to the owner of its PTY, on this Mac or over SSH.
 #[derive(Default)]
-enum RemoteLaunch {
+enum PtyLaunch {
     #[default]
     Preparing,
     MayBeRunning,
     Stopped,
 }
 
-impl RemoteLaunch {
+impl PtyLaunch {
     fn stop(&mut self, stop_remote: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         if matches!(self, Self::MayBeRunning) {
             stop_remote()?;
@@ -125,7 +148,9 @@ impl TerminalSession {
     #[cfg(test)]
     fn with_status_for_test(status: SessionStatus) -> Self {
         Self {
-            remote_launch: Default::default(),
+            local_pty: None,
+            job: None,
+            pty_launch: Default::default(),
             remote_pty: None,
             host: Host::Local,
             status,
@@ -137,6 +162,7 @@ impl TerminalSession {
             report_grant: None,
             focused: false,
             last_focused: None,
+            typed_at: None,
             launched_agent: None,
             agent_draft: None,
             draft_task: None,
@@ -190,7 +216,8 @@ impl TerminalSession {
         id: hive_core::remote::pty::Id,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::open(host, cwd, worktree, Start::Shell, true, Some(id), cx)
+        let existing = Some(Existing::Remote(id));
+        Self::open(host, cwd, worktree, Start::Shell, true, existing, cx)
     }
 
     fn open(
@@ -199,22 +226,27 @@ impl TerminalSession {
         worktree: Option<PathBuf>,
         start: Start,
         connect: bool,
-        existing: Option<hive_core::remote::pty::Id>,
+        existing: Option<Existing>,
         cx: &mut Context<Self>,
     ) -> Self {
         let restoring = existing.is_some();
+        let (existing_remote, existing_local) = match existing {
+            Some(Existing::Remote(id)) => (Some(id), None),
+            Some(Existing::Local(id)) => (None, Some(id)),
+            None => (None, None),
+        };
         let remote_pty = if host.is_local() {
             None
         } else {
-            existing.or_else(|| Some(hive_core::remote::pty::Id::fresh()))
+            existing_remote.or_else(|| Some(hive_core::remote::pty::Id::fresh()))
         };
         let remote_identity = remote_pty.clone();
-        let remote_launch = std::sync::Arc::new(std::sync::Mutex::new(if restoring {
-            RemoteLaunch::MayBeRunning
+        let pty_launch = std::sync::Arc::new(std::sync::Mutex::new(if restoring {
+            PtyLaunch::MayBeRunning
         } else {
-            RemoteLaunch::Preparing
+            PtyLaunch::Preparing
         }));
-        let launch_gate = remote_launch.clone();
+        let launch_gate = pty_launch.clone();
         let checkpoint = remote_identity
             .as_ref()
             .filter(|_| connect && !restoring)
@@ -227,14 +259,31 @@ impl TerminalSession {
         let terminals = AppState::get(cx).terminals.clone();
         let directory = cwd.clone();
         let endpoint = AppState::get(cx).agents.read(cx).endpoint();
-        let terminal_id = cx.entity_id().as_u64();
         let (launch, command_line) = match start {
             Start::Shell => (None, None),
             Start::Agent(launch) => (Some(launch.with_known_session()), None),
             Start::Command(line) => (None, Some(line)),
         };
         let pipeline = matches!(launch, Some(Launch::Pipeline(_)));
+        // Pipeline steps and `hive agent run` lines end with Hive: it schedules the former and
+        // reads the latter's exit code.
+        let local = AppState::get(cx)
+            .local_hosts
+            .as_ref()
+            .filter(|_| host.is_local())
+            .map(|hosts| hosts.read(cx))
+            .and_then(|hosts| {
+                let keeps = hosts.keeps_new() && !pipeline && command_line.is_none();
+                let id = existing_local.or_else(|| keeps.then(hive_core::local_pty::Id::fresh))?;
+                Some((hosts.hosts().clone(), id))
+            });
+        let local_pty = local.as_ref().map(|(_, id)| id.clone());
+        // Hooks and `hive agent` name the pane by it; a hosted one keeps it across runs.
+        let address = local_pty
+            .as_ref()
+            .map_or_else(|| cx.entity_id().as_u64(), hive_core::local_pty::address);
         let launched_agent = launch.as_ref().map(Launch::agent);
+        let unsent = launch.as_ref().and_then(Launch::task).map(str::to_owned);
         let resume = launch.as_ref().and_then(Launch::session).cloned();
         let remote_host = host.clone();
         let owning_worktree = worktree.clone();
@@ -268,11 +317,12 @@ impl TerminalSession {
             if command_line.is_some() && remote_identity.is_some() {
                 return Err("Command panes run on this Mac only".to_owned());
             }
+            let mut attached = false;
             let result = if let Some(id) = remote_identity {
                 use hive_core::remote::pty;
                 let cancel = hive_core::command::Cancellation::default();
                 let mut launch_state = launch_gate.lock().unwrap_or_else(|e| e.into_inner());
-                if matches!(*launch_state, RemoteLaunch::Stopped) {
+                if matches!(*launch_state, PtyLaunch::Stopped) {
                     return Err("Remote terminal was stopped before launch.".into());
                 }
                 if restoring {
@@ -291,7 +341,7 @@ impl TerminalSession {
                         .into_iter()
                         .flat_map(|(_, args)| args.iter().map(String::as_str))
                         .collect();
-                    *launch_state = RemoteLaunch::MayBeRunning;
+                    *launch_state = PtyLaunch::MayBeRunning;
                     pty::start(
                         &remote_host,
                         &id,
@@ -304,68 +354,92 @@ impl TerminalSession {
                         format!("{error}. Reconnect to check whether the remote terminal started.")
                     })?;
                 }
+                attached = restoring;
                 let command = pty::attach(&remote_host, &id).map_err(|e| e.to_string())?;
-                Terminal::spawn_command(command, cwd.as_deref(), TerminalSize::new(80, 24))
+                hosted::Started::direct(command, cwd.as_deref(), TerminalSize::new(80, 24))
             } else {
-                let executable = std::env::current_exe()
-                    .inspect_err(
-                        |error| tracing::warn!(%error, "hooks and hive agent need the app path"),
-                    )
-                    .ok();
-                let mut command = match (launch, &command_line) {
-                    (None, Some(line)) => {
-                        Host::Local.command("/bin/sh", &["-c", line], cwd.as_deref())
-                    }
-                    (Some(launch), _) => {
-                        let settings = endpoint.as_ref().zip(executable.as_ref()).map(
-                            |(endpoint, executable)| {
-                                hooks::settings(executable, &endpoint.hooks, terminal_id)
-                            },
-                        );
-                        launch
-                            .command(
-                                cwd.as_deref()
-                                    .ok_or("Choose a worktree before starting an agent")?,
-                                settings.as_deref(),
-                            )
-                            .map_err(|error| error.to_string())?
-                    }
-                    (None, None) => Terminal::shell_command(cwd.as_deref())
-                        .map_err(|error| error.to_string())?,
+                let mut launch_state = launch_gate.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(*launch_state, PtyLaunch::Stopped) {
+                    return Err("Terminal was closed before launch.".into());
+                }
+                // A job that outlived the last Hive is shown as it is, whatever the pane
+                // launches otherwise.
+                let running = match &local {
+                    Some((hosts, id)) if restoring => hosted::attach(hosts, id, cwd.as_deref())?,
+                    _ => None,
                 };
-                api::clear_environment(&mut command);
-                if let Some(grant) = &report_grant {
-                    grant.attach(&mut command);
-                }
-                if let (Some(endpoint), Some(executable)) = (&endpoint, &executable)
-                    && let Some(socket) = &endpoint.api
-                {
-                    api::environment(
-                        &mut command,
-                        socket,
-                        terminal_id,
-                        endpoint.launcher.as_deref(),
-                        executable,
-                    );
-                    if let Some(agent) = launched_agent {
-                        api::mcp_config::attach(
-                            &mut command,
-                            agent,
-                            socket,
-                            terminal_id,
-                            executable,
+                if let Some(started) = running {
+                    attached = true;
+                    Ok(started)
+                } else {
+                    let executable = std::env::current_exe()
+                        .inspect_err(
+                            |error| tracing::warn!(%error, "hooks and hive agent need the app path"),
                         )
-                        .map_err(|error| format!("Could not configure Hive tools: {error}"))?;
+                        .ok();
+                    let mut command = match (launch, &command_line) {
+                        (None, Some(line)) => {
+                            Host::Local.command("/bin/sh", &["-c", line], cwd.as_deref())
+                        }
+                        (Some(launch), _) => {
+                            let settings = endpoint.as_ref().zip(executable.as_ref()).map(
+                                |(endpoint, executable)| {
+                                    hooks::settings(executable, &endpoint.hooks, address)
+                                },
+                            );
+                            launch
+                                .command(
+                                    cwd.as_deref()
+                                        .ok_or("Choose a worktree before starting an agent")?,
+                                    settings.as_deref(),
+                                )
+                                .map_err(|error| error.to_string())?
+                        }
+                        (None, None) => Terminal::shell_command(cwd.as_deref())
+                            .map_err(|error| error.to_string())?,
+                    };
+                    api::clear_environment(&mut command);
+                    if let Some(grant) = &report_grant {
+                        grant.attach(&mut command);
+                    }
+                    if let (Some(endpoint), Some(executable)) = (&endpoint, &executable)
+                        && let Some(socket) = &endpoint.api
+                    {
+                        api::environment(
+                            &mut command,
+                            socket,
+                            address,
+                            endpoint.launcher.as_deref(),
+                            executable,
+                        );
+                        if let Some(agent) = launched_agent {
+                            api::mcp_config::attach(
+                                &mut command,
+                                agent,
+                                socket,
+                                address,
+                                executable,
+                            )
+                            .map_err(|error| format!("Could not configure Hive tools: {error}"))?;
+                        }
+                    }
+                    match &local {
+                        Some((hosts, id)) => {
+                            *launch_state = PtyLaunch::MayBeRunning;
+                            hosted::start(hosts, id, command, cwd.as_deref())
+                        }
+                        None => hosted::Started::direct(
+                            command,
+                            cwd.as_deref(),
+                            TerminalSize::new(80, 24),
+                        ),
                     }
                 }
-                Terminal::spawn_command(command, cwd.as_deref(), TerminalSize::new(80, 24))
             };
-            if let Ok(terminal) = &result {
-                starting.register(terminal);
+            if let Ok(started) = &result {
+                starting.register(&started.terminal);
             }
-            result
-                .map(|terminal| Some((terminal, report_grant)))
-                .map_err(|error| error.to_string())
+            result.map(|started| Some((started, attached, report_grant)))
         };
         let registered_worktree = worktree.clone();
         let start = cx.spawn(async move |this, cx| {
@@ -394,14 +468,31 @@ impl TerminalSession {
                         this.exited = true;
                         SessionStatus::Failed("The remote terminal has ended. Open a new SSH session to continue.".into())
                     }
-                    Ok(Some((mut terminal, grant))) => {
+                    Ok(Some((started, attached, grant))) => {
+                        let hosted::Started { mut terminal, job, unhosted } = started;
                         this.report_grant = grant;
-                        if this.host.is_local() { this.watch_directory(terminal.shell_pid(), cx); }
+                        this.job = job;
+                        // What a saved pane says of its agent holds for the job found running.
+                        if restoring && !attached {
+                            this.launched_agent = launched_agent;
+                            if launched_agent.is_some() {
+                                cx.emit(SessionEvent::ResumedAnew);
+                            }
+                        }
+                        if let Some(reason) = unhosted {
+                            this.local_pty = None;
+                            cx.emit(SessionEvent::DirectoryChanged);
+                            cx.emit(SessionEvent::NotHosted(reason));
+                        }
+                        if this.host.is_local() {
+                            this.watch_directory(job.unwrap_or_else(|| terminal.shell_pid()), cx);
+                        }
                         terminal.set_focused(this.focused);
                         if let Some(worktree) = &registered_worktree {
                             let session = cx.entity();
                             AppState::get(cx).agents.clone().update(cx, |agents, _| {
-                                agents.watch(&session, &this.host, this.launched_agent, worktree, &terminal)
+                                agents.watch(&session, &this.host, this.launched_agent, worktree, &terminal);
+                                agents.identify(session.entity_id(), address, job);
                             });
                         }
                         if let Some(events) = terminal.events() {
@@ -411,7 +502,11 @@ impl TerminalSession {
                                 // frame per refresh, and the bounded(1) channel hands each
                                 // `recv` the latest state.
                                 while let Ok(update) = events.recv().await {
+                                    if update.exited() && Self::lost_bridge(&this, cx).await {
+                                        break;
+                                    }
                                     let alive = this.update(cx, |this, cx| {
+                                        this.copy_from_program(cx);
                                         if this.title.as_deref() != update.title() {
                                             this.title = update.title().map(str::to_owned);
                                             cx.emit(SessionEvent::TitleChanged);
@@ -435,8 +530,25 @@ impl TerminalSession {
                         }
                         SessionStatus::Ready(terminal)
                     }
-                    Err(error) => {
+                    Err(mut error) => {
+                        // Nothing was sent to an owner: there is no job to reconnect or stop.
+                        // A held gate is a stop under way, which only a sent job has.
+                        let unsent_to_owner = this
+                            .pty_launch
+                            .try_lock()
+                            .is_ok_and(|gate| matches!(*gate, PtyLaunch::Preparing));
+                        if unsent_to_owner && this.local_pty.take().is_some() {
+                            cx.emit(SessionEvent::DirectoryChanged);
+                        }
                         tracing::error!(directory = ?this.directory, %error, "failed to start terminal");
+                        // A start that fails must not lose what the user typed for the agent.
+                        if let Some(task) = unsent {
+                            cx.write_to_clipboard(ClipboardItem::new_string(task));
+                            error = format!(
+                                "{}. The task is on the clipboard.",
+                                error.trim_end_matches('.')
+                            );
+                        }
                         SessionStatus::Failed(error)
                     },
                 };
@@ -445,7 +557,9 @@ impl TerminalSession {
         });
         Self {
             remote_pty,
-            remote_launch,
+            local_pty,
+            job: None,
+            pty_launch,
             host,
             status: SessionStatus::Starting,
             title: None,
@@ -456,6 +570,7 @@ impl TerminalSession {
             report_grant: None,
             focused: false,
             last_focused: None,
+            typed_at: None,
             launched_agent,
             agent_draft: None,
             draft_task: None,
@@ -567,7 +682,7 @@ impl TerminalSession {
     pub(crate) fn stop_remote(&self, cx: &App) -> Option<Task<Result<(), String>>> {
         let id = self.remote_pty.clone()?;
         let host = self.host.clone();
-        let gate = self.remote_launch.clone();
+        let gate = self.pty_launch.clone();
         Some(cx.background_executor().spawn(async move {
             let mut launch = gate.lock().unwrap_or_else(|e| e.into_inner());
             launch.stop(|| hive_core::remote::pty::stop(&host, &id, &Default::default()))
@@ -627,6 +742,23 @@ impl TerminalSession {
             // throttled terminal event, so the wheel tracks the display's refresh rate.
             None => cx.notify(),
         }
+    }
+
+    /// Selects and scrolls to the match `step` leads to, keeping it out of the `covered` rows
+    /// at the top; `false` when there is none.
+    pub(crate) fn search(
+        &mut self,
+        query: &SearchQuery,
+        step: SearchStep,
+        covered: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(terminal) = self.terminal() else {
+            return false;
+        };
+        let found = terminal.search(query, step, covered);
+        cx.notify();
+        found
     }
 
     pub(crate) fn start_selection(
@@ -689,29 +821,60 @@ impl TerminalSession {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
+
+    /// Puts on the system clipboard what the program asked to copy (OSC 52): how Claude Code
+    /// and tmux copy on the far side of an SSH connection.
+    fn copy_from_program(&self, cx: &mut Context<Self>) {
+        if let Some(text) = self.terminal().and_then(Terminal::take_clipboard) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, Input, RemoteLaunch, Terminal, TerminalSession, TerminalSize};
+    use super::{Host, Input, PtyLaunch, Terminal, TerminalSession, TerminalSize};
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, TestAppContext};
 
     #[test]
     fn closing_a_pending_pane_needs_no_ssh_but_an_unconfirmed_stop_is_retried() {
-        let mut pending = RemoteLaunch::Preparing;
+        let mut pending = PtyLaunch::Preparing;
         pending
             .stop(|| panic!("unsent launch cannot be running"))
             .unwrap();
-        assert!(matches!(pending, RemoteLaunch::Stopped));
+        assert!(matches!(pending, PtyLaunch::Stopped));
 
-        let mut started = RemoteLaunch::MayBeRunning;
+        let mut started = PtyLaunch::MayBeRunning;
         assert!(started.stop(|| Err("offline".into())).is_err());
-        assert!(matches!(started, RemoteLaunch::MayBeRunning));
+        assert!(matches!(started, PtyLaunch::MayBeRunning));
         started.stop(|| Ok(())).unwrap();
         started
             .stop(|| panic!("stop was already confirmed"))
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn text_a_program_copies_reaches_the_system_clipboard(cx: &mut TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let mut parser: Processor = Processor::new();
+        // "привіт" for the clipboard, then a request to read it back.
+        parser.advance(
+            &mut *terminal.term().lock(),
+            b"\x1b]52;c;0L/RgNC40LLRltGC\x07\x1b]52;c;?\x07",
+        );
+        let session = cx.new(|_| TerminalSession::for_test(terminal));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into()));
+        session.update(cx, |session, cx| session.copy_from_program(cx));
+        let copied =
+            |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied(cx).as_deref(), Some("привіт"));
+
+        // Nothing new from the program leaves the clipboard alone.
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("kept".into()));
+        session.update(cx, |session, cx| session.copy_from_program(cx));
+        assert_eq!(copied(cx).as_deref(), Some("kept"));
     }
 
     #[gpui::test]

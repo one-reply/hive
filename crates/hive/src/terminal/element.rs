@@ -17,7 +17,7 @@ use super::view::TerminalView;
 const MIN_FONT_SIZE: Pixels = px(11.);
 /// Zed's "standard" terminal line height: tight like a native terminal, still readable.
 const LINE_HEIGHT_RATIO: f32 = 1.3;
-const GRID_PADDING: Pixels = px(4.);
+pub(super) const GRID_PADDING: Pixels = px(4.);
 
 pub struct TerminalElement {
     view: Entity<TerminalView>,
@@ -29,6 +29,11 @@ impl TerminalElement {
         Self { view, focused }
     }
 }
+
+/// Index of yellow in the palette, which marks search matches.
+const YELLOW: usize = 3;
+const MATCH_OPACITY: f32 = 0.25;
+const CURRENT_MATCH_OPACITY: f32 = 0.55;
 
 impl IntoElement for TerminalElement {
     type Element = Self;
@@ -211,6 +216,10 @@ impl Element for TerminalElement {
             .terminal()
             .expect("terminal element renders only ready sessions");
         let term = terminal.term().lock();
+        let matches = view
+            .search_query()
+            .map(|query| query.matches_on_screen(&*term))
+            .unwrap_or_default();
         let mut content = term.renderable_content();
         let display_offset = content.display_offset;
         let display_iter = std::mem::replace(&mut content.display_iter, term.grid().display_iter());
@@ -268,10 +277,23 @@ impl Element for TerminalElement {
             if flags.intersects(Flags::DIM) {
                 fg = fg.opacity(0.66);
             }
-            if content.selection.is_some_and(|selection| {
+            let selected = content.selection.is_some_and(|selection| {
                 selection.contains_cell(&indexed, content.cursor.point, cursor_shape)
-            }) {
+            });
+            if selected {
                 bg = bg.blend(palette.selection);
+            }
+            let next = matches.partition_point(|found| *found.end() < indexed.point);
+            if matches
+                .get(next)
+                .is_some_and(|found| found.contains(&indexed.point))
+            {
+                // The current match is the selected one.
+                bg = bg.blend(palette.ansi[YELLOW].opacity(if selected {
+                    CURRENT_MATCH_OPACITY
+                } else {
+                    MATCH_OPACITY
+                }));
             }
             if flags.contains(Flags::HIDDEN) {
                 fg = bg;

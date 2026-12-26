@@ -142,6 +142,8 @@ fn event(event: Input) -> Event {
 pub struct Server {
     socket: UnixDatagram,
     path: PathBuf,
+    /// The directory is this run's alone and goes with the server.
+    temporary: bool,
 }
 impl Server {
     /// Blocking: create an owner-only directory and nonblocking socket.
@@ -153,19 +155,45 @@ impl Server {
         let directory =
             std::env::temp_dir().join(format!("{ENDPOINT_PREFIX}{}-{stamp:x}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        let path = directory.join("e");
-        let result = (|| {
-            let socket = UnixDatagram::bind(&path)?;
-            if let Err(error) = sockopt::set_socket_recv_buffer_size(&socket, RECEIVE_BUFFER) {
-                tracing::warn!(%error, "hook endpoint keeps the system's receive buffer");
-            }
-            socket.set_nonblocking(true)?;
-            Ok(Self { socket, path })
-        })();
+        let result = Self::bind_at(directory.join("e"), true);
         if result.is_err() {
             let _ = fs::remove_dir_all(&directory);
         }
         result
+    }
+
+    /// Blocking: the endpoint of a Hive whose terminals outlive it, at the same path in every
+    /// run. Fails while another instance listens in `directory`; what an earlier run left
+    /// there is replaced, the agent API's socket included.
+    #[cfg(feature = "desktop")]
+    pub fn bind_in(directory: &Path) -> io::Result<Self> {
+        crate::pty_server::private_directory(directory)?;
+        if std::os::unix::net::UnixStream::connect(directory.join("a")).is_ok() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                "another Hive listens here",
+            ));
+        }
+        for socket in ["e", "a"] {
+            match fs::remove_file(directory.join(socket)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        Self::bind_at(directory.join("e"), false)
+    }
+
+    fn bind_at(path: PathBuf, temporary: bool) -> io::Result<Self> {
+        let socket = UnixDatagram::bind(&path)?;
+        if let Err(error) = sockopt::set_socket_recv_buffer_size(&socket, RECEIVE_BUFFER) {
+            tracing::warn!(%error, "hook endpoint keeps the system's receive buffer");
+        }
+        socket.set_nonblocking(true)?;
+        Ok(Self {
+            socket,
+            path,
+            temporary,
+        })
     }
 
     /// Endpoint passed only to sessions started by this Hive instance.
@@ -198,9 +226,11 @@ impl Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        if let Some(directory) = self.path.parent()
-            && let Err(error) = fs::remove_dir_all(directory)
-        {
+        let removed = match self.path.parent() {
+            Some(directory) if self.temporary => fs::remove_dir_all(directory),
+            _ => fs::remove_file(&self.path),
+        };
+        if let Err(error) = removed {
             tracing::warn!(%error, "could not remove hook endpoint");
         }
     }
@@ -328,6 +358,36 @@ pub(crate) fn settings_for_command(command: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn a_stable_endpoint_replaces_what_an_earlier_run_left_and_yields_to_a_live_one() {
+        use std::os::unix::net::UnixListener;
+        let directory = std::env::temp_dir().join(format!("hs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let first = Server::bind_in(&directory).unwrap();
+        assert_eq!(first.path(), directory.join("e"));
+        let api = UnixListener::bind(directory.join("a")).unwrap();
+        let refused = Server::bind_in(&directory).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::AddrInUse);
+        assert!(
+            directory.join("e").exists(),
+            "the live one keeps its socket"
+        );
+
+        drop(api);
+        // A process another test is forking may hold the listener until it execs.
+        while std::os::unix::net::UnixStream::connect(directory.join("a")).is_ok() {
+            std::thread::yield_now();
+        }
+        drop(first);
+        assert!(directory.exists() && !directory.join("e").exists());
+        fs::write(directory.join("e"), "left by a crash").unwrap();
+        let next = Server::bind_in(&directory).unwrap();
+        assert!(!directory.join("a").exists());
+        drop(next);
+        fs::remove_dir_all(&directory).unwrap();
+    }
     #[test]
     fn lifecycle_ignores_unknown_events_and_drops_sensitive_fields() {
         let report = parse(42, br#"{"session_id":"c90e-1234","hook_event_name":"PermissionRequest","tool_input":{"command":"secret"},"extra":true}"#).unwrap();

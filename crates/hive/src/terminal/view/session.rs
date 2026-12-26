@@ -34,30 +34,66 @@ impl TerminalView {
                     Notification::error(error.clone()).title("Could not start agent"),
                     cx,
                 ),
+                // As a pane restored without an owner does.
+                SessionEvent::ResumedAnew => this.shell_after_exit = true,
+                SessionEvent::NotHosted(error) => window.push_notification(
+                    Notification::warning(error.clone())
+                        .title("This terminal will close with Hive"),
+                    cx,
+                ),
             }),
         ]
     }
 
     pub(super) fn reconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.session.read(cx);
-        let Some(id) = old.remote_pty.clone() else {
-            return;
-        };
+        let (remote, local) = (old.remote_pty.clone(), old.local_pty.clone());
         let host = old.host.clone();
         let directory = self.restore_directory(cx);
         let worktree = self.cwd.clone();
         let launched = old.launched_agent;
         let resume = old.resume.clone();
         let name = old.name.clone();
-        let session = cx.new(|cx| {
-            let mut session =
-                TerminalSession::attach_remote(host, Some(directory), worktree, id, cx);
+        let session = match (remote, local) {
+            (Some(id), _) => {
+                cx.new(|cx| TerminalSession::attach_remote(host, Some(directory), worktree, id, cx))
+            }
+            (None, Some(id)) => {
+                let resume = resume.clone();
+                cx.new(|cx| TerminalSession::attach_local(directory, worktree, id, resume, cx))
+            }
+            (None, None) => return,
+        };
+        session.update(cx, |session, _| {
             session.launched_agent = launched;
             session.resume = resume;
             session.name = name;
-            session
         });
         self.replace_session(session, window, cx);
+    }
+
+    /// Ends the jobs of this pane that run under owners, the hidden shell's included: the pane
+    /// is being closed.
+    pub(crate) fn stop_hosted(&self, cx: &App) {
+        self.session.read(cx).stop_hosted(cx);
+        if let Some(shell) = &self.shell {
+            shell.read(cx).stop_hosted(cx);
+        }
+    }
+
+    /// The shell an agent was launched over, while it is hidden.
+    pub(crate) fn hidden_shell(&self) -> Option<&Entity<TerminalSession>> {
+        self.shell.as_ref()
+    }
+
+    /// What a restored pane does when its program ends, and the shell it had hidden.
+    pub(crate) fn restore_shell(
+        &mut self,
+        after_exit: bool,
+        shell: Option<Entity<TerminalSession>>,
+    ) {
+        self.shell_after_exit = after_exit;
+        self.shell = shell;
     }
 
     /// Replaces the ended agent with a shell in its last directory, keeping the tile in place.
@@ -65,23 +101,27 @@ impl TerminalView {
         self.shell_after_exit = false;
         let directory = self.restore_directory(cx);
         let worktree = self.cwd.clone();
-        let focused = self.focus_handle.is_focused(window);
+        let focused = self.has_keyboard(window);
         let host = self.session.read(cx).host.clone();
-        let session = self
-            .shell
-            .take()
-            .filter(|shell| {
-                let session = shell.read(cx);
-                !session.exited && !matches!(session.status, SessionStatus::Failed(_))
-            })
-            .unwrap_or_else(|| {
+        let alive = |shell: &Entity<TerminalSession>| {
+            let session = shell.read(cx);
+            !session.exited && !matches!(session.status, SessionStatus::Failed(_))
+        };
+        let session = match self.shell.take() {
+            Some(shell) if alive(&shell) => shell,
+            gone => {
+                if let Some(shell) = gone {
+                    shell.read(cx).stop_hosted(cx);
+                }
                 cx.new(|cx| {
                     let mut session =
                         TerminalSession::new(host, Some(directory), worktree, None, true, cx);
                     session.set_focused(focused);
                     session
                 })
-            });
+            }
+        };
+        self.session.read(cx).stop_hosted(cx);
         self.replace_session(session, window, cx);
     }
 
@@ -99,6 +139,8 @@ impl TerminalView {
         });
         if self.shell.is_none() {
             self.shell = Some(self.session.clone());
+        } else {
+            self.session.read(cx).stop_hosted(cx);
         }
         self.shell_after_exit = true;
         self.replace_session(session, window, cx);
@@ -113,15 +155,17 @@ impl TerminalView {
         self.session
             .update(cx, |session, _| session.set_focused(false));
         session.update(cx, |session, _| {
-            session.set_focused(self.focus_handle.is_focused(window));
+            session.set_focused(self.has_keyboard(window));
             if let Some(grid) = self.grid {
                 session.resize(grid.cols, grid.rows);
             }
         });
         self._session_subscriptions = Self::subscribe_session(&session, window, cx);
         self.session = session;
-        // A composition begun for the program that left is not text for the one replacing it.
+        // A composition begun for the program that left is not text for the one replacing it,
+        // and the keys still down did not go down for it.
         self.marked_text = None;
+        self.held_keys.clear();
         self.restart_cursor_blink(cx);
         self.stop_selection();
         self.scroll_remainder = 0.;

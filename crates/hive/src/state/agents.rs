@@ -3,7 +3,8 @@
 //! Every terminal that starts in a worktree is watched. Once per `POLL_INTERVAL` one process
 //! table snapshot (in the background) tells which terminals run an agent in the foreground.
 //! What the agent is doing comes from its own reports when it sends them (Claude Code hooks,
-//! OSC 7501), otherwise from its output timing. The sidebar observes this entity.
+//! OSC 7501), otherwise from its output timing and from its rings (see `calls`). The sidebar
+//! observes this entity.
 use hive_core::agent::api::{ApiError, ErrorCode};
 use hive_core::host::Host;
 use std::collections::HashMap;
@@ -23,10 +24,12 @@ use hive_core::terminal::{Activity, ProgramStatus, Terminal};
 use crate::state::terminal_session::{Message, TerminalSession};
 
 mod api;
+mod calls;
 mod conversations;
 mod endpoint;
 mod history;
 mod installed;
+mod restart;
 mod startup;
 
 pub(crate) use api::{Program, SpawnRequest};
@@ -97,6 +100,10 @@ pub(crate) struct Agents {
 struct Watched {
     session: WeakEntity<TerminalSession>,
     id: EntityId,
+    /// What hooks and `hive agent` call this terminal; its entity id unless it has an owner.
+    address: u64,
+    /// The job has its own PTY owner: quitting Hive leaves it running.
+    hosted: bool,
     probe: Probe,
     /// The terminal program's OSC 7501 reports, collected with the hook reports.
     program: ProgramStatus,
@@ -106,6 +113,8 @@ struct Watched {
     reported_at: Option<Instant>,
     /// The agent reported `working` since it appeared here; see [`ended_turn`].
     worked: bool,
+    /// A turn the agent reported is still open; see [`restart::turn_open`].
+    turn_open: bool,
     /// Since when the agent's own last report is `idle`.
     idle_since: Option<Instant>,
     /// The agent the last poll saw here. Another one, or none, means `reported` and `helper`
@@ -114,6 +123,10 @@ struct Watched {
     /// When the process table was read for the last poll that saw no agent here.
     unsighted_at: Option<Instant>,
     unread: bool,
+    /// When the terminal's program last rang.
+    rang: Option<Instant>,
+    /// An agent with no status of its own rang, and nobody has looked or typed since.
+    called: bool,
     helper: Option<Helper>,
 }
 
@@ -333,13 +346,18 @@ impl Agents {
             reported: None,
             reported_at: None,
             worked: false,
+            turn_open: false,
             idle_since: None,
             sighted: None,
             unsighted_at: None,
             unread: false,
+            rang: None,
+            called: false,
             helper: None,
             session: session.downgrade(),
             id: session.entity_id(),
+            address: session.entity_id().as_u64(),
+            hosted: false,
             probe: Probe {
                 host: host.clone(),
                 remote: None,
@@ -350,6 +368,33 @@ impl Agents {
                 discovery: None,
             },
         });
+    }
+
+    /// Gives the watched terminal `id` the address its job was started with, and the job's
+    /// own process when an owner runs it.
+    pub(crate) fn identify(&mut self, id: EntityId, address: u64, job: Option<u32>) {
+        if let Some(watched) = self.watched.iter_mut().find(|watched| watched.id == id) {
+            watched.address = address;
+            if let Some(pid) = job {
+                watched.probe.shell_pid = pid;
+                watched.hosted = true;
+            }
+        }
+    }
+
+    /// What `hive agent` calls terminal `id`.
+    fn address(&self, id: EntityId) -> u64 {
+        self.watched
+            .iter()
+            .find(|watched| watched.id == id)
+            .map_or(id.as_u64(), |watched| watched.address)
+    }
+
+    /// Whether quitting Hive leaves the job of terminal `id` running.
+    pub(crate) fn is_hosted(&self, id: EntityId) -> bool {
+        self.watched
+            .iter()
+            .any(|watched| watched.id == id && watched.hosted)
     }
 
     /// Agents in terminals opened in `worktree`, in the order the terminals were opened.
@@ -434,6 +479,7 @@ impl Agents {
         for watched in &mut self.watched {
             if watched.id == session {
                 watched.unread = false;
+                watched.called = false;
             }
         }
         for sessions in self.by_worktree.values_mut() {
@@ -519,7 +565,7 @@ impl Agents {
             let Some(watched) = self
                 .watched
                 .iter_mut()
-                .find(|w| w.id.as_u64() == report.terminal)
+                .find(|w| w.address == report.terminal)
             else {
                 continue;
             };
@@ -578,13 +624,16 @@ impl Agents {
                 cx.notify();
             }
             watched.worked = false;
+            watched.turn_open = false;
             watched.idle_since = None;
             return;
         };
         let kind = watched.sighted.or(watched.probe.launched_agent);
         let status = recorded_status(step, kind, watched.reported, status);
+        watched.called = false;
         watched.reported_at = Some(Instant::now());
         watched.worked |= status == AgentStatus::Working;
+        watched.turn_open = restart::turn_open(watched.turn_open, status);
         if watched.reported != Some(status) {
             cx.notify();
             watched.idle_since = (status == AgentStatus::Idle).then(Instant::now);
@@ -733,9 +782,11 @@ impl Agents {
             {
                 watched.reported = None;
                 watched.worked = false;
+                watched.turn_open = false;
                 watched.idle_since = None;
             }
             if left {
+                watched.called = false;
                 gone.extend(watched.helper.take());
             }
             if kind.is_none() {
@@ -794,6 +845,9 @@ impl Agents {
         for (id, reported) in changed {
             self.report_status(id, reported, cx);
         }
+        // After the sightings and reports: only an agent still here and still without a
+        // status of its own can call this way.
+        self.hear_calls(cx);
         let mut by_worktree: HashMap<(Host, PathBuf), Vec<AgentSession>> = HashMap::new();
         for sighting in sightings {
             let session = self
@@ -810,15 +864,20 @@ impl Agents {
             });
             let watched = self.watched.iter().find(|w| w.id == sighting.id);
             let reported = watched.and_then(|w| w.reported);
+            let called = watched.is_some_and(|w| w.called);
             by_worktree
                 .entry((sighting.host, sighting.worktree))
                 .or_default()
                 .push(AgentSession {
                     session: sighting.id,
                     kind: sighting.kind,
-                    status: reported.unwrap_or(sighting.status),
+                    status: reported.unwrap_or(if called {
+                        AgentStatus::WaitingInput
+                    } else {
+                        sighting.status
+                    }),
                     reported: reported.is_some(),
-                    unread: reported.is_some() && watched.is_some_and(|w| w.unread),
+                    unread: called || (reported.is_some() && watched.is_some_and(|w| w.unread)),
                     title,
                     name,
                 });
@@ -966,7 +1025,8 @@ fn reported_unseen(reported_at: Option<Instant>, unsighted_at: Option<Instant>) 
 /// idle such a step looks busy until its time budget runs out. The turn counts as over once
 /// the agent has been `working` since it appeared (an earlier `idle` is its start) and has
 /// then stayed `idle` with a silent terminal for [`TURN_END_GRACE`]. Outside a pipeline
-/// nothing is owed, and idle stays idle.
+/// nothing is owed, and idle stays idle: Codex 0.180 says `done` itself when a turn runs to
+/// its end, and its `idle` after work is a turn the user stopped.
 fn ended_turn(
     step: bool,
     kind: Option<AgentKind>,
@@ -1175,6 +1235,217 @@ mod tests {
                 agents.recipient(id).status
             })
         }
+
+        /// The agent prints `output`, a captured piece of what a real one printed, and Hive
+        /// collects its reports; returns the agent's status.
+        fn replay(&self, output: &[u8], cx: &mut gpui::TestAppContext) -> Option<AgentStatus> {
+            let id = self.session.entity_id();
+            self.session.read_with(cx, |session, _| {
+                session.terminal().unwrap().program_status().replay(output)
+            });
+            self.agents.update(cx, |agents, cx| {
+                agents.refresh_reports(cx);
+                agents.recipient(id).status
+            })
+        }
+
+        /// Whether the agent's last news is still waiting for the user to look.
+        fn unread(&self, cx: &mut gpui::TestAppContext) -> bool {
+            let id = self.session.entity_id();
+            self.agents.read_with(cx, |agents, _| {
+                agents.watched.iter().any(|w| w.id == id && w.unread)
+            })
+        }
+    }
+
+    /// The program in `pane` prints `output`, then the poll finds `seen` in it; returns the
+    /// status and unread mark of the row, if it has one.
+    fn poll_hears(
+        pane: &Pane,
+        output: &[u8],
+        seen: Option<AgentKind>,
+        cx: &mut gpui::TestAppContext,
+    ) -> Option<(AgentStatus, bool)> {
+        pane.replay(output, cx);
+        let id = pane.session.entity_id();
+        pane.agents.update(cx, |agents, cx| {
+            let sightings = seen
+                .map(|kind| super::Sighting {
+                    host: super::Host::Local,
+                    id,
+                    worktree: "/".into(),
+                    kind,
+                    status: AgentStatus::Idle,
+                    conversation: None,
+                    discovery: None,
+                })
+                .into_iter()
+                .collect();
+            agents.apply(Ok(sightings), Instant::now(), cx);
+            agents.agent(id).map(|agent| (agent.status, agent.unread))
+        })
+    }
+
+    /// The notification Gemini CLI and `agy` send through OSC 9; a BEL reaches the same place.
+    const RING: &[u8] = b"\x1b]9;Agent needs your input\x07";
+
+    #[gpui::test]
+    fn a_ring_from_an_agent_without_its_own_status_waits_for_the_user_once(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::{Idle, WaitingInput};
+        let aider = Some(AgentKind::Aider);
+        let pane = Pane::new(AgentKind::Aider, false, cx);
+        let id = pane.session.entity_id();
+        assert_eq!(poll_hears(&pane, b"", aider, cx), Some((Idle, false)));
+        for _ in 0..3 {
+            let row = poll_hears(&pane, RING, aider, cx);
+            assert_eq!(row, Some((WaitingInput, true)));
+        }
+        assert_eq!(*pane.attention.borrow(), [WaitingInput]);
+
+        // Looked at, while the program rings on: it has nothing new to say.
+        pane.agents.update(cx, |agents, cx| agents.reveal(id, cx));
+        assert_eq!(poll_hears(&pane, RING, aider, cx), Some((Idle, false)));
+        assert_eq!(*pane.attention.borrow(), [WaitingInput]);
+
+        // Answered since the last ring, so the next one is another request.
+        pane.agents.update(cx, |agents, _| {
+            agents.watched[0].rang = Instant::now().checked_sub(Duration::from_secs(2));
+        });
+        pane.session.update(cx, |session, _| {
+            session.typed_at = Instant::now().checked_sub(Duration::from_secs(1))
+        });
+        assert_eq!(
+            poll_hears(&pane, RING, aider, cx),
+            Some((WaitingInput, true))
+        );
+        assert_eq!(*pane.attention.borrow(), [WaitingInput, WaitingInput]);
+    }
+
+    #[gpui::test]
+    fn input_into_the_pane_answers_a_ring_and_the_echo_of_it_is_not_another(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::{Idle, WaitingInput};
+        let aider = Some(AgentKind::Aider);
+        let pane = Pane::new(AgentKind::Aider, false, cx);
+        assert_eq!(
+            poll_hears(&pane, RING, aider, cx),
+            Some((WaitingInput, true))
+        );
+        pane.session
+            .update(cx, |session, cx| session.write_input(b"y".to_vec(), cx));
+        assert_eq!(poll_hears(&pane, b"", aider, cx), Some((Idle, false)));
+        // A completion bell: the user's own key rang it.
+        assert_eq!(poll_hears(&pane, RING, aider, cx), Some((Idle, false)));
+        assert_eq!(*pane.attention.borrow(), [WaitingInput]);
+    }
+
+    #[gpui::test]
+    fn an_agent_that_reports_its_status_is_not_heard_twice_through_its_ring(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::{Done, Working};
+        let codex = Some(AgentKind::Codex);
+        let pane = Pane::new(AgentKind::Codex, false, cx);
+        pane.report(Some(Working), cx);
+        assert_eq!(poll_hears(&pane, RING, codex, cx), Some((Working, false)));
+        pane.report(Some(Done), cx);
+        assert_eq!(poll_hears(&pane, RING, codex, cx), Some((Done, true)));
+        assert_eq!(*pane.attention.borrow(), [Done]);
+    }
+
+    #[gpui::test]
+    fn a_ring_counts_only_while_an_agent_without_a_report_is_in_the_pane(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::{Idle, WaitingInput, Working};
+        let aider = Some(AgentKind::Aider);
+        let pane = Pane::new(AgentKind::Aider, false, cx);
+        // A shell calls nobody, and its ring is not kept for the agent that comes next.
+        assert_eq!(poll_hears(&pane, RING, None, cx), None);
+        assert_eq!(poll_hears(&pane, b"", aider, cx), Some((Idle, false)));
+        assert!(pane.attention.borrow().is_empty());
+
+        // The call leaves with the agent that made it.
+        pane.agents
+            .update(cx, |agents, _| agents.watched[0].rang = None);
+        assert_eq!(
+            poll_hears(&pane, RING, aider, cx),
+            Some((WaitingInput, true))
+        );
+        assert_eq!(poll_hears(&pane, b"", None, cx), None);
+        assert_eq!(poll_hears(&pane, b"", aider, cx), Some((Idle, false)));
+
+        // The agent's own first report replaces what was made of its ring.
+        pane.agents
+            .update(cx, |agents, _| agents.watched[0].rang = None);
+        assert_eq!(
+            poll_hears(&pane, RING, aider, cx),
+            Some((WaitingInput, true))
+        );
+        pane.report(Some(Working), cx);
+        assert_eq!(poll_hears(&pane, b"", aider, cx), Some((Working, false)));
+    }
+
+    /// Codex 0.180.0's output around its reports, captured in a Hive pane; `hive-core`'s
+    /// `program_status` tests say what each sample holds.
+    const CODEX_TURNS: &[u8] =
+        include_bytes!("../../../hive-core/src/terminal/fixtures/codex-0.180-turns.bin");
+    const CODEX_APPROVAL: &[u8] =
+        include_bytes!("../../../hive-core/src/terminal/fixtures/codex-0.180-approval.bin");
+
+    /// Where the first `report` sits in `sample`.
+    fn report_span(sample: &[u8], report: &str) -> std::ops::Range<usize> {
+        let report = format!("\x1b]7501;{report}\x1b\\");
+        let start = sample
+            .windows(report.len())
+            .position(|window| window == report.as_bytes())
+            .expect("the sample holds the report");
+        start..start + report.len()
+    }
+
+    #[gpui::test]
+    fn a_codex_turn_that_ran_to_its_end_in_an_ordinary_pane_waits_for_the_user(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::Done;
+        let pane = Pane::new(AgentKind::Codex, false, cx);
+        let done = report_span(CODEX_TURNS, "state=done:app=codex");
+        let (first_turn, rest) = CODEX_TURNS.split_at(done.end);
+        assert_eq!(pane.replay(first_turn, cx), Some(Done));
+        assert!(pane.unread(cx));
+        assert_eq!(*pane.attention.borrow(), [Done]);
+
+        // The first key of the next prompt is the user looking; the second turn ends like the
+        // first, and `/quit` withdraws the status.
+        assert_eq!(pane.replay(rest, cx), None);
+        assert!(!pane.unread(cx));
+        assert_eq!(*pane.attention.borrow(), [Done, Done]);
+    }
+
+    #[gpui::test]
+    fn a_codex_permission_request_is_news_and_a_turn_the_user_stopped_is_not(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::{Idle, WaitingApproval};
+        let pane = Pane::new(AgentKind::Codex, false, cx);
+        let asked = report_span(CODEX_APPROVAL, "state=blocked:app=codex:kind=permission");
+        let quit = report_span(CODEX_APPROVAL, "state=clear");
+        assert_eq!(
+            pane.replay(&CODEX_APPROVAL[..asked.end], cx),
+            Some(WaitingApproval)
+        );
+        assert!(pane.unread(cx));
+
+        // Esc on the request, then Esc in the middle of the next turn: both end in `idle`.
+        let (stopped, quit) = CODEX_APPROVAL[asked.end..].split_at(quit.start - asked.end);
+        assert_eq!(pane.replay(stopped, cx), Some(Idle));
+        assert_eq!(pane.poll(TURN_END_GRACE, cx), Some(Idle));
+        assert!(!pane.unread(cx));
+        assert_eq!(pane.replay(quit, cx), None);
+        assert_eq!(*pane.attention.borrow(), [WaitingApproval]);
     }
 
     #[gpui::test]

@@ -1,0 +1,1 @@
+{"body":"This PR updates Go to the latest stable release.\n\n* **go directive:** `1.27.3`\n* **toolchain:** `go1.27.5`\n* **golangci-lint:** `v2.16.0`\n* **govulncheck:** `v1.11.0`","headRefName":"bump-go-1.27.5","headRefOid":"425fdd1cd4cd437622398b19ee7b1f898e6aeb76","isCrossRepository":false,"number":15367,"title":"Bump Go to 1.27.5"}

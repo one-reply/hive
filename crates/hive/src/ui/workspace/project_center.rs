@@ -10,14 +10,18 @@ use gpui_kit::component::dock::{BasePanelView, DockEvent, Panel};
 use super::center_dock::CenterDock;
 use super::*;
 use crate::state::git::{ConflictRequest, DiffRequest};
+use crate::state::terminal_session::TerminalSession;
 use crate::terminal::panel::Reveal;
+use crate::terminal::view::TerminalView;
 
 mod agent_draft;
 mod files;
 mod persistence;
 mod recent;
 mod spawn;
+mod tabs;
 mod worktree_tabs;
+pub(super) use tabs::TabJump;
 
 pub(super) struct ProjectCenter {
     pub(super) host: Host,
@@ -230,6 +234,41 @@ impl ProjectCenter {
         self.terminals.push(panel);
         self.sync_alone(cx);
         true
+    }
+
+    /// Opens a tab on the job `id`, which runs under its own owner with no pane showing it.
+    pub(super) fn open_job(
+        &mut self,
+        id: hive_core::local_pty::Id,
+        worktree: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let view = cx.new(|cx| {
+            let session = cx.new(|cx| {
+                let directory = worktree.to_path_buf();
+                TerminalSession::attach_local(directory.clone(), Some(directory), id, None, cx)
+            });
+            TerminalView::with_session(session, Some(worktree), window, cx)
+        });
+        let panel = TerminalPanel::open_with_view(
+            &self.host,
+            view,
+            Reveal::Requested,
+            self.dock.downgrade(),
+            window,
+            cx,
+        );
+        self.add(panel_handle(panel.clone()), window, cx);
+        self.terminals.push(panel);
+        self.sync_alone(cx);
+    }
+
+    /// Ends the jobs under owners of every terminal tab: the project is gone.
+    pub(super) fn stop_hosted(&self, cx: &App) {
+        for panel in &self.terminals {
+            panel.read(cx).stop_hosted(cx);
+        }
     }
 
     pub(super) fn open_agent(

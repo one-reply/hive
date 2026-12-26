@@ -111,6 +111,8 @@ fn last_group(layout: &mut Layout<Tabs>) -> Option<&mut Tabs> {
 }
 
 /// What restoring a saved tab finds on disk.
+// Lives only while one tab is restored, so boxing the tab would buy nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub(super) enum Restored {
     /// The tab can open, possibly with a terminal moved to its worktree.
@@ -181,7 +183,20 @@ impl TerminalPane {
 impl Tab {
     pub(super) fn restore(&self, is_dir: &impl Fn(&Path) -> bool) -> Restored {
         match self {
-            Self::Terminal { panes, active } => Self::restore_terminal(panes, *active, is_dir),
+            Self::Terminal {
+                panes,
+                active,
+                title,
+            } => match Self::restore_terminal(panes, *active, is_dir) {
+                Restored::Ready(Self::Terminal { panes, active, .. }) => {
+                    Restored::Ready(Self::Terminal {
+                        panes,
+                        active,
+                        title: title.clone(),
+                    })
+                }
+                other => other,
+            },
             Self::Diff { worktree, .. } => Folder::of(worktree, is_dir).restore(self),
             Self::File { worktree, path, .. } => {
                 let inside = !path.as_os_str().is_empty()
@@ -225,6 +240,7 @@ impl Tab {
             Some(panes) => Restored::Ready(Self::Terminal {
                 panes,
                 active: selected,
+                title: None,
             }),
             None => Restored::Gone,
         }

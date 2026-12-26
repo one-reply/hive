@@ -10,9 +10,11 @@ use hive_core::settings::Settings;
 
 use crate::app::AppState;
 use crate::terminal::panel::{
-    ClosePane, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, SplitDown, SplitRight,
+    ClosePane, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, RenamePane, RenameTab,
+    ResizePaneDown, ResizePaneLeft, ResizePaneRight, ResizePaneUp, SplitDown, SplitRight,
+    SwapPaneDown, SwapPaneLeft, SwapPaneRight, SwapPaneUp, ToggleZoom,
 };
-use crate::terminal::view::{Copy, Paste};
+use crate::terminal::view::{Copy, Find, Paste};
 use crate::ui::app_menu::{self, AddProject, CloseWindow, ToggleFullScreen};
 use crate::ui::code_reference::CopyCodeReference;
 use crate::ui::editor_panel::{
@@ -28,8 +30,9 @@ use crate::ui::git_panel::{
 };
 use crate::ui::settings::OpenSettings;
 use crate::ui::workspace::{
-    NewTerminal, OpenHistory, QuickSwitch, ShowFilesPanel, ShowGitPanel, ToggleGitPanel,
-    TogglePipelines, ToggleSidebar,
+    GoToLastTab, GoToTab1, GoToTab2, GoToTab3, GoToTab4, GoToTab5, GoToTab6, GoToTab7, GoToTab8,
+    NewTerminal, NextTab, NextWaiting, OpenHistory, PreviousTab, QuickSwitch, ShowAttention,
+    ShowFilesPanel, ShowGitPanel, ToggleGitPanel, TogglePipelines, ToggleSidebar,
 };
 
 /// Key context of window-wide shortcuts: the main window's root.
@@ -226,6 +229,83 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
     workspace_shortcut("Switch recent tab", "ctrl-tab", CONTEXT, || {
         Box::new(crate::ui::editor_panel::SwitchRecentTab)
     }),
+    Shortcut {
+        label: "Next tab",
+        default: "cmd-}",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(NextTab),
+    },
+    Shortcut {
+        label: "Previous tab",
+        default: "cmd-{",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(PreviousTab),
+    },
+    Shortcut {
+        label: "Go to tab 1",
+        default: "cmd-1",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab1),
+    },
+    Shortcut {
+        label: "Go to tab 2",
+        default: "cmd-2",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab2),
+    },
+    Shortcut {
+        label: "Go to tab 3",
+        default: "cmd-3",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab3),
+    },
+    Shortcut {
+        label: "Go to tab 4",
+        default: "cmd-4",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab4),
+    },
+    Shortcut {
+        label: "Go to tab 5",
+        default: "cmd-5",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab5),
+    },
+    Shortcut {
+        label: "Go to tab 6",
+        default: "cmd-6",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab6),
+    },
+    Shortcut {
+        label: "Go to tab 7",
+        default: "cmd-7",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab7),
+    },
+    Shortcut {
+        label: "Go to tab 8",
+        default: "cmd-8",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToTab8),
+    },
+    Shortcut {
+        label: "Go to last tab",
+        default: "cmd-9",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(GoToLastTab),
+    },
     workspace_shortcut("Reopen closed file", "cmd-shift-t", CONTEXT, || {
         Box::new(crate::ui::editor_panel::ReopenClosedFile)
     }),
@@ -479,6 +559,20 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         action: || Box::new(OpenHistory),
     },
     Shortcut {
+        label: "Needs attention",
+        default: "cmd-shift-a",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(ShowAttention),
+    },
+    Shortcut {
+        label: "Next waiting agent",
+        default: "cmd-j",
+        category: Category::Workspace,
+        context: CONTEXT,
+        action: || Box::new(NextWaiting),
+    },
+    Shortcut {
         label: "Split terminal right",
         default: "cmd-d",
         category: Category::Terminal,
@@ -526,6 +620,90 @@ pub(crate) static SHORTCUTS: &[Shortcut] = &[
         category: Category::Terminal,
         context: TERMINAL_CONTEXT,
         action: || Box::new(FocusPaneDown),
+    },
+    Shortcut {
+        label: "Zoom terminal pane",
+        default: "cmd-shift-enter",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(ToggleZoom),
+    },
+    Shortcut {
+        label: "Resize pane left",
+        default: "ctrl-cmd-left",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(ResizePaneLeft),
+    },
+    Shortcut {
+        label: "Resize pane right",
+        default: "ctrl-cmd-right",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(ResizePaneRight),
+    },
+    Shortcut {
+        label: "Resize pane up",
+        default: "ctrl-cmd-up",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(ResizePaneUp),
+    },
+    Shortcut {
+        label: "Resize pane down",
+        default: "ctrl-cmd-down",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(ResizePaneDown),
+    },
+    Shortcut {
+        label: "Swap pane left",
+        default: "cmd-shift-left",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(SwapPaneLeft),
+    },
+    Shortcut {
+        label: "Swap pane right",
+        default: "cmd-shift-right",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(SwapPaneRight),
+    },
+    Shortcut {
+        label: "Swap pane up",
+        default: "cmd-shift-up",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(SwapPaneUp),
+    },
+    Shortcut {
+        label: "Swap pane down",
+        default: "cmd-shift-down",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(SwapPaneDown),
+    },
+    Shortcut {
+        label: "Rename terminal tab",
+        default: "",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(RenameTab),
+    },
+    Shortcut {
+        label: "Rename terminal pane",
+        default: "",
+        category: Category::Terminal,
+        context: TERMINAL_CONTEXT,
+        action: || Box::new(RenamePane),
+    },
+    Shortcut {
+        label: "Find in terminal",
+        default: "cmd-f",
+        category: Category::Terminal,
+        context: TERMINAL_VIEW_CONTEXT,
+        action: || Box::new(Find),
     },
     Shortcut {
         label: "Copy from terminal",
@@ -1139,7 +1317,13 @@ mod tests {
                 continue;
             }
             // Option as Meta sends the most keys to the shell, so it is the case to hold.
-            if crate::terminal::keys::to_bytes(&keystroke, TermMode::default(), true).is_none() {
+            let pty_key = crate::terminal::keys::to_bytes(
+                &keystroke,
+                crate::terminal::keys::EventType::Press,
+                TermMode::default(),
+                true,
+            );
+            if pty_key.is_none() {
                 continue;
             }
             let (bindings, pending) = keymap.bindings_for_input(&[keystroke], &terminal);

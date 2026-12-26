@@ -49,15 +49,25 @@ struct Toggle {
 const NOTIFICATIONS: Toggle = Toggle {
     item: Item::new(
         "Agent notifications",
-        "Show a system notification when an agent needs input or approval, finishes or fails. \
-         Clicking it opens the agent's pane.",
+        "Show a system notification when an agent needs input or approval, or its turn fails. \
+         Clicking it opens the agent's pane. A finished turn only joins Needs attention.",
     ),
     get: |settings| settings.agent_notifications,
     set: Store::set_agent_notifications,
 };
 
 /// Shown after the notifications, in this order.
-const WHILE_WORKING: [Toggle; 2] = [
+const WHILE_WORKING: [Toggle; 3] = [
+    Toggle {
+        item: Item::new(
+            "Sound when an agent needs you",
+            "Play the system alert sound when an agent needs input or approval, or its turn \
+             fails.",
+        )
+        .keywords(&["bell", "beep", "alert"]),
+        get: |settings| settings.agent_sound,
+        set: Store::set_agent_sound,
+    },
     Toggle {
         item: Item::new(
             "Keep Mac awake while agents work",

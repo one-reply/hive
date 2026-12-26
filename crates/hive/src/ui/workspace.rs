@@ -21,6 +21,7 @@ use hive_core::settings::clamp_sidebar_width;
 
 use crate::app::AppState;
 use crate::state::agents::{AgentSession, AgentsEvent};
+use crate::state::attention_queue::{Waiter, interrupts};
 use crate::state::files::SearchMode;
 use crate::state::pipelines::{RunWaits, Waiting};
 use crate::state::projects::Projects;
@@ -41,11 +42,13 @@ pub(crate) mod exit_guard;
 mod files;
 mod git;
 pub(crate) mod history;
+mod jobs;
 mod persistence;
 mod pipelines;
 mod project_center;
 mod right_tab;
 pub(crate) mod switcher;
+mod tab_keys;
 
 use crate::state::store::SaveError;
 pub(crate) use git::right_sidebar_toggle;
@@ -53,6 +56,10 @@ use gpui_kit::component::{WindowExt as _, notification::Notification};
 pub(crate) use pipelines::{PipelinesOverview, task_key_bindings};
 use project_center::ProjectCenter;
 use right_tab::{RightTab, RightTabs};
+pub(crate) use tab_keys::{
+    GoToLastTab, GoToTab1, GoToTab2, GoToTab3, GoToTab4, GoToTab5, GoToTab6, GoToTab7, GoToTab8,
+    NextTab, PreviousTab,
+};
 
 // Bound in `ui::keymap`, where the user can reassign them.
 actions!(
@@ -60,6 +67,8 @@ actions!(
     [
         ShowCommands,
         QuickSwitch,
+        ShowAttention,
+        NextWaiting,
         OpenHistory,
         NewTerminal,
         ToggleSidebar,
@@ -131,6 +140,19 @@ fn run_notice_key(run: u64) -> (&'static str, u64) {
     ("pipeline-run", run)
 }
 
+/// Shows whoever is next in the attention queue; with nobody waiting, the empty list says so.
+fn show_next_waiting(window: &mut Window, cx: &mut App) {
+    let app = AppState::get(cx);
+    let (agents, pipelines) = (app.agents.clone(), app.pipelines.clone());
+    match app.attention.clone().update(cx, |queue, _| queue.advance()) {
+        Some(Waiter::Session(session)) => {
+            agents.update(cx, |agents, cx| agents.reveal(session, cx))
+        }
+        Some(Waiter::Run(run)) => pipelines.update(cx, |pipelines, cx| pipelines.reveal(run, cx)),
+        None => switcher::open(true, window, cx),
+    }
+}
+
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.on_window_should_close(cx, |window, cx| {
@@ -169,7 +191,7 @@ impl Workspace {
             });
         }
         let pipeline_runs = AppState::get(cx).pipelines.clone();
-        let observers = vec![
+        let mut observers = vec![
             cx.subscribe_in(
                 &pipeline_runs,
                 window,
@@ -188,13 +210,12 @@ impl Workspace {
                 &pipeline_runs,
                 window,
                 |_, pipelines, event: &RunWaits, window, cx| {
-                    if !AppState::get(cx)
-                        .store
-                        .read(cx)
-                        .state
-                        .settings
-                        .agent_notifications
-                    {
+                    let settings = &AppState::get(cx).store.read(cx).state.settings;
+                    let asks = matches!(event.reason, Waiting::Gate(_) | Waiting::Failed(_));
+                    if asks && settings.agent_sound {
+                        window.play_system_bell();
+                    }
+                    if !settings.agent_notifications {
                         return;
                     }
                     let Some((title, body)) = pipelines.read(cx).notice(event, cx) else {
@@ -248,6 +269,19 @@ impl Workspace {
                         this.sync_active_worktrees(cx);
                         this.save_center(&project, window, cx);
                         cx.notify();
+                    } else if let Some(task) = launch
+                        .as_ref()
+                        .and_then(hive_core::agent::launch::Launch::task)
+                    {
+                        // The worktree exists but no scan lists it yet: keep what was typed.
+                        cx.write_to_clipboard(ClipboardItem::new_string(task.to_owned()));
+                        window.push_notification(
+                            Notification::warning(
+                                "The new worktree is not listed yet, so its agent did not start. \
+                                 The task is on the clipboard.",
+                            ),
+                            cx,
+                        );
                     }
                 }
                 // Each worktree's Files marks the files its agents change.
@@ -286,10 +320,19 @@ impl Workspace {
                 }
                 AgentsEvent::Attention(session, status) => {
                     let app = AppState::get(cx);
-                    if !app.store.read(cx).state.settings.agent_notifications {
+                    let session = *session;
+                    let step = app.pipelines.read(cx).ticket_for_session(session).is_some();
+                    // A turn that ran to its end waits in the attention queue without a word.
+                    if !interrupts(*status, step) {
                         return;
                     }
-                    let session = *session;
+                    let settings = &app.store.read(cx).state.settings;
+                    if settings.agent_sound {
+                        window.play_system_bell();
+                    }
+                    if !settings.agent_notifications {
+                        return;
+                    }
                     let agents = app.agents.clone();
                     let (title, body) = this.attention_text(session, *status, cx);
                     window.push_notification(
@@ -314,6 +357,7 @@ impl Workspace {
             }),
             // Entering or leaving fullscreen resizes the window; there is no dedicated event.
             cx.observe_window_bounds(window, |this, window, cx| {
+                crate::window_frame::remember(window, cx);
                 let fullscreen = window.is_fullscreen();
                 if this.fullscreen != fullscreen {
                     this.fullscreen = fullscreen;
@@ -322,6 +366,8 @@ impl Workspace {
                 }
             }),
         ];
+
+        observers.extend(Self::watch_jobs(window, cx));
 
         let target = projects.read(cx).target();
         let shown_files = files::WorktreeFiles::new(target.clone(), window, cx);
@@ -483,8 +529,13 @@ impl Workspace {
         let projects = self.projects.read(cx);
         self.pipeline_panels
             .retain(|(host, path), _| projects.project(host, path).is_some());
-        self.centers
-            .retain(|(host, path), _| projects.project(host, path).is_some());
+        self.centers.retain(|(host, path), center| {
+            let kept = projects.project(host, path).is_some();
+            if !kept {
+                center.stop_hosted(cx);
+            }
+            kept
+        });
     }
 
     /// The project's center, created on first use.
@@ -781,7 +832,7 @@ impl Render for Workspace {
             .when(open && left >= 1., |el| {
                 el.child(self.render_sidebar_resize_handle(cx))
             });
-        v_flex()
+        Self::tab_actions(v_flex(), cx)
             .size_full()
             .track_focus(&self.focus)
             .key_context("Workspace")
@@ -854,6 +905,10 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|_, _: &QuickSwitch, window, cx| switcher::open(false, window, cx)),
             )
+            .on_action(
+                cx.listener(|_, _: &ShowAttention, window, cx| switcher::open(true, window, cx)),
+            )
+            .on_action(cx.listener(|_, _: &NextWaiting, window, cx| show_next_waiting(window, cx)))
             .on_action(
                 cx.listener(|_, _: &OpenHistory, window, cx| history::open_selected(window, cx)),
             )

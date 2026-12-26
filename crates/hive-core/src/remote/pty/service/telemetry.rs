@@ -1,7 +1,8 @@
 //! Additive operations on the per-PTY socket. Old owners can still report their root PID.
-use super::{ACK, Screen};
+use super::screen::Screen;
 use crate::{
     agent::{hooks, launch::ResumeSession},
+    pty_server::{ACK, Mirror as _},
     remote::pty::Signals,
 };
 use rustix::process::Pid;

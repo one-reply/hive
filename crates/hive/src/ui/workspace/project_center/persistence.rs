@@ -241,11 +241,16 @@ impl ProjectCenter {
                 self.editors.push(panel.clone());
                 Some(panel_handle(panel))
             }
-            Tab::Terminal { panes, active } => {
+            Tab::Terminal {
+                panes,
+                active,
+                title,
+            } => {
                 let panel = TerminalPanel::restore(
                     &self.host,
                     panes,
                     *active,
+                    title.as_deref(),
                     self.dock.downgrade(),
                     window,
                     cx,

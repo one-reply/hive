@@ -1,25 +1,28 @@
 //! A dock tab holding a tree of terminal panes (Orca-style tiles), with "+" (new tab) and
 //! "split" toolbar buttons, ⌘D / ⌘⇧D / ⌘W for splitting and closing the active pane and
-//! ⌘←/→/↑/↓ for moving focus to the pane on that side. All of them are reassignable, so
-//! their bindings live in `ui::keymap`.
+//! ⌘←/→/↑/↓ for moving focus to the pane on that side. Zoom, keyboard resizing and swapping
+//! are in `arrange`, the names a user gives a tab or pane in `rename`. All shortcuts are
+//! reassignable, so their bindings live in `ui::keymap`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
-use gpui_kit::component::{ActiveTheme as _, IconName, h_flex};
+use gpui_kit::component::resizable::ResizableState;
+use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::pane_tree::{Direction, PaneTree};
 use super::view::{TerminalView, TerminalViewEvent};
 use crate::app::AppState;
+use crate::ui::agent_status;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::keymap;
 use crate::ui::workspace::{NewTerminal, OpenHistory, right_sidebar_toggle};
+use hive_core::agent::AgentStatus;
 use hive_core::host::Host;
 
 actions!(
@@ -31,14 +34,29 @@ actions!(
         FocusPaneLeft,
         FocusPaneRight,
         FocusPaneUp,
-        FocusPaneDown
+        FocusPaneDown,
+        ToggleZoom,
+        ResizePaneLeft,
+        ResizePaneRight,
+        ResizePaneUp,
+        ResizePaneDown,
+        SwapPaneLeft,
+        SwapPaneRight,
+        SwapPaneUp,
+        SwapPaneDown,
+        RenameTab,
+        RenamePane
     ]
 );
 
 mod agent_draft;
+mod arrange;
 mod close_guard;
 mod focus;
 mod persistence;
+mod rename;
+#[cfg(test)]
+mod tests;
 mod tiles;
 
 pub(crate) use close_guard::{Ending, all_running_agents, asks_before_stopping, confirm_stopping};
@@ -46,6 +64,13 @@ pub(crate) use focus::Reveal;
 
 /// Gap between a pane's top-right corner and its hover close button.
 const PANE_CLOSE_INSET: Pixels = px(6.);
+/// The room the close button takes, border included.
+const PANE_CLOSE_SLOT: Pixels = px(22.);
+/// A longer pane name is cut short.
+const PANE_LABEL_WIDTH: Pixels = px(160.);
+/// The icon in the status badge of a pane's agent. The badge is the size of the close button's
+/// box and stands left of it, so hovering the pane moves neither.
+const PANE_STATUS_ICON: Pixels = px(14.);
 /// The focused pane among several glows inward from its edges: this far, and this strong at
 /// the edge itself (a blurred inset shadow shows about half its color there).
 const FOCUS_GLOW_DEPTH: Pixels = px(4.);
@@ -57,15 +82,23 @@ pub struct TerminalPanel {
     panes: PaneTree<Entity<TerminalView>>,
     /// The pane that last had focus: it is split and closed by the shortcuts and names the tab.
     active: Entity<TerminalView>,
+    /// The active pane covers the tab, hiding the others.
+    zoomed: bool,
+    /// The user's name for the tab, shown in place of the active pane's title.
+    title: Option<SharedString>,
     /// Per-pane subscriptions, dropped together with the pane.
     pane_subscriptions: HashMap<EntityId, Vec<Subscription>>,
     area: WeakEntity<DockArea>,
     group: Option<WeakEntity<TabGroup>>,
     alone: bool,
     split_sizes: HashMap<SharedString, Vec<f32>>,
+    /// The dividers of each split, so that keys can move them as a drag does.
+    split_states: HashMap<SharedString, (Entity<ResizableState>, Subscription)>,
     /// Why this tab comes to the front the next time the dock displays it. Whoever opens a
     /// tab for the user says so here; it is spent on the first display.
     reveal: Reveal,
+    /// See [`Self::watch_agents`].
+    _agents: Subscription,
 }
 
 impl TerminalPanel {
@@ -117,16 +150,29 @@ impl TerminalPanel {
                 host: host.clone(),
                 panes: PaneTree::Leaf(view.clone()),
                 active: view.clone(),
+                zoomed: false,
+                title: None,
                 pane_subscriptions: HashMap::new(),
                 area,
                 group: None,
                 alone: false,
                 split_sizes: HashMap::new(),
+                split_states: HashMap::new(),
                 reveal,
+                _agents: Self::watch_agents(cx),
             };
             this.watch_pane(&view, window, cx);
             this
         })
+    }
+
+    /// The agents' statuses changed: the tiles' badges and the tab's icon show them. A panel
+    /// without application state has no agents to watch.
+    fn watch_agents(cx: &mut Context<Self>) -> Subscription {
+        match cx.try_global::<AppState>().map(|app| app.agents.clone()) {
+            Some(agents) => cx.observe(&agents, |this: &mut Self, _, cx| this.notify_group(cx)),
+            None => Subscription::new(|| {}),
+        }
     }
 
     fn watch_pane(
@@ -170,9 +216,10 @@ impl TerminalPanel {
                     }
                 }
             }),
-            cx.on_focus(&focus_handle, window, move |this, _, cx| {
+            // `focus_in`, so that typing in the pane's find bar makes it the active one too.
+            cx.on_focus_in(&focus_handle, window, move |this, _, cx| {
                 if let Some(view) = weak_view.upgrade() {
-                    this.active = view;
+                    this.activate(view);
                     this.select_workspace(cx);
                     this.notify_group(cx);
                 }
@@ -183,8 +230,20 @@ impl TerminalPanel {
             .insert(view.entity_id(), subscriptions);
     }
 
-    pub(crate) fn tab_title(&self, cx: &App) -> String {
-        self.active.read(cx).title(cx)
+    /// The status of the agent in pane `view`, as the last poll saw it.
+    fn pane_agent_status(view: &Entity<TerminalView>, cx: &App) -> Option<AgentStatus> {
+        let session = view.read(cx).session().entity_id();
+        let agents = cx.try_global::<AppState>()?.agents.read(cx);
+        agents.agent(session).map(|agent| agent.status)
+    }
+
+    /// The status that speaks for the agents in this tab's panes, which its tab shows;
+    /// idle when no pane runs one.
+    pub(crate) fn agent_status(&self, cx: &App) -> AgentStatus {
+        let mut statuses = Vec::new();
+        self.panes
+            .for_each(&mut |view| statuses.extend(Self::pane_agent_status(view, cx)));
+        agent_status::foremost(statuses)
     }
 
     pub fn cwd(&self, cx: &App) -> Option<PathBuf> {
@@ -213,6 +272,12 @@ impl TerminalPanel {
             .cloned()
     }
 
+    /// The pane the shortcuts act on from now; another pane than the zoomed one ends the zoom.
+    fn activate(&mut self, view: Entity<TerminalView>) {
+        self.zoomed &= view == self.active;
+        self.active = view;
+    }
+
     /// Makes `view` the active pane and moves keyboard focus into it.
     pub(crate) fn focus_pane(
         &mut self,
@@ -220,7 +285,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.active = view;
+        self.activate(view);
         self.focus_active(window, cx);
         self.notify_group(cx);
         self.layout_changed(cx);
@@ -247,11 +312,11 @@ impl TerminalPanel {
 
     /// The sizes the user dragged a split's children to; `None` until a split is resized.
     fn split_sizes_of(&self, split: &PaneTree<Entity<TerminalView>>) -> Option<Vec<f32>> {
-        let PaneTree::Split { axis, children } = split else {
+        let PaneTree::Split { key, children, .. } = split else {
             return None;
         };
         self.split_sizes
-            .get(&Self::split_id(split, *axis, children.len()))
+            .get(&Self::split_id(*key, children.len()))
             .cloned()
     }
 
@@ -280,6 +345,7 @@ impl TerminalPanel {
     ) {
         self.watch_pane(&view, window, cx);
         self.panes.split(&self.active, view.clone(), axis);
+        self.zoomed = false;
         self.active = view;
         self.focus_active(window, cx);
         self.notify_group(cx);
@@ -296,6 +362,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        view.read(cx).stop_hosted(cx);
         if let PaneTree::Leaf(only) = &self.panes {
             // A pane that ended while its close was being confirmed is already gone, and the
             // pane left alone in the tab is not the one the user asked to close.
@@ -304,13 +371,16 @@ impl TerminalPanel {
             }
             return;
         }
-        let keyboard_was_here = view.read(cx).focus_handle().is_focused(window);
+        let keyboard_was_here = view.read(cx).focus_handle().contains_focused(window, cx);
         let Some(neighbor) = self.panes.remove(view) else {
             return;
         };
         self.pane_subscriptions.remove(&view.entity_id());
+        if matches!(self.panes, PaneTree::Leaf(_)) {
+            self.zoomed = false;
+        }
         if self.active == *view {
-            self.active = neighbor;
+            self.activate(neighbor);
             if focus::takes_focus(reveal, keyboard_was_here) {
                 self.focus_active(window, cx);
             }
@@ -319,10 +389,17 @@ impl TerminalPanel {
         self.layout_changed(cx);
     }
 
+    /// Ends the jobs of this tab's panes that run under owners.
+    pub(crate) fn stop_hosted(&self, cx: &App) {
+        self.panes
+            .for_each(&mut |view| view.read(cx).stop_hosted(cx));
+    }
+
     /// Remove this tab. Goes through the dock, not the tab group, so the last
     /// terminal can be closed too (the group refuses to empty itself). The tab the group
     /// shows next gets the keyboard by the same rule as a pane's neighbor.
     fn close(&mut self, reveal: Reveal, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_hosted(cx);
         let Some(area) = self.area.upgrade() else {
             return;
         };
@@ -399,17 +476,16 @@ impl Panel for TerminalPanel {
     /// A plain name while the tab bar draws its own close button; `None` when we are the
     /// last tab, so the bar renders [`Panel::title`] with our own "×" inside the tab instead.
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
-        (!self.alone).then(|| self.active.read(cx).title(cx).into())
+        (!self.alone).then(|| self.tab_title(cx).into())
     }
 
     fn title(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let close_hover = Hover::new("terminal-close", window, cx);
-        let view = self.active.read(cx);
-        let title = view.title(cx);
+        let title = self.tab_title(cx);
         h_flex()
             .gap_2()
             .items_center()
-            .when(view.exited(cx), |d| d.opacity(0.6))
+            .when(self.active.read(cx).exited(cx), |d| d.opacity(0.6))
             .child(title)
             .when(self.alone, |this| {
                 this.child(
@@ -450,6 +526,17 @@ impl Panel for TerminalPanel {
                     cx.listener(|this, _, window, cx| this.split(Axis::Vertical, window, cx)),
                 ),
         ];
+        if self.zoomed {
+            // Also the sign that other panes are hidden behind this one.
+            buttons.push(
+                Button::new("terminal-unzoom")
+                    .cursor_pointer()
+                    .selected(true)
+                    .icon(Lucide::Minimize2)
+                    .tooltip_with_action("Unzoom pane", &ToggleZoom, Some(keymap::TERMINAL_CONTEXT))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_zoom(window, cx))),
+            );
+        }
         if self.host.is_local() {
             buttons.push(
                 Button::new("terminal-history")
@@ -482,7 +569,13 @@ impl Panel for TerminalPanel {
 
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        self.sync_split_states(cx);
+        let panes = if self.zoomed {
+            self.render_leaf(&self.active, window, cx)
+        } else {
+            self.render_pane(&self.panes, window, cx)
+        };
+        Self::arrange_actions(div(), cx)
             .size_full()
             .key_context(keymap::TERMINAL_CONTEXT)
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
@@ -509,6 +602,6 @@ impl Render for TerminalPanel {
             .on_action(cx.listener(|this, _: &FocusPaneDown, window, cx| {
                 this.focus_neighbor(Direction::Down, window, cx)
             }))
-            .child(self.render_pane(&self.panes, window, cx))
+            .child(panes)
     }
 }

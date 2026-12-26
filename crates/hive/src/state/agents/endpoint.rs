@@ -2,7 +2,7 @@
 //! calls and the `hive` launcher on their `PATH`. Bound before the first pane starts, so
 //! restored panes get hooks and the agent API too.
 use hive_core::agent::{api, hooks};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Everything bound at startup, handed to [`super::Agents::new`].
@@ -10,6 +10,9 @@ pub(crate) struct Endpoint {
     pub(super) hooks: Arc<hooks::Server>,
     pub(super) calls: Option<async_channel::Receiver<api::Incoming>>,
     pub(super) pane: PaneEndpoint,
+    /// Bound where the next run of Hive binds too, so that a job that outlived it still
+    /// reaches the app.
+    stable: bool,
 }
 
 /// What a local terminal is given so its agent can report to and call this app.
@@ -26,13 +29,25 @@ pub(crate) struct PaneEndpoint {
 impl Endpoint {
     /// Blocking: bind both sockets in one owner-only directory and link the launcher. Without
     /// the directory agents fall back to estimated status; without the API they only lose
-    /// `hive agent`.
-    pub(crate) fn bind() -> Option<Self> {
-        let hooks = hooks::Server::bind()
-            .inspect_err(
-                |error| tracing::error!(%error, "agent hooks unavailable; using estimated status"),
-            )
-            .ok()?;
+    /// `hive agent`. `stable` names that directory for a Hive whose terminals outlive it; when
+    /// it cannot be had, this run gets one of its own.
+    pub(crate) fn bind(stable: Option<&Path>) -> Option<Self> {
+        let kept = stable.and_then(|directory| {
+            hooks::Server::bind_in(directory)
+                .inspect_err(
+                    |error| tracing::warn!(%error, "terminals that outlive Hive lose their hooks"),
+                )
+                .ok()
+        });
+        let stable = kept.is_some();
+        let hooks = match kept {
+            Some(hooks) => hooks,
+            None => hooks::Server::bind()
+                .inspect_err(|error| {
+                    tracing::error!(%error, "agent hooks unavailable; using estimated status")
+                })
+                .ok()?,
+        };
         let directory = hooks.directory().to_owned();
         let socket = directory.join("a");
         let calls = api::listen(&socket)
@@ -52,6 +67,11 @@ impl Endpoint {
             },
             hooks: Arc::new(hooks),
             calls,
+            stable,
         })
+    }
+
+    pub(crate) fn is_stable(&self) -> bool {
+        self.stable
     }
 }

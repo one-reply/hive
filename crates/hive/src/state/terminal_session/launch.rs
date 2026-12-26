@@ -24,7 +24,7 @@ impl TerminalSession {
             cx.emit(SessionEvent::StartAgent(agent, placement));
             return;
         }
-        let Some(terminal) = self.terminal() else {
+        let Some(pid) = self.shell_pid() else {
             return;
         };
         // Pending pastes must finish before a launch can hide this shell.
@@ -32,7 +32,6 @@ impl TerminalSession {
             cx.emit(SessionEvent::StartAgent(agent, AgentPlacement::Below));
             return;
         }
-        let pid = terminal.shell_pid();
         self.launch_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -40,11 +39,7 @@ impl TerminalSession {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.launch_task = None;
-                if this.exited
-                    || this
-                        .terminal()
-                        .is_none_or(|terminal| terminal.shell_pid() != pid)
-                {
+                if this.exited || this.shell_pid() != Some(pid) {
                     return;
                 }
                 match result {

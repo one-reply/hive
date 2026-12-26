@@ -80,7 +80,7 @@ impl Agents {
         let caller = self
             .watched
             .iter()
-            .find(|watched| Some(watched.id.as_u64()) == from)
+            .find(|watched| Some(watched.address) == from)
             .ok_or_else(caller_unknown)?;
         if !caller.probe.host.is_local() {
             return Err(ApiError::new(

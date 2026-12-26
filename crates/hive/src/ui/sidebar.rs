@@ -40,14 +40,13 @@ mod header_tests;
 use crate::app::AppState;
 use crate::state::projects::Projects;
 use crate::state::store::Store;
+use crate::ui::agent_status::{self, ACTIVE_COLOR};
 use crate::ui::disclosure::{lingering, reveal};
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _, mix_colors};
 use crate::ui::list_motion::{moved_item, placed};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::{project_badge, settings};
 
-/// Status dot of a worktree with an open terminal (Tailwind emerald-500, as in Orca).
-const ACTIVE_COLOR: u32 = 0x10b981;
 /// Detached-HEAD badge (Tailwind amber-500, git's "modified" decoration).
 const DETACHED_COLOR: u32 = 0xf59e0b;
 const HEADER_HEIGHT: Pixels = px(28.);
@@ -116,6 +115,7 @@ impl Sidebar {
         };
         let observers = vec![
             cx.observe(&AppState::get(cx).pipelines.clone(), |_, _, cx| cx.notify()),
+            cx.observe(&AppState::get(cx).attention.clone(), |_, _, cx| cx.notify()),
             cx.observe(&pull_requests, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&agents, |_, _, cx| cx.notify()),
@@ -652,13 +652,7 @@ impl Render for Sidebar {
         self.working.keep_ticking(cx);
         let add_hover = Hover::new("add-project", window, cx);
         let attention_hover = Hover::new("needs-attention", window, cx);
-        let attention = AppState::get(cx)
-            .agents
-            .read(cx)
-            .all()
-            .filter(|(_, s)| s.unread)
-            .count()
-            + AppState::get(cx).pipelines.read(cx).attention(cx).len();
+        let attention = AppState::get(cx).attention.read(cx).count();
         // Holds the last count while the badge fades out; a count already there at launch is
         // drawn at rest.
         let badge = lingering(

@@ -1,10 +1,13 @@
 //! macOS permission for Hive's system notifications. GPUI posts them but cannot tell that the
 //! user blocked Hive, in which case macOS accepts every post and silently never shows it.
+//! The count on Hive's Dock icon is set from here too: GPUI has no Dock API.
 
 use std::ptr::NonNull;
 
 use block2::RcBlock;
-use objc2_foundation::NSBundle;
+use objc2::MainThreadMarker;
+use objc2_app_kit::NSApplication;
+use objc2_foundation::{NSBundle, NSString};
 use objc2_user_notifications::{
     UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter,
 };
@@ -59,6 +62,18 @@ pub(crate) fn settings_url() -> String {
         Some(identifier) => format!("{SETTINGS_URL}?id={identifier}"),
         None => SETTINGS_URL.to_owned(),
     }
+}
+
+/// Shows `count` on Hive's Dock icon; zero takes the badge away. macOS drops it when Hive quits.
+pub(crate) fn set_dock_badge(count: usize) {
+    // The Dock tile belongs to the main thread, where every entity lives.
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+    NSApplication::sharedApplication(main_thread)
+        .dockTile()
+        .setBadgeLabel(label.as_deref());
 }
 
 #[cfg(test)]

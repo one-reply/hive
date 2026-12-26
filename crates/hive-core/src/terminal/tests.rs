@@ -1,6 +1,8 @@
 use super::*;
 use std::time::Duration;
 
+mod program_requests;
+
 fn shell() -> Terminal {
     Terminal::spawn(None, Some("/bin/sh"), TerminalSize::new(80, 24)).unwrap()
 }
@@ -312,6 +314,26 @@ fn program_status_reports_are_collected_and_the_support_query_is_answered() {
 }
 
 #[test]
+fn a_bell_and_a_notification_ring_but_a_bel_ending_another_sequence_does_not() {
+    let mut command = std::process::Command::new("/bin/sh");
+    // Titles and progress end in BEL, and a DCS string may hold one; then each real call.
+    command.args([
+        "-c",
+        r"printf '\033]0;title\007\033]9;4;1;40\007\033P1$t\007\033\\'; echo quiet; read x; printf '\007'; echo belled; read x; printf '\033]9;done\007'; echo notified; sleep 5",
+    ]);
+    let terminal = Terminal::spawn_command(command, None, TerminalSize::new(80, 24)).unwrap();
+    let status = terminal.program_status();
+    wait_for(|| screen_text(&terminal).contains("quiet"));
+    assert_eq!(status.take_ring(), None);
+    terminal.write(b"\r".to_vec());
+    wait_for(|| screen_text(&terminal).contains("belled"));
+    assert!(status.take_ring().is_some());
+    terminal.write(b"\r".to_vec());
+    wait_for(|| screen_text(&terminal).contains("notified"));
+    assert!(status.take_ring().is_some());
+}
+
+#[test]
 fn a_program_asking_for_the_background_hears_the_palette_the_app_set() {
     set_palette(Palette {
         foreground: Rgb {
@@ -394,6 +416,8 @@ fn the_exit_note_counts_while_darwin_still_holds_the_exiting_shell() {
     let listener = Listener {
         events: events.clone(),
         activity: Activity::default(),
+        program_status: ProgramStatus::default(),
+        clipboard: Arc::default(),
         pty: Arc::default(),
         size: Arc::new(std::sync::Mutex::new(
             TerminalSize::new(80, 24).window_size(),

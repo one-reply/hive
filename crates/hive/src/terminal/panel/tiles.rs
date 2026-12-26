@@ -1,12 +1,12 @@
 //! Resizable terminal tiles and their close controls.
 use super::*;
 use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::Icon;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 
 impl TerminalPanel {
-    /// Splits become resizable groups. The group id encodes the node's structure (axis, first
-    /// pane, child count), so its keyed size state resets to equal shares whenever the structure
-    /// changes and survives drags otherwise.
+    /// Splits become resizable groups. The group id is the split's own key and its child count,
+    /// so its sizes survive drags and swaps and reset to equal shares when a pane comes or goes.
     pub(super) fn render_pane(
         &self,
         pane: &PaneTree<Entity<TerminalView>>,
@@ -15,11 +15,19 @@ impl TerminalPanel {
     ) -> AnyElement {
         match pane {
             PaneTree::Leaf(view) => self.render_leaf(view, window, cx),
-            PaneTree::Split { axis, children } => {
-                let id = Self::split_id(pane, *axis, children.len());
+            PaneTree::Split {
+                key,
+                axis,
+                children,
+            } => {
+                let id = Self::split_id(*key, children.len());
                 let group = match axis {
                     Axis::Horizontal => h_resizable(id.clone()),
                     Axis::Vertical => v_resizable(id.clone()),
+                };
+                let group = match self.split_states.get(&id) {
+                    Some((state, _)) => group.with_state(state),
+                    None => group,
                 };
                 let sizes = self.split_sizes.get(&id);
                 let children: Vec<_> = children
@@ -59,10 +67,12 @@ impl TerminalPanel {
         }
     }
 
-    /// One pane. Among split panes, the focused one glows inward from its edges and hovering
-    /// one fades in a close button in its top-right corner; a lone pane has nothing to be told
-    /// apart from and is closed with its tab instead.
-    fn render_leaf(
+    /// One pane. Among split panes, the focused one glows inward from its edges, hovering one
+    /// fades in a close button in its top-right corner, a named one shows its name there and one
+    /// whose agent asks for the user or has ended its turn wears that status. A lone pane has
+    /// nothing to be told apart from: it is closed with its tab, which also names it and shows
+    /// its agent's status. A zoomed pane is alone on screen, so it does not glow.
+    pub(super) fn render_leaf(
         &self,
         view: &Entity<TerminalView>,
         window: &mut Window,
@@ -79,16 +89,32 @@ impl TerminalPanel {
         }
         let hover = Hover::new(pane_id.clone(), window, cx);
         let close_hover = Hover::new((ElementId::from(pane_id.clone()), "close"), window, cx);
-        let focused = view.read(cx).focus_handle().is_focused(window);
+        let focused = view.read(cx).focus_handle().contains_focused(window, cx);
         let glow = transition(
-            (ElementId::from(pane_id), "focus-glow"),
-            if focused { 1. } else { 0. },
+            (ElementId::from(pane_id.clone()), "focus-glow"),
+            if focused && !self.zoomed { 1. } else { 0. },
             Transition::new(FOCUS_GLOW_DURATION).ease(ease_in_out),
             window,
             cx,
         );
+        // The find bar takes this corner while it is open.
+        let (label, searching) = {
+            let view = view.read(cx);
+            (view.label.clone(), view.is_searching())
+        };
+        let label = label.filter(|_| !searching);
+        // Work under way is on the agent's own screen; the badge is for what waits.
+        let status = Self::pane_agent_status(view, cx)
+            .filter(|status| status.needs_attention() && !searching)
+            .map(|status| {
+                let slot = (ElementId::from(pane_id), "agent-status");
+                // Never built: the statuses above stand still.
+                let spinner = |_: &App| Icon::empty();
+                agent_status::icon(slot, status, spinner, window, cx).size(PANE_STATUS_ICON)
+            });
         let theme = cx.theme();
         let (background, border) = (theme.background, theme.border);
+        let muted = theme.muted_foreground;
         let glow_color = focus_glow_color(theme.foreground, glow);
         let close = Button::new(("close-pane", view.entity_id()))
             .cursor_pointer()
@@ -114,21 +140,55 @@ impl TerminalPanel {
                         .inset(),
                 ]))
             })
-            // An invisible button must not catch clicks meant for the terminal.
-            .when(hover.progress() > 0., |pane| {
-                pane.child(
-                    div()
-                        .absolute()
-                        .top(PANE_CLOSE_INSET)
-                        .right(PANE_CLOSE_INSET)
-                        .rounded_md()
-                        .border_1()
-                        .border_color(border)
-                        .bg(background)
-                        .opacity(hover.progress())
-                        .child(close),
-                )
-            })
+            .child(
+                h_flex()
+                    .absolute()
+                    .top(PANE_CLOSE_INSET)
+                    .right(PANE_CLOSE_INSET)
+                    .items_center()
+                    .gap_1()
+                    .children(label.map(|label| {
+                        div()
+                            .max_w(PANE_LABEL_WIDTH)
+                            .truncate()
+                            .px_1p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .text_xs()
+                            .text_color(muted)
+                            .child(label)
+                    }))
+                    // No listeners: a click on the badge goes to the terminal.
+                    .children(status.map(|status| {
+                        h_flex()
+                            .size(PANE_CLOSE_SLOT)
+                            .justify_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(border)
+                            .bg(background)
+                            .child(status)
+                    }))
+                    // The button's place is kept, so the name does not move as it comes and
+                    // goes. An invisible button must not catch clicks meant for the terminal.
+                    .child(
+                        div()
+                            .size(PANE_CLOSE_SLOT)
+                            .when(hover.progress() > 0., |slot| {
+                                slot.child(
+                                    div()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(background)
+                                        .opacity(hover.progress())
+                                        .child(close),
+                                )
+                            }),
+                    ),
+            )
             .into_any_element()
     }
 }

@@ -157,7 +157,7 @@ impl TerminalSession {
         let Some(terminal) = self.terminal() else {
             return Ok((Step::Retry("The terminal is still starting"), 0));
         };
-        let pid = terminal.shell_pid();
+        let pid = self.job.unwrap_or_else(|| terminal.shell_pid());
         if self.paste_task.is_some() || !self.pending_input.is_empty() {
             return Ok((
                 Step::Retry("Another paste into this terminal is pending"),

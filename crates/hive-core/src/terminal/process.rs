@@ -15,6 +15,13 @@ pub(super) fn spawn(
     mut command: Command,
     size: WindowSize,
 ) -> Result<(Child, File), TerminalError> {
+    remove_inherited_agent_env(&mut command);
+    start(command, size)
+}
+
+/// [`spawn`] without the removal of an agent's variables: a PTY owner's job gets the environment
+/// the app prepared, where `CLAUDE_CONFIG_DIR` from the login shell must survive.
+fn start(mut command: Command, size: WindowSize) -> Result<(Child, File), TerminalError> {
     let pty = rustix_openpty::openpty(None, Some(&winsize(size)))
         .map_err(|error| TerminalError::pty("open a pty")(error.into()))?;
     let configure =
@@ -30,34 +37,12 @@ pub(super) fn spawn(
         .env("TERM_PROGRAM", "hive")
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID");
-    remove_inherited_agent_env(&mut command);
     let mut slave = Some(pty.user);
     // Only async-signal-safe syscalls run between fork and exec. login_tty creates
     // the session, attaches its controlling terminal and installs all three stdio fds.
     unsafe {
         command.pre_exec(move || {
-            // std inherits the spawning thread's signal mask, and Hive spawns from executor
-            // threads that block signals. A child that never unblocks them (Claude Code)
-            // would miss SIGWINCH for good and keep drawing at its startup size.
-            let mut unblocked = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
-            if libc::sigemptyset(unblocked.as_mut_ptr()) != 0
-                || libc::sigprocmask(libc::SIG_SETMASK, unblocked.as_ptr(), std::ptr::null_mut())
-                    != 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            for signal in [
-                libc::SIGCHLD,
-                libc::SIGHUP,
-                libc::SIGINT,
-                libc::SIGQUIT,
-                libc::SIGTERM,
-                libc::SIGALRM,
-            ] {
-                if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
-                    return Err(io::Error::last_os_error());
-                }
-            }
+            reset_signals()?;
             rustix_openpty::login_tty(slave.take().expect("spawn calls pre_exec once"))?;
             Ok(())
         });
@@ -68,6 +53,43 @@ pub(super) fn spawn(
         .spawn()
         .map_err(TerminalError::pty("start the process"))?;
     Ok((child, File::from(pty.controller)))
+}
+
+/// [`spawn`] for a reader that waits for the output, at the size of a pane not yet laid out.
+pub(crate) fn spawn_waiting(command: Command) -> io::Result<(Child, File)> {
+    let size = super::TerminalSize::new(80, 24).window_size();
+    let (child, controller) = start(command, size).map_err(io::Error::other)?;
+    let flags = fcntl_getfl(&controller)?;
+    fcntl_setfl(&controller, flags - OFlags::NONBLOCK)?;
+    Ok((child, controller))
+}
+
+/// std inherits the spawning thread's signal mask, and Hive spawns from executor threads that
+/// block signals. A child that never unblocks them (Claude Code) would miss SIGWINCH for good
+/// and keep drawing at its startup size. Only async-signal-safe calls: it runs before exec.
+pub(crate) fn reset_signals() -> io::Result<()> {
+    let mut unblocked = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // The set is initialized by `sigemptyset` before it is read.
+    unsafe {
+        if libc::sigemptyset(unblocked.as_mut_ptr()) != 0
+            || libc::sigprocmask(libc::SIG_SETMASK, unblocked.as_ptr(), std::ptr::null_mut()) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        for signal in [
+            libc::SIGCHLD,
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGTERM,
+            libc::SIGALRM,
+        ] {
+            if libc::signal(signal, libc::SIG_DFL) == libc::SIG_ERR {
+                return Err(io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn command(cwd: Option<&Path>, shell: Option<&str>) -> io::Result<Command> {
@@ -81,7 +103,7 @@ pub(super) fn command(cwd: Option<&Path>, shell: Option<&str>) -> io::Result<Com
 /// marks its subprocesses with `CLAUDE*` variables (`CLAUDECODE`, `CLAUDE_CODE_CHILD_SESSION`,
 /// session ids, sockets); a `claude` started in the pane would inherit them and run as a nested
 /// session with transcript saving off.
-fn remove_inherited_agent_env(command: &mut Command) {
+pub(crate) fn remove_inherited_agent_env(command: &mut Command) {
     let inherited = std::env::vars_os()
         .map(|(key, _)| key)
         .filter(|key| key.to_string_lossy().starts_with("CLAUDE"));

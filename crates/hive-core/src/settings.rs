@@ -102,6 +102,13 @@ pub const TERMINAL_FONT_SIZE_MAX: f32 = 28.;
 /// Terminal font size before the user changes it, in logical pixels.
 pub const TERMINAL_FONT_SIZE_DEFAULT: f32 = 13.;
 
+/// Fewest lines of history a terminal can be set to keep.
+pub const TERMINAL_SCROLLBACK_MIN: usize = 1_000;
+/// Most lines of history a terminal can be set to keep.
+pub const TERMINAL_SCROLLBACK_MAX: usize = 100_000;
+/// Lines of history a terminal keeps before the user changes it.
+pub const TERMINAL_SCROLLBACK_DEFAULT: usize = 10_000;
+
 /// User preferences. Persisted as part of [`crate::state::State`].
 ///
 /// Numeric fields are private and kept within their ranges by the accessors, because
@@ -152,8 +159,12 @@ pub struct Settings {
     /// In terminals, Option with a key sends that key after ESC (Meta) instead of the
     /// character macOS puts on the combination.
     pub option_as_meta: bool,
-    /// Post a system notification when an agent needs input or approval, finishes or fails.
+    /// Run this Mac's shells and CLIs under owners of their own, so that they outlive Hive.
+    pub keep_terminals_running: bool,
+    /// Post a system notification when an agent needs input or approval, or its turn fails.
     pub agent_notifications: bool,
+    /// Play the system alert sound with the same news.
+    pub agent_sound: bool,
     /// Hold an idle-sleep assertion while any agent is working, so a long turn is not cut off
     /// by the Mac going to sleep. The display can still sleep.
     pub keep_awake_while_agents_work: bool,
@@ -162,6 +173,7 @@ pub struct Settings {
     pub background_fetch: bool,
     ui_font_size: f32,
     terminal_font_size: f32,
+    terminal_scrollback: usize,
     /// Shortcuts the user reassigned: action name (`"workspace::NewTerminal"`) → keystrokes
     /// (`"cmd-shift-t"`). Actions missing here use their default. The keystroke string is
     /// opaque to this crate; the app parses it and falls back to the default if it can't.
@@ -191,11 +203,14 @@ impl Default for Settings {
             diff_split: false,
             confirm_close_running_agent: true,
             option_as_meta: false,
+            keep_terminals_running: false,
             agent_notifications: true,
+            agent_sound: false,
             keep_awake_while_agents_work: true,
             background_fetch: true,
             ui_font_size: UI_FONT_SIZE_DEFAULT,
             terminal_font_size: TERMINAL_FONT_SIZE_DEFAULT,
+            terminal_scrollback: TERMINAL_SCROLLBACK_DEFAULT,
             keybindings: BTreeMap::new(),
         }
     }
@@ -308,6 +323,17 @@ impl Settings {
         self.terminal_font_size = clamp_terminal_font_size(size);
     }
 
+    /// Lines of history a terminal keeps, within
+    /// `TERMINAL_SCROLLBACK_MIN..=TERMINAL_SCROLLBACK_MAX`.
+    pub fn terminal_scrollback(&self) -> usize {
+        clamp_terminal_scrollback(self.terminal_scrollback)
+    }
+
+    /// Stores `lines` clamped to the allowed range.
+    pub fn set_terminal_scrollback(&mut self, lines: usize) {
+        self.terminal_scrollback = clamp_terminal_scrollback(lines);
+    }
+
     /// Keystrokes the user assigned to `action`, if they reassigned it.
     pub fn keybinding(&self, action: &str) -> Option<&str> {
         self.keybindings.get(action).map(String::as_str)
@@ -397,6 +423,11 @@ fn clamp_ui_font_size(size: f32) -> f32 {
     )
 }
 
+/// Clamps `lines` to `TERMINAL_SCROLLBACK_MIN..=TERMINAL_SCROLLBACK_MAX`.
+pub fn clamp_terminal_scrollback(lines: usize) -> usize {
+    lines.clamp(TERMINAL_SCROLLBACK_MIN, TERMINAL_SCROLLBACK_MAX)
+}
+
 fn clamp_terminal_font_size(size: f32) -> f32 {
     clamp_or_default(
         size,
@@ -439,6 +470,26 @@ mod tests {
         assert!(settings.set_default_cli_agent(AgentKind::Aider).is_err());
     }
     use super::*;
+
+    #[test]
+    fn scrollback_is_the_default_for_older_settings_and_stays_within_bounds() {
+        // As 1.0.88 wrote it: the field is absent.
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"terminal_font_size":14.0}"#).expect("valid json");
+        assert_eq!(settings.terminal_scrollback(), TERMINAL_SCROLLBACK_DEFAULT);
+        for (saved, expected) in [
+            (0, TERMINAL_SCROLLBACK_MIN),
+            (usize::MAX, TERMINAL_SCROLLBACK_MAX),
+        ] {
+            let json = format!(r#"{{"terminal_scrollback":{saved}}}"#);
+            let edited: Settings = serde_json::from_str(&json).expect("valid json");
+            assert_eq!(edited.terminal_scrollback(), expected);
+        }
+        settings.set_terminal_scrollback(25_000);
+        let json = serde_json::to_string(&settings).expect("serializable");
+        let read: Settings = serde_json::from_str(&json).expect("valid json");
+        assert_eq!(read.terminal_scrollback(), 25_000);
+    }
 
     #[test]
     fn missing_fields_use_defaults() {
@@ -491,6 +542,19 @@ mod tests {
     }
 
     #[test]
+    fn terminals_end_with_hive_until_the_user_asks_otherwise() {
+        // A settings object as 1.0.88 wrote it: the field is absent.
+        let saved = r#"{"theme":"dark","option_as_meta":true}"#;
+        let settings: Settings = serde_json::from_str(saved).expect("valid json");
+        assert!(!settings.keep_terminals_running);
+        let settings: Settings =
+            serde_json::from_str(r#"{"keep_terminals_running":true}"#).expect("valid json");
+        let saved = serde_json::to_string(&settings).expect("serializable");
+        let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
+        assert!(reloaded.keep_terminals_running);
+    }
+
+    #[test]
     fn option_as_meta_is_off_for_settings_saved_before_it_existed_and_round_trips() {
         // A settings object as 1.0.31 wrote it: the field is absent.
         let saved =
@@ -513,6 +577,17 @@ mod tests {
         let saved = serde_json::to_string(&settings).expect("serializable");
         let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
         assert!(!reloaded.agent_notifications);
+    }
+
+    #[test]
+    fn agent_sound_is_off_for_older_state_and_round_trips() {
+        let settings: Settings = serde_json::from_str("{}").expect("valid json");
+        assert!(!settings.agent_sound);
+        let settings: Settings =
+            serde_json::from_str(r#"{"agent_sound":true}"#).expect("valid json");
+        let saved = serde_json::to_string(&settings).expect("serializable");
+        let reloaded: Settings = serde_json::from_str(&saved).expect("valid json");
+        assert!(reloaded.agent_sound);
     }
 
     #[test]

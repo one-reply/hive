@@ -194,6 +194,17 @@ impl PermissionMode {
         Self::Auto,
         Self::Bypass,
     ];
+
+    /// The name the mode is chosen by.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CliDefault => "CLI default",
+            Self::Plan => "Plan (read-only)",
+            Self::AcceptEdits => "Accept edits",
+            Self::Auto => "Auto",
+            Self::Bypass => "Bypass permissions",
+        }
+    }
 }
 
 /// Review stages whose identity must survive renaming and prompt customization.

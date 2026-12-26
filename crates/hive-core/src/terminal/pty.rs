@@ -1,6 +1,7 @@
 //! macOS PTY teardown. Keep the shell unreaped until all session signals are sent.
 use super::Listener;
 use super::events::Publisher;
+use super::keyboard_stack::KeyboardStackGuard;
 use super::program_status::{self, ProgramStatus, Scanner};
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
@@ -59,12 +60,14 @@ impl Completion {
     }
 }
 
-/// The PTY's output as alacritty reads it, with OSC 7501 reports picked out on the way: its
-/// parser would drop them. The support query is answered from here too, ahead of any reply the
-/// parser queues for the same chunk, which is the order a probing program expects.
+/// The PTY's output as alacritty reads it, with OSC 7501 reports and notifications picked out
+/// on the way: its parser would drop them. The support query is answered from here too, ahead of any reply the
+/// parser queues for the same chunk, which is the order a probing program expects. The one
+/// thing changed on the way is a keyboard mode push that alacritty would panic on.
 pub(super) struct StatusReader {
     file: File,
     scanner: Scanner,
+    keyboard_stack: KeyboardStackGuard,
     status: ProgramStatus,
     listener: Listener,
 }
@@ -74,13 +77,16 @@ impl Read for StatusReader {
         let read = self.file.read(buf)?;
         let Self {
             scanner,
+            keyboard_stack,
             status,
             listener,
             ..
         } = self;
+        keyboard_stack.filter(&mut buf[..read]);
         scanner.feed(&buf[..read], |signal| match signal {
             program_status::Signal::Report(state) => status.push(state),
             program_status::Signal::Query => listener.write(program_status::QUERY_REPLY.to_vec()),
+            program_status::Signal::Notify => status.ring(),
         });
         Ok(read)
     }
@@ -118,6 +124,7 @@ impl ManagedPty {
             reader: StatusReader {
                 file,
                 scanner: Scanner::default(),
+                keyboard_stack: KeyboardStackGuard::default(),
                 status,
                 listener,
             },
@@ -141,40 +148,6 @@ impl ManagedPty {
             ExitWatch::Process => poll.delete_filter(self.process_filter()),
             ExitWatch::Timer => poll.delete_filter(EXITING),
         }
-    }
-
-    fn has_exited(&self) -> io::Result<bool> {
-        process::waitid(
-            WaitId::Pid(self.pid()),
-            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
-        )
-        // Darwin can report stopped children despite WEXITED; do not treat that as exit.
-        .map(|status| {
-            status.is_some_and(|status| status.exited() || status.killed() || status.dumped())
-        })
-        .map_err(Into::into)
-    }
-
-    fn terminate_session(&self) {
-        let session = self.pid();
-        let members = session_members(session);
-        signal_groups(session, &members, Signal::HUP);
-        let deadline = Instant::now() + Duration::from_secs(1);
-        while Instant::now() < deadline {
-            let shell_running = !self.has_exited().unwrap_or_else(|error| {
-                tracing::warn!(pid = session.as_raw_nonzero().get(), %error, "could not inspect PTY child");
-                false
-            });
-            let other_running = members
-                .iter()
-                .any(|pid| *pid != session && process::getsid(Some(*pid)).ok() == Some(session));
-            if !shell_running && !other_running {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Re-scan after the grace period: a signal handler may have started another job.
-        signal_groups(session, &session_members(session), Signal::KILL);
     }
 }
 
@@ -257,7 +230,7 @@ impl OnResize for ManagedPty {
 
 impl Drop for ManagedPty {
     fn drop(&mut self) {
-        self.terminate_session();
+        terminate_session(self.pid());
         // Darwin can keep a killed child in tty drain after the reader stops consuming output.
         if let Err(error) =
             rustix::termios::tcflush(&self.reader.file, rustix::termios::QueueSelector::IOFlush)
@@ -274,6 +247,41 @@ impl Drop for ManagedPty {
         self.events.close();
         self.completion.finish(exit_code);
     }
+}
+
+/// Whether `pid`, a child of this process not yet reaped, has ended.
+fn has_exited(pid: Pid) -> io::Result<bool> {
+    process::waitid(
+        WaitId::Pid(pid),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+    )
+    // Darwin can report stopped children despite WEXITED; do not treat that as exit.
+    .map(|status| {
+        status.is_some_and(|status| status.exited() || status.killed() || status.dumped())
+    })
+    .map_err(Into::into)
+}
+
+/// Ends every process of the session `session` leads, a child of this process not yet reaped.
+pub(crate) fn terminate_session(session: Pid) {
+    let members = session_members(session);
+    signal_groups(session, &members, Signal::HUP);
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        let shell_running = !has_exited(session).unwrap_or_else(|error| {
+            tracing::warn!(pid = session.as_raw_nonzero().get(), %error, "could not inspect PTY child");
+            false
+        });
+        let other_running = members
+            .iter()
+            .any(|pid| *pid != session && process::getsid(Some(*pid)).ok() == Some(session));
+        if !shell_running && !other_running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Re-scan after the grace period: a signal handler may have started another job.
+    signal_groups(session, &session_members(session), Signal::KILL);
 }
 
 fn session_members(session: Pid) -> Vec<Pid> {

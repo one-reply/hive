@@ -5,6 +5,7 @@ mod published;
 pub use published::{read_link, read_published};
 mod gitlab;
 mod source;
+pub mod task;
 use crate::{command, host::Host};
 #[cfg(feature = "remote-helper")]
 pub(crate) use create::prepare;

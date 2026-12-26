@@ -2,10 +2,16 @@
 
 use crate::{git::diff::DiffSource, host::Host};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 mod restore;
 mod review_tabs;
+mod titles;
+mod window;
+
+pub use titles::{TITLE_MAX_CHARS, clean_title};
+pub use window::{Rect, Screen, WindowFrame};
 
 /// Project and worktree selected in the sidebar.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +52,9 @@ pub struct Workspace {
     pub forwarded_ports: Vec<ForwardedPort>,
     /// Last sidebar selection.
     pub selection: Option<Selection>,
+    /// Where the main window was; absent until it has been moved or resized once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowFrame>,
     /// Layouts of projects that have been opened, including deliberately empty ones.
     /// One unreadable layout is dropped rather than costing every project its tabs.
     #[serde(deserialize_with = "super::lenient::elements")]
@@ -53,6 +62,42 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// The jobs under PTY owners on this Mac that restoring this snapshot would attach to.
+    pub fn local_ptys(&self) -> HashSet<crate::remote::pty::Id> {
+        self.ptys_of(|_| true)
+    }
+
+    /// The same, for the layout of one project only.
+    pub fn local_ptys_of(&self, host: &Host, path: &Path) -> HashSet<crate::remote::pty::Id> {
+        self.ptys_of(|project| &project.host == host && project.project == path)
+    }
+
+    fn ptys_of(
+        &self,
+        wanted: impl Fn(&ProjectWorkspace) -> bool,
+    ) -> HashSet<crate::remote::pty::Id> {
+        let mut ids = HashSet::new();
+        let mut pane = |pane: &TerminalPane| {
+            ids.extend(pane.local_pty.iter().chain(&pane.local_shell).cloned());
+            None::<()>
+        };
+        let mut tab = |tab: &Tab| {
+            if let Tab::Terminal { panes, .. } = tab {
+                panes.filter_map(&mut pane);
+            }
+        };
+        for project in self.projects.iter().filter(|project| wanted(project)) {
+            project.unavailable.iter().for_each(&mut tab);
+            if let Some(layout) = &project.layout {
+                layout.filter_map(&mut |tabs: &Tabs| {
+                    tabs.items.iter().for_each(&mut tab);
+                    None::<()>
+                });
+            }
+        }
+        ids
+    }
+
     /// Whether restoring this snapshot would reconnect the pane on this host.
     pub fn contains_remote_pty(&self, host: &Host, id: &crate::remote::pty::Id) -> bool {
         self.projects.iter().filter(|p| &p.host == host).any(|p| {
@@ -210,7 +255,21 @@ pub struct TerminalPane {
         deserialize_with = "saved_remote_pty"
     )]
     pub remote_pty: Option<crate::remote::pty::Id>,
-    /// The agent launched in a durable remote pane, for status after reattaching.
+    /// The job on this Mac that runs on when Hive quits, under its own PTY owner.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_remote_pty"
+    )]
+    pub local_pty: Option<crate::remote::pty::Id>,
+    /// The shell an agent was launched over in this pane, under an owner of its own.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "saved_remote_pty"
+    )]
+    pub local_shell: Option<crate::remote::pty::Id>,
+    /// The agent launched in a durable pane, remote or local, for status after reattaching.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -224,6 +283,13 @@ pub struct TerminalPane {
         deserialize_with = "crate::agent::api::deserialize_name"
     )]
     pub name: Option<String>,
+    /// The name the user gave the pane, shown in place of its automatic title.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "titles::deserialize"
+    )]
+    pub label: Option<String>,
 }
 
 fn saved_remote_pty<'de, D: serde::Deserializer<'de>>(
@@ -266,6 +332,13 @@ pub enum Tab {
         /// Focused pane in depth-first order.
         #[serde(default)]
         active: usize,
+        /// The name the user gave the tab, shown in place of the focused pane's title.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "titles::deserialize"
+        )]
+        title: Option<String>,
     },
     /// A diff reloaded from Git rather than saved patch contents.
     Diff {
@@ -451,6 +524,53 @@ mod tests {
     }
 
     #[test]
+    fn names_and_the_window_place_are_optional_and_round_trip() {
+        // A snapshot as 1.0.88 wrote it: no window, tab title or pane label.
+        let old = r#"{"projects":[{"project":"/p","layout":{"kind":"leaf","value":{"active":0,
+            "items":[{"kind":"terminal","active":0,"panes":{"kind":"leaf","value":{
+            "directory":"/p"}}}]}}}]}"#;
+        let workspace: Workspace = serde_json::from_str(old).unwrap();
+        assert_eq!(workspace.window, None);
+        let written = serde_json::to_string(&workspace).unwrap();
+        for absent in ["window", "title", "label"] {
+            assert!(!written.contains(absent), "{absent}: {written}");
+        }
+
+        let named = old
+            .replace(
+                r#""active":0,"panes""#,
+                r#""active":0,"title":" api ","panes""#,
+            )
+            .replace(r#""directory":"/p""#, r#""directory":"/p","label":"logs""#)
+            .replace(
+                r#"{"projects""#,
+                r#"{"window":{"x":10,"y":30,"width":900,"height":600,"future":1},"projects""#,
+            );
+        let workspace: Workspace = serde_json::from_str(&named).unwrap();
+        assert_eq!(
+            workspace.window,
+            Some(WindowFrame {
+                x: 10.,
+                y: 30.,
+                width: 900.,
+                height: 600.,
+                fullscreen: false,
+                display: None,
+            })
+        );
+        let written = serde_json::to_string(&workspace).unwrap();
+        assert!(written.contains(r#""title":"api""#), "{written}");
+        assert!(written.contains(r#""label":"logs""#), "{written}");
+        assert_eq!(
+            serde_json::from_str::<Workspace>(&written).unwrap(),
+            workspace
+        );
+
+        let pane: TerminalPane = serde_json::from_str(r#"{"directory":"/p","label":7}"#).unwrap();
+        assert_eq!(pane.label, None);
+    }
+
+    #[test]
     fn snapshot_round_trip_retains_empty_projects_and_diff_context() {
         let json = r#"{
             "selection":{"project":"/project","worktree":"/branch"},
@@ -482,15 +602,45 @@ mod tests {
     }
 
     #[test]
+    fn hosted_panes_are_listed_and_layouts_without_or_with_broken_ids_still_load() {
+        let (job, shell) = (
+            crate::remote::pty::Id::fresh(),
+            crate::remote::pty::Id::fresh(),
+        );
+        // As 1.0.88 wrote a pane, and as a hand edit might leave one.
+        for saved in [
+            r#"{"directory":"/d"}"#,
+            r#"{"directory":"/d","local_pty":7,"local_shell":"nonsense"}"#,
+        ] {
+            let pane: TerminalPane = serde_json::from_str(saved).unwrap();
+            assert_eq!((pane.local_pty, pane.local_shell), (None, None), "{saved}");
+        }
+        let tab = serde_json::json!({"kind": "terminal", "active": 0, "panes": {
+            "kind": "leaf",
+            "value": {"directory": "/d", "local_pty": job, "local_shell": shell},
+        }});
+        let workspace: Workspace = serde_json::from_value(serde_json::json!({"projects": [{
+            "project": "/home/repo",
+            "layout": {"kind": "leaf", "value": {"items": [tab], "active": 0}},
+        }]}))
+        .unwrap();
+        assert_eq!(workspace.local_ptys(), HashSet::from([job, shell]));
+        assert!(Workspace::default().local_ptys().is_empty());
+    }
+
+    #[test]
     fn removed_directories_are_pruned_without_losing_active_survivors() {
         let pane = |path: &str| Layout::Leaf {
             value: TerminalPane {
                 remote_agent: None,
                 remote_pty: None,
+                local_pty: None,
+                local_shell: None,
                 directory: PathBuf::from(path),
                 worktree: Some("/project".into()),
                 resume: None,
                 name: None,
+                label: None,
             },
         };
         let tab = Tab::Terminal {
@@ -500,6 +650,7 @@ mod tests {
                 sizes: vec![120., 240.],
             },
             active: 1,
+            title: None,
         };
         let saved = ProjectWorkspace {
             project: "/project".into(),
@@ -517,6 +668,7 @@ mod tests {
         let mut workspace = Workspace {
             forwarded_ports: vec![],
             selection: None,
+            window: None,
             projects: vec![saved],
         };
         workspace.prepare_with(
@@ -534,7 +686,8 @@ mod tests {
                 value: Tabs {
                     items: vec![Tab::Terminal {
                         panes: pane("/kept"),
-                        active: 0
+                        active: 0,
+                        title: None
                     }],
                     active: 0,
                 }
@@ -558,13 +711,17 @@ mod tests {
                 value: TerminalPane {
                     remote_agent: None,
                     remote_pty: None,
+                    local_pty: None,
+                    local_shell: None,
                     directory: directory.into(),
                     worktree: Some(worktree.into()),
                     resume: None,
                     name: None,
+                    label: None,
                 },
             },
             active: 0,
+            title: None,
         }
     }
 
@@ -575,6 +732,7 @@ mod tests {
         let workspace = Workspace {
             forwarded_ports: vec![],
             selection: None,
+            window: None,
             projects: vec![ProjectWorkspace {
                 project: "/home/repo".into(),
                 host: Host::Local,

@@ -6,6 +6,7 @@ use objc2::{MainThreadMarker, msg_send};
 use objc2_foundation::{NSBundle, NSError, NSString};
 
 mod reminders;
+pub(crate) use reminders::Notice;
 use reminders::Reminders;
 
 pub(crate) const RELEASES_URL: &str = "https://github.com/one-reply/hive/releases";
@@ -38,10 +39,10 @@ pub(crate) struct Updater {
 impl Updater {
     pub(crate) fn new(
         framework: Retained<NSBundle>,
-        reminders: async_channel::Sender<Option<String>>,
+        notices: async_channel::Sender<Notice>,
     ) -> Result<Self, String> {
         let main_thread = MainThreadMarker::new().ok_or("The updater requires the main thread.")?;
-        let reminders = Reminders::new(reminders, main_thread);
+        let reminders = Reminders::new(notices, main_thread);
         let class = AnyClass::get(c"SPUStandardUpdaterController")
             .ok_or("The embedded updater is missing SPUStandardUpdaterController.")?;
         // Signatures and ownership follow Sparkle's SPUStandardUpdaterController/SPUUpdater headers.

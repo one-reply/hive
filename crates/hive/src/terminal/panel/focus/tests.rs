@@ -79,12 +79,17 @@ fn open_tab(
                 host: Host::Local,
                 panes: tree,
                 active: views[0].clone(),
+                zoomed: false,
+                title: None,
                 pane_subscriptions: HashMap::new(),
                 area: dock.downgrade(),
                 group: None,
                 alone: false,
                 split_sizes: HashMap::new(),
+                split_states: HashMap::new(),
                 reveal,
+                // No application state here, hence no agents to watch.
+                _agents: gpui_kit::Subscription::new(|| {}),
             };
             for view in &views {
                 panel.watch_pane(view, window, cx);

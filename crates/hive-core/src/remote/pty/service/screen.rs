@@ -1,11 +1,16 @@
-use crate::program_status::{Blocker, ProgramState, Scanner, Signal};
+use super::telemetry;
+use crate::program_status::{self, ProgramState, QUERY_REPLY, Scanner, Signal};
 use crate::{
     agent::{AgentKind, AgentStatus, hooks, launch::ResumeSession},
+    pty_server::{Attachment, Mirror, Running},
     remote::pty::Signals,
     terminal_activity::Activity,
 };
+use rustix::process::{Pid, Signal as Unix};
 use rustix::termios::Winsize;
-use std::{net::Shutdown, num::NonZeroU16, os::unix::net::UnixStream, sync::mpsc::SyncSender};
+use std::{
+    fs::File, io, num::NonZeroU16, os::unix::net::UnixStream, sync::Mutex, thread, time::Duration,
+};
 
 /// Bound the screen and replay memory even if a corrupt client reports a 65535x65535 terminal.
 const MAX_ROWS: u16 = 240;
@@ -23,13 +28,7 @@ pub(super) struct Screen {
     /// and ended between two of its polls.
     turns: u32,
     conversation: Option<ResumeSession>,
-    generation: u64,
-    client: Option<Client>,
-}
-struct Client {
-    socket: UnixStream,
-    output: SyncSender<Vec<u8>>,
-    drained: std::sync::mpsc::Receiver<()>,
+    attachment: Attachment,
 }
 impl Screen {
     pub(super) fn new() -> Self {
@@ -46,60 +45,8 @@ impl Screen {
             reported: None,
             turns: 0,
             conversation: None,
-            generation: 0,
-            client: None,
+            attachment: Attachment::default(),
         }
-    }
-
-    pub(super) fn resize(&mut self, rows: u16, cols: u16) -> Winsize {
-        self.activity.record_input();
-        let rows = NonZeroU16::new(rows.clamp(1, MAX_ROWS)).expect("clamped to at least one");
-        let cols = NonZeroU16::new(cols.clamp(2, MAX_COLS)).expect("clamped to at least two");
-        self.parser.set_size(rows, cols);
-        Winsize {
-            ws_row: rows.get(),
-            ws_col: cols.get(),
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        }
-    }
-
-    pub(super) fn output(&mut self, bytes: &[u8]) -> bool {
-        self.activity.record_output();
-        self.parser.process(bytes);
-        let mut query = false;
-        self.scanner.feed(bytes, |signal| match signal {
-            Signal::Report(state) => {
-                self.status = Some(state);
-                record(
-                    &mut self.reported,
-                    &mut self.turns,
-                    AgentStatus::from_report(state),
-                );
-            }
-            Signal::Query => query = true,
-        });
-        if let Some(client) = &self.client
-            && client.output.try_send(bytes.to_vec()).is_err()
-        {
-            self.disconnect();
-        }
-        query && self.client.is_none()
-    }
-
-    pub(super) fn foreground(&mut self, group: Option<rustix::process::Pid>) {
-        if self.foreground != group {
-            self.foreground = group;
-            self.status = None;
-            self.scanner = Scanner::default();
-            self.reported = None;
-            self.conversation = None;
-            self.activity = Activity::default();
-        }
-    }
-
-    pub(super) fn input(&self) {
-        self.activity.record_input();
     }
 
     pub(super) fn hook(&mut self, report: hooks::Event) {
@@ -124,43 +71,67 @@ impl Screen {
             self.conversation.clone(),
         )
     }
+}
 
-    fn disconnect(&mut self) {
-        if let Some(client) = self.client.take() {
-            let _ = client.socket.shutdown(Shutdown::Both);
+impl Mirror for Screen {
+    fn attachment(&mut self) -> &mut Attachment {
+        &mut self.attachment
+    }
+
+    fn resize(&mut self, rows: u16, cols: u16) -> Winsize {
+        self.activity.record_input();
+        let rows = NonZeroU16::new(rows.clamp(1, MAX_ROWS)).expect("clamped to at least one");
+        let cols = NonZeroU16::new(cols.clamp(2, MAX_COLS)).expect("clamped to at least two");
+        self.parser.set_size(rows, cols);
+        Winsize {
+            ws_row: rows.get(),
+            ws_col: cols.get(),
+            ws_xpixel: 0,
+            ws_ypixel: 0,
         }
     }
 
-    pub(super) fn finish(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
-        self.client.take().map(|client| client.drained)
-    }
-    pub(super) fn attached(&self, generation: u64) -> bool {
-        self.client.is_some() && self.generation == generation
-    }
-    pub(super) fn detach(&mut self, generation: u64) {
-        if self.attached(generation) {
-            self.disconnect();
-        }
-    }
-
-    pub(super) fn attach(
-        &mut self,
-        socket: UnixStream,
-        sender: SyncSender<Vec<u8>>,
-        drained: std::sync::mpsc::Receiver<()>,
-    ) -> (u64, Vec<u8>) {
-        self.disconnect();
-        self.generation += 1;
-        self.client = Some(Client {
-            socket,
-            output: sender,
-            drained,
+    fn output(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.activity.record_output();
+        self.parser.process(bytes);
+        let mut query = false;
+        self.scanner.feed(bytes, |signal| match signal {
+            Signal::Report(state) => {
+                self.status = Some(state);
+                record(
+                    &mut self.reported,
+                    &mut self.turns,
+                    AgentStatus::from_report(state),
+                );
+            }
+            Signal::Query => query = true,
+            // The Mac reads the sequence itself in the output it attaches to.
+            Signal::Notify => {}
         });
-        (self.generation, self.snapshot())
+        if query && !self.attachment.is_attached() {
+            QUERY_REPLY.to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn foreground(&mut self, group: Option<rustix::process::Pid>) {
+        if self.foreground != group {
+            self.foreground = group;
+            self.status = None;
+            self.scanner = Scanner::default();
+            self.reported = None;
+            self.conversation = None;
+            self.activity = Activity::default();
+        }
+    }
+
+    fn input(&self) {
+        self.activity.record_input();
     }
 
     // Reconstruct from cells, never replay old keystrokes, program queries or clipboard escapes.
-    fn snapshot(&self) -> Vec<u8> {
+    fn snapshot(&mut self) -> Vec<u8> {
         let visible = self.parser.screen();
         let mut copy = vt100::Parser::default();
         copy.screen_mut().clone_from(visible);
@@ -194,22 +165,42 @@ impl Screen {
             result.push_str(&visible.state_formatted());
         }
         if let Some(state) = self.status {
-            let state = match state {
-                ProgramState::Idle => "idle",
-                ProgramState::Working => "working",
-                ProgramState::Done => "done",
-                ProgramState::Clear => "clear",
-                ProgramState::Error => "error",
-                ProgramState::Blocked(None) => "blocked",
-                ProgramState::Blocked(Some(Blocker::Permission)) => "blocked:kind=permission",
-                ProgramState::Blocked(Some(Blocker::Question)) => "blocked:kind=question",
-                ProgramState::Blocked(Some(Blocker::Auth)) => "blocked:kind=auth",
-            };
-            result.push_str("\x1b]7501;state=");
-            result.push_str(state);
-            result.push('\u{7}');
+            result.push_str(&program_status::report_sequence(state));
         }
         result.into_bytes()
+    }
+
+    fn stop(shell: Pid, master: &File) {
+        let fg = rustix::termios::tcgetpgrp(master).ok();
+        if let Some(fg) = fg.filter(|id| *id != shell) {
+            let _ = rustix::process::kill_process_group(fg, Unix::HUP);
+        }
+        let _ = rustix::process::kill_process_group(shell, Unix::HUP);
+        // Bound shutdown if the foreground application traps or ignores hangup.
+        thread::sleep(Duration::from_millis(500));
+        if let Some(fg) = fg.filter(|id| {
+            *id != shell && rustix::process::getsid(Some(*id)).is_ok_and(|sid| sid == shell)
+        }) {
+            let _ = rustix::process::kill_process_group(fg, Unix::KILL);
+        }
+        let _ = rustix::process::kill_process_group(shell, Unix::KILL);
+    }
+
+    fn other(
+        screen: &Mutex<Self>,
+        op: u8,
+        mut socket: UnixStream,
+        master: &File,
+        running: &Running,
+    ) -> io::Result<()> {
+        match op {
+            telemetry::OBSERVE => telemetry::observe(&mut socket, master, screen, running),
+            telemetry::HOOK => telemetry::accept_hook(&mut socket, master, screen),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "unknown terminal operation",
+            )),
+        }
     }
 }
 
@@ -224,6 +215,7 @@ fn record(reported: &mut Option<AgentStatus>, turns: &mut u32, status: Option<Ag
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn a_new_foreground_job_starts_without_its_predecessors_reports_or_output() {
         let mut screen = Screen::new();
@@ -291,7 +283,11 @@ mod tests {
     #[test]
     fn reattach_restores_styled_tui_and_status_without_replaying_queries() {
         let mut state = Screen::new();
-        assert!(state.output(b"\x1b[?1049h\x1b[31mhello \xe7\x95\x8c\x1b]7501;?\x07\x1b]7501;state=blocked:kind=question\x07"));
+        let reply = state.output(b"\x1b[?1049h\x1b[31mhello \xe7\x95\x8c\x1b]7501;?\x07\x1b]7501;state=blocked:kind=question\x07");
+        assert_eq!(
+            reply, QUERY_REPLY,
+            "a detached query is answered by the owner"
+        );
         let replay = state.snapshot();
         let mut restored = vt100::Parser::default();
         restored.process(&replay);

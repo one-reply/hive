@@ -13,6 +13,7 @@ mod status_item;
 mod terminal;
 mod ui;
 mod updater;
+mod window_frame;
 
 use gpui_kit::base::Root;
 use gpui_kit::component::TitleBar;
@@ -140,16 +141,14 @@ fn report_login_environment(error: &hive_core::host::environment::CaptureError, 
 }
 
 fn open_main_window(cx: &mut App) {
+    let (display_id, window_bounds) = window_frame::restored(cx);
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Hive".into()),
             ..TitleBar::title_bar_options()
         }),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            size(px(1200.), px(760.)),
-            cx,
-        ))),
+        display_id,
+        window_bounds: Some(window_bounds),
         ..TitleBar::window_options()
     };
     if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
@@ -223,7 +222,7 @@ fn main() -> std::process::ExitCode {
         gpui_kit::init(cx);
         load_login_environment(cx);
         cx.spawn(async move |cx| {
-            let (loaded, access, recovery, endpoint) = cx
+            let (loaded, access, recovery, endpoint, hosting) = cx
                 .background_executor()
                 .spawn(async {
                     // Taken before reading, so a second Hive never saves over the first.
@@ -237,13 +236,23 @@ fn main() -> std::process::ExitCode {
                     // Recovery must be available before any restored buffer becomes editable.
                     let recovery = state::store::load_drafts(&access);
                     hive_core::agent::hooks::tidy();
+                    let hosts = hive_core::local_pty::Hosts::of(&hive_core::state::hive_dir());
+                    let mut hosting = state::local_hosts::Startup::read(hosts, &access, &loaded);
                     // Restored panes start with the window; they need the sockets already.
-                    let endpoint = state::agents::Endpoint::bind();
-                    (loaded, access, recovery, endpoint)
+                    let endpoint = state::agents::Endpoint::bind(
+                        hosting
+                            .as_ref()
+                            .map(|hosting| hosting.hosts.run_directory()),
+                    );
+                    // A job that could not reach the next Hive is not left to outlive this one.
+                    if let Some(hosting) = &mut hosting {
+                        hosting.keep_new &= endpoint.as_ref().is_some_and(|e| e.is_stable());
+                    }
+                    (loaded, access, recovery, endpoint, hosting)
                 })
                 .await;
             cx.update(|cx| {
-                AppState::init(loaded, access, recovery, endpoint, cx);
+                AppState::init(loaded, access, recovery, endpoint, hosting, cx);
                 ui::app_menu::init(cx);
                 ui::theme::init(cx);
                 ui::syntax::init();

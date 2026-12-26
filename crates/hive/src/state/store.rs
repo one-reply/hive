@@ -2,7 +2,7 @@ use gpui_kit::*;
 use hive_core::host::Host;
 use hive_core::identity::ProjectIdentity;
 use hive_core::settings::{DarkTheme, LightTheme, Scrollbars, ThemeChoice};
-use hive_core::state::workspace::{ProjectWorkspace, Selection};
+use hive_core::state::workspace::{ProjectWorkspace, Selection, WindowFrame};
 use hive_core::state::{Access, LoadedState, ProjectRef, State, StateError};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -342,6 +342,11 @@ impl Store {
         self.commit(cx);
     }
 
+    pub(crate) fn set_keep_terminals_running(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.settings.keep_terminals_running = enabled;
+        self.commit(cx);
+    }
+
     pub(crate) fn set_option_as_meta(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.settings.option_as_meta = enabled;
         self.commit(cx);
@@ -354,6 +359,11 @@ impl Store {
 
     pub(crate) fn set_agent_notifications(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.state.settings.agent_notifications = enabled;
+        self.commit(cx);
+    }
+
+    pub(crate) fn set_agent_sound(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.state.settings.agent_sound = enabled;
         self.commit(cx);
     }
 
@@ -498,6 +508,25 @@ impl Store {
         self.commit(cx);
     }
 
+    /// Terminals opened from now on keep `lines` of history.
+    pub(crate) fn set_terminal_scrollback(&mut self, lines: usize, cx: &mut Context<Self>) {
+        self.state.settings.set_terminal_scrollback(lines);
+        hive_core::terminal::set_scrollback(lines);
+        self.commit(cx);
+    }
+
+    /// Saved without telling observers: nothing on screen is drawn from it, and it changes at
+    /// every step of a window drag. The writer keeps only the latest snapshot.
+    pub(crate) fn set_window_frame(&mut self, frame: WindowFrame) {
+        if self.stopping || self.state.workspace.window.as_ref() == Some(&frame) {
+            return;
+        }
+        self.state.workspace.window = Some(frame);
+        if let Some(writer) = &self.writer {
+            writer.submit(self.state.clone());
+        }
+    }
+
     pub fn set_ui_font_family(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
         self.state.settings.set_ui_font_family(family);
         self.commit(cx);
@@ -533,8 +562,11 @@ impl Store {
     }
 
     pub fn remove_project(&mut self, host: &Host, path: &Path, cx: &mut Context<Self>) {
+        // Its tabs close with it, the ones never opened this run included.
+        let jobs = self.state.workspace.local_ptys_of(host, path);
         if self.state.remove_project(host, path) {
             self.commit(cx);
+            crate::state::local_hosts::stop(jobs, cx);
         }
     }
 
