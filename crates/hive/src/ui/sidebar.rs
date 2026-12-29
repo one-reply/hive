@@ -724,16 +724,6 @@ impl Render for Sidebar {
                             .child(self.project_drop_target(None).flex_1().min_h(HEADER_HEIGHT)),
                     ),
             )
-            .child(
-                div().px_3().pb_3().child(
-                    Button::new("sidebar-new-agent")
-                        .cursor_pointer()
-                        .w_full()
-                        .icon(Lucide::Plus)
-                        .label("New agent")
-                        .dropdown_menu(crate::ui::new_tab::agents),
-                ),
-            )
     }
 }
 

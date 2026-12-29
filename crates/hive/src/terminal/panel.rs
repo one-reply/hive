@@ -22,7 +22,7 @@ use crate::app::AppState;
 use crate::ui::agent_status;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::keymap;
-use crate::ui::workspace::{NewTerminal, OpenHistory, right_sidebar_toggle};
+use crate::ui::workspace::{OpenHistory, right_sidebar_toggle};
 use hive_core::agent::AgentStatus;
 use hive_core::host::Host;
 
@@ -54,6 +54,7 @@ mod agent_draft;
 mod arrange;
 mod close_guard;
 mod focus;
+mod new_tab;
 mod persistence;
 mod rename;
 #[cfg(test)]
@@ -504,14 +505,7 @@ impl Panel for TerminalPanel {
                 .icon(IconName::Plus)
                 .tooltip("New tab")
                 .accessibility_label("New tab")
-                .dropdown_menu(move |menu, window, cx| {
-                    let menu = menu.action_context(focus.clone()).menu_with_icon(
-                        "Terminal",
-                        Lucide::Terminal,
-                        Box::new(NewTerminal),
-                    );
-                    crate::ui::new_tab::agents(menu, window, cx)
-                }),
+                .dropdown_menu(move |menu, _, cx| new_tab::menu(menu, focus.clone(), cx)),
         )
     }
 

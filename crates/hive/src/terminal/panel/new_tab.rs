@@ -1,15 +1,17 @@
-//! Agent choices shared by the terminal tab bar and the project sidebar.
+//! Open a terminal or launch an agent in a new tab of the selected worktree.
 use crate::app::AppState;
 use crate::ui::agent_logo;
+use crate::ui::workspace::NewTerminal;
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
-use gpui_kit::{App, Context, Window};
+use gpui_kit::{App, Context, FocusHandle};
 use hive_core::agent::{
     AgentKind,
     launch::{AGENTS, Launch},
 };
 use hive_core::projects::Target;
 
-pub(crate) fn agents(menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+pub(super) fn menu(menu: PopupMenu, focus: FocusHandle, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let app = AppState::get(cx);
     let Some(target) = app.projects.read(cx).target() else {
         return menu.label("Select a project first");
@@ -21,9 +23,11 @@ pub(crate) fn agents(menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu
     } else {
         &AGENTS
     };
-    if choices.is_empty() && menu.is_empty() {
-        return menu.label("No agent CLI found");
-    }
+    let menu = menu.action_context(focus).menu_with_icon(
+        "Terminal",
+        Lucide::Terminal,
+        Box::new(NewTerminal),
+    );
     choices.iter().fold(menu, |menu, &kind| {
         let target = target.clone();
         menu.item(

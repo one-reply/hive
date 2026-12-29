@@ -33,7 +33,6 @@ mod loading;
 #[cfg(test)]
 mod menu_motion_tests;
 mod merge_dialog;
-pub(crate) mod new_tab;
 pub(crate) mod project_badge;
 mod pull_request_dialog;
 pub(crate) mod release_notes;
