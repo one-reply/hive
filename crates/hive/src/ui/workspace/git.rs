@@ -136,18 +136,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The right sidebar: a tab bar for Git and Files with the sidebar toggle at
-    /// its right end, then the selected section. Toggling slides it in from or out past the
-    /// window's right edge: the content keeps its width and is clipped by an outer column
-    /// whose width animates, the same way the left sidebar collapses.
+    /// The outer column clips the fixed-width content as the sidebar slides in and out.
     pub(super) fn render_right_sidebar(
         &self,
         openness: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let toggle_hover = Hover::new("toggle-right-sidebar", window, cx);
-        let open = self.git_open;
         let selected_files = RightTab::selected(cx).is_files();
         let entered = entering("right-sidebar-tab", selected_files, window, cx);
         let git_absent = AppState::get(cx).git.read(cx).has_no_repository();
@@ -177,13 +172,7 @@ impl Workspace {
                     .px_2()
                     .selected_index(usize::from(selected_files))
                     .child(tab("Git", Lucide::GitBranch, RightTab::Git, !git_absent))
-                    .child(tab("Files", Lucide::Folder, RightTab::Files, true))
-                    .suffix(
-                        right_sidebar_toggle()
-                            .small()
-                            .panel_toggle(open, &toggle_hover, cx)
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                    ),
+                    .child(tab("Files", Lucide::Folder, RightTab::Files, true)),
             );
         let content = v_flex()
             .track_focus(&self.inspector_focus)
@@ -254,20 +243,6 @@ impl Workspace {
                 }),
             )
     }
-}
-
-/// Shared by the title bar, the inspector and the dock panel toolbars.
-pub(crate) fn right_sidebar_toggle() -> Button {
-    Button::new("toggle-right-sidebar")
-        .toggled(false)
-        .cursor_pointer()
-        .icon(Lucide::PanelRight)
-        .tooltip_with_action(
-            "Toggle right sidebar",
-            &ToggleGitPanel,
-            Some(keymap::CONTEXT),
-        )
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleGitPanel), cx))
 }
 
 struct GitResize;

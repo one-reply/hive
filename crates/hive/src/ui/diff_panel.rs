@@ -13,7 +13,6 @@ use crate::{
         code_reference::{self, CopyCodeReference},
         editor_panel::CloseFile,
         tab_message,
-        workspace::right_sidebar_toggle,
     },
 };
 use gpui_kit::assets::IconName as Lucide;
@@ -47,8 +46,8 @@ pub(crate) struct DiffPanel {
     synced_generation: Option<u64>,
     git: Entity<Git>,
     store: Entity<Store>,
-    /// `(diff_split, git_panel_open, file_icons)` as last drawn.
-    drawn_settings: (bool, bool, FileIcons),
+    /// `(diff_split, file_icons)` as last drawn.
+    drawn_settings: (bool, FileIcons),
     area: WeakEntity<DockArea>,
     group: Option<WeakEntity<TabGroup>>,
     alone: bool,
@@ -223,13 +222,9 @@ fn line(side: DiffSide, number: usize) -> Line {
     }
 }
 
-fn drawn_settings(store: &Entity<Store>, cx: &App) -> (bool, bool, FileIcons) {
+fn drawn_settings(store: &Entity<Store>, cx: &App) -> (bool, FileIcons) {
     let settings = &store.read(cx).state.settings;
-    (
-        settings.diff_split,
-        settings.git_panel_open,
-        settings.files.icons,
-    )
+    (settings.diff_split, settings.files.icons)
 }
 
 fn diff_mode(store: &Entity<Store>, cx: &App) -> DiffMode {
@@ -293,16 +288,6 @@ impl Panel for DiffPanel {
                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .smooth_hover(ButtonLook::Ghost, &close_hover, cx),
         )
-    }
-    /// The right-sidebar toggle keeps the window's top-right corner while that sidebar is closed.
-    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
-        (!AppState::get(cx)
-            .store
-            .read(cx)
-            .state
-            .settings
-            .git_panel_open)
-            .then(|| vec![right_sidebar_toggle()])
     }
     fn inner_padding(&self, _: &App) -> bool {
         false
