@@ -8,7 +8,7 @@ use hive_core::settings::{DarkTheme, LightTheme};
 
 use crate::state::store::Store;
 use crate::ui::hover::{Hover, SmoothHoverBg as _};
-use crate::ui::settings::section::stacked;
+use crate::ui::settings::section::{caption_color, stacked};
 use crate::ui::theme::catalog::{self, Definition};
 
 /// Three cards share a row; below this width each they wrap instead.
@@ -71,7 +71,7 @@ fn group(title: &'static str, in_use: bool, cards: [Stateful<Div>; 3], cx: &App)
         .child(
             div()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(caption_color(cx.theme()))
                 .child(title),
         )
         .when(in_use, |label| {
@@ -123,7 +123,7 @@ fn swatch(
             h_flex()
                 .gap_1p5()
                 .text_xs()
-                .text_color(if selected { fg } else { theme.muted_foreground })
+                .text_color(if selected { fg } else { caption_color(theme) })
                 .font_weight(if selected {
                     FontWeight::MEDIUM
                 } else {

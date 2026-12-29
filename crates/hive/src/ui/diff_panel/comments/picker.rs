@@ -1,6 +1,7 @@
 //! A note and a batch of review comments use the same pane identity and delivery checks.
 use super::recipients::{Recipient, recipients, selected_index, wording};
 use super::*;
+use crate::state::agents::ReviewDraftError;
 use gpui_kit::component::{searchable_list::SearchableVec, select::SelectState};
 
 pub(super) struct Picker {
@@ -8,7 +9,7 @@ pub(super) struct Picker {
     agents: Entity<Agents>,
     pub(super) select: Entity<SelectState<SearchableVec<Recipient>>>,
     choices: Vec<Recipient>,
-    unavailable: bool,
+    error: Option<ReviewDraftError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -27,8 +28,10 @@ impl Picker {
             .new(|cx| SelectState::new(SearchableVec::new(choices.clone()), selected, window, cx));
         let subscriptions = vec![
             cx.observe(&select, |this, select, cx| {
-                if select.read(cx).selected_value().is_some() {
-                    this.unavailable = false;
+                if select.read(cx).selected_value().is_some()
+                    || this.error == Some(ReviewDraftError::PendingDraft)
+                {
+                    this.error = None;
                 }
                 cx.notify();
             }),
@@ -41,7 +44,7 @@ impl Picker {
             agents,
             select,
             choices,
-            unavailable: false,
+            error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -60,7 +63,9 @@ impl Picker {
             // set_items follows the selected value across reordering and clears a vanished pane.
             let had_recipient = select.selected_value().is_some();
             select.set_items(SearchableVec::new(self.choices.clone()), window, cx);
-            self.unavailable |= had_recipient && select.selected_value().is_none();
+            if had_recipient && select.selected_value().is_none() {
+                self.error = Some(ReviewDraftError::RecipientGone);
+            }
         });
     }
 
@@ -82,14 +87,22 @@ impl Picker {
     }
 
     pub(super) fn warning(&self, cx: &App) -> Option<Div> {
-        self.unavailable.then(|| {
+        let message = match self.error? {
+            ReviewDraftError::PendingDraft => {
+                "Insert or dismiss the previous draft in this session first."
+            }
+            ReviewDraftError::RecipientGone => {
+                "This session closed. Choose another agent or copy your draft."
+            }
+        };
+        Some(
             h_flex()
                 .gap_1p5()
                 .text_xs()
                 .text_color(cx.theme().danger)
                 .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
-                .child("This session closed. Choose another agent or copy your draft.")
-        })
+                .child(message),
+        )
     }
 
     pub(super) fn send(
@@ -117,18 +130,20 @@ impl Picker {
                 .any(|session| session.session == id && session.kind == kind);
             if belongs_to_review && agents.can_reveal_agent(id, kind, cx) {
                 cx.write_to_clipboard(ClipboardItem::new_string(prompt));
-                true
+                Ok(())
             } else {
-                false
+                Err(ReviewDraftError::RecipientGone)
             }
         };
-        if !delivered {
-            self.unavailable = true;
-            self.refresh(window, cx);
-            self.select
-                .update(cx, |select, cx| select.set_selected_index(None, window, cx));
+        if let Err(error) = delivered {
+            self.error = Some(error);
+            if error == ReviewDraftError::RecipientGone {
+                self.refresh(window, cx);
+                self.select
+                    .update(cx, |select, cx| select.set_selected_index(None, window, cx));
+            }
             cx.notify();
-            return SendOutcome::RecipientGone;
+            return SendOutcome::Blocked;
         }
         SendOutcome::Sent(Some(id))
     }

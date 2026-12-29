@@ -136,11 +136,6 @@ fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
     assert!(named("Hive Dark").is_none());
     let mut theme = Theme::default();
     theme.apply_config(&Rc::new(carbon.config.clone()));
-    // Menus and commands highlight with accent, searchable lists use list_active.
-    for selected in [theme.accent, theme.list_active] {
-        assert!(contrast(theme.popover, selected) >= 1.18);
-        assert!(contrast(theme.list_hover, selected) >= 1.08);
-    }
     assert!(contrast(theme.accent_foreground, theme.accent) >= 4.5);
     let style = &theme.highlight_theme.style;
     for background in [
@@ -151,7 +146,8 @@ fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
         theme.popover,
         theme.accent,
         theme.list_hover,
-        theme.list_active,
+        theme.background.blend(theme.list_active),
+        theme.popover.blend(theme.list_active),
         theme.tab_active,
         style.editor_active_line.unwrap(),
         style.diff_added_background.unwrap(),
@@ -200,5 +196,133 @@ fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
         theme.button_primary_active,
     ] {
         assert!(contrast(theme.button_primary_foreground, background) >= 4.5);
+    }
+}
+
+#[test]
+fn appearance_fields_and_labels_are_readable_on_their_composited_backgrounds() {
+    for (name, theme) in resolved() {
+        let card = theme.group_box;
+        let input = card.blend(theme.button);
+        for background in [card, input, input.blend(theme.button_hover)] {
+            assert!(
+                contrast(background, background.blend(theme.foreground)) >= 4.5,
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn list_cursors_contrast_with_the_painted_row_in_every_palette() {
+    for (name, theme) in resolved() {
+        for surface in [theme.background, theme.popover] {
+            for tint in [theme.list_active, theme.accent] {
+                let row = surface.blend(tint);
+                let marker = row.blend(theme.list_active_border);
+                assert!(contrast(row, marker) >= 3., "{name}: {row:?} {marker:?}");
+            }
+        }
+    }
+}
+
+mod keyboard {
+    use super::{contrast, resolved};
+    use gpui::component::{
+        ActiveTheme as _, IndexPath, Selectable,
+        list::{List, ListDelegate, ListItem, ListState},
+        searchable_list::SearchableListItemElement,
+        theme::Theme,
+    };
+    use gpui::prelude::*;
+    use gpui::{App, Context, Entity, TestAppContext, Window, div, px};
+    use gpui_kit as gpui;
+
+    struct Rows<T>(fn(usize) -> T);
+    impl<T: Selectable + IntoElement + 'static> ListDelegate for Rows<T> {
+        type Item = T;
+        fn items_count(&self, _: usize, _: &App) -> usize {
+            3
+        }
+        fn set_selected_index(
+            &mut self,
+            _: Option<IndexPath>,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) {
+        }
+        fn render_item(
+            &mut self,
+            index: IndexPath,
+            _: &mut Window,
+            _: &mut Context<ListState<Self>>,
+        ) -> Option<T> {
+            Some((self.0)(index.row))
+        }
+    }
+
+    struct Results<D: ListDelegate>(Entity<ListState<D>>);
+    impl<D: ListDelegate> Render for Results<D> {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(600.))
+                .h(px(420.))
+                .bg(cx.theme().background)
+                .child(List::new(&self.0).size_full().search_placeholder("Search"))
+        }
+    }
+
+    fn check_cursor<T: Selectable + IntoElement + 'static>(
+        cx: &mut TestAppContext,
+        make: fn(usize) -> T,
+        tint: gpui::Hsla,
+    ) {
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let list = cx.new(|cx| ListState::new(Rows(make), window, cx).searchable(true));
+            list.update(cx, |state, cx| {
+                state.set_selected_index(Some(IndexPath::default()), window, cx);
+                state.focus(window, cx);
+            });
+            Results(list)
+        });
+        cx.run_until_parked();
+        let marker_y =
+            |cx: &mut gpui::VisualTestContext| {
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let theme = cx.theme();
+                    let quads = window.painted_quads();
+                    let mut markers = quads
+                        .iter()
+                        .filter(|q| q.background == theme.list_active_border.into());
+                    let marker = markers.next().expect("keyboard cursor is painted");
+                    assert!(markers.next().is_none());
+                    assert!(quads.iter().any(|q| q.background == tint.into()
+                        && q.bounds.contains(&marker.bounds.center())));
+                    let row = theme.background.blend(tint);
+                    assert!(contrast(row, row.blend(theme.list_active_border)) >= 3.);
+                    marker.bounds.top()
+                })
+            };
+        let initial = marker_y(cx);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        assert!(marker_y(cx) > initial);
+    }
+
+    #[gpui::test]
+    fn carbon_cursor_follows_down_in_attention_and_searchable_select_rows(cx: &mut TestAppContext) {
+        let (_, theme) = resolved().find(|(name, _)| name == "Carbon").unwrap();
+        let (list, select) = (theme.list_active, theme.accent);
+        cx.update(|cx| {
+            gpui::init(cx);
+            Theme::update(cx, |current| *current = theme)
+        });
+        check_cursor(cx, |index| ListItem::new(index).child("Agent"), list);
+        check_cursor(
+            cx,
+            |index| SearchableListItemElement::new(index).child("Font"),
+            select,
+        );
     }
 }

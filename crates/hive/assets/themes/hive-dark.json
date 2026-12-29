@@ -35,7 +35,7 @@
     "status_bar.border": "#FFFFFF0C",
     "table.row.border": "#FFFFFF0C",
     "input.border": "#FFFFFF14",
-    "list.active.border": "#FFFFFF14",
+    "list.active.border": "#ADBDDA",
     "overlay": "#00000080",
     "ring": "#ADBDDA",
     "primary.background": "#ADBDDA",

@@ -25,21 +25,97 @@ impl Render for Pane {
     }
 }
 
-#[gpui::test]
-fn closing_the_last_focused_editor_releases_its_buffer(cx: &mut TestAppContext) {
+fn editor_pane(cx: &mut TestAppContext) -> (Entity<Pane>, &mut VisualTestContext) {
     cx.update(gpui::init);
-    let mut handles = None;
+    let mut handle = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let editor = cx.new(|cx| EditorState::new(window, cx));
-        let weak = editor.downgrade();
         let pane = cx.new(|cx| Pane {
             editor: Some(editor),
             focus: cx.focus_handle(),
         });
-        handles = Some((pane.clone(), weak));
+        handle = Some(pane.clone());
         Root::new(pane, window, cx)
     });
-    let (pane, weak) = handles.unwrap();
+    (handle.unwrap(), cx)
+}
+
+fn confirm(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+fn finish_dialog_exit(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn confirming_replace_restores_focus_unless_the_preview_took_it(cx: &mut TestAppContext) {
+    let (pane, cx) = editor_pane(cx);
+    let (field, preview) = cx.read(|cx| {
+        let pane = pane.read(cx);
+        (
+            pane.editor.as_ref().unwrap().focus_handle(cx),
+            pane.focus.clone(),
+        )
+    });
+    for reduced in [false, true] {
+        for move_focus in [false, true] {
+            cx.update(|window, cx| {
+                cx.set_reduce_motion(reduced);
+                field.focus(window, cx);
+                window.open_alert_dialog(cx, |alert, _, _| alert.title("Apply to buffers"));
+            });
+            confirm(cx);
+            cx.update(|window, cx| {
+                assert!(!window.has_active_dialog(cx));
+                if move_focus {
+                    preview.focus(window, cx);
+                }
+            });
+            finish_dialog_exit(cx);
+            cx.update(|window, _| {
+                let expected = if move_focus { &preview } else { &field };
+                assert!(
+                    expected.is_focused(window),
+                    "reduced={reduced} move_focus={move_focus}"
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn a_follow_up_dialog_returns_focus_to_the_parent_then_the_original_pane(cx: &mut TestAppContext) {
+    let (pane, cx) = editor_pane(cx);
+    let original = cx.read(|cx| pane.read(cx).focus.clone());
+    let parent = cx.update(|window, cx| {
+        original.focus(window, cx);
+        window.open_alert_dialog(cx, |alert, _, _| alert.title("Rename"));
+        let parent = window.focused(cx).unwrap();
+        window.open_alert_dialog(cx, |alert, _, _| alert.title("Review"));
+        parent
+    });
+    confirm(cx);
+    cx.update(|window, cx| window.open_alert_dialog(cx, |alert, _, _| alert.title("Retry")));
+    finish_dialog_exit(cx);
+    cx.update(|window, _| assert!(!parent.is_focused(window)));
+    confirm(cx);
+    finish_dialog_exit(cx);
+    cx.update(|window, _| assert!(parent.is_focused(window)));
+    confirm(cx);
+    finish_dialog_exit(cx);
+    cx.update(|window, _| assert!(original.is_focused(window)));
+}
+
+#[gpui::test]
+fn closing_the_last_focused_editor_releases_its_buffer(cx: &mut TestAppContext) {
+    let (pane, cx) = editor_pane(cx);
+    let weak = cx.read(|cx| pane.read(cx).editor.as_ref().unwrap().downgrade());
     cx.update(|window, cx| {
         weak.upgrade().unwrap().focus_handle(cx).focus(window, cx);
         window.draw(cx).clear(cx);

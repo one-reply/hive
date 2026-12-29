@@ -1,10 +1,12 @@
 //! Each pending ticket owns a real PTY; views attach to an existing session on demand.
 use super::*;
 use crate::state::agents::{Agents, visible_status};
+use crate::state::projects::Projects;
 use crate::state::terminal_session::{SessionEvent, SessionStatus};
 use hive_core::agent::AgentStatus;
 use hive_core::agent::launch::{Launch, PipelineLaunch, PipelineRole};
 use hive_core::pipeline::images;
+use hive_core::projects::Project;
 
 /// What an agent's own report of its turn means for the step it runs.
 #[derive(Debug, PartialEq, Eq)]
@@ -97,6 +99,18 @@ impl Pipelines {
             .iter()
             .find(|(_, v)| v.session.entity_id() == id)
             .map(|(t, _)| *t)
+    }
+
+    /// Runs outlive removal from the sidebar. A live step opens through its owner,
+    /// which can differ from both the lane's project and the temporary checkout.
+    pub(crate) fn listed_run<'a>(
+        &self,
+        id: u64,
+        projects: &'a Projects,
+        cx: &'a App,
+    ) -> Option<(&'a Run, &'a Project)> {
+        let run = self.run(id, cx).ok()?;
+        Some((run, projects.project(run.host(), run.owner())?))
     }
 
     pub(crate) fn live_attempts(&self, id: u64) -> Vec<(Ticket, Phase)> {

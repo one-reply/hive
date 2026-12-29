@@ -59,7 +59,7 @@ impl DraftPrompt {
 enum SendOutcome {
     Sent(Option<EntityId>),
     Empty,
-    RecipientGone,
+    Blocked,
 }
 
 impl DiffPanel {
@@ -127,7 +127,7 @@ fn open_review_dialog(
                     SendOutcome::Empty => {
                         input.focus_handle(cx).focus(window, cx);
                     }
-                    SendOutcome::RecipientGone => {}
+                    SendOutcome::Blocked => {}
                 }
             }
         });
@@ -326,7 +326,7 @@ mod tests {
                     window,
                     cx
                 )),
-                SendOutcome::RecipientGone
+                SendOutcome::Blocked
             );
             assert!(select.read(cx).selected_value().is_none());
             assert_eq!(input.read(cx).value().as_ref(), edited);

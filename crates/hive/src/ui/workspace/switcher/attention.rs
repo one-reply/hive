@@ -29,6 +29,7 @@ impl Attention {
         project: &Project,
         worktree: Option<&Worktree>,
         session: &AgentSession,
+        peers: &[AgentSession],
     ) -> Self {
         let title = session
             .title
@@ -36,10 +37,6 @@ impl Attention {
             .map(str::trim)
             .filter(|title| !title.is_empty())
             .unwrap_or("Untitled task");
-        let agent = match session.name.as_deref().filter(|name| !name.is_empty()) {
-            Some(name) => format!("{} / {name}", session.kind.name()),
-            None => session.kind.name().to_owned(),
-        };
         let mut location = project.name.clone();
         if let Some(worktree) = worktree {
             let folder = worktree.name();
@@ -59,7 +56,7 @@ impl Attention {
             status: session.status,
             reason: session.status_label(),
             title: title.to_owned().into(),
-            agent: agent.into(),
+            agent: session.display_name(peers).into(),
             location: location.into(),
         }
     }
@@ -196,7 +193,7 @@ mod tests {
             path: project.path.clone(),
             head: Head::Branch("develop".into()),
         };
-        let details = Attention::new(&project, Some(&worktree), &session());
+        let details = Attention::new(&project, Some(&worktree), &session(), &[]);
         assert_eq!(details.location, "omna-app · develop");
         assert_eq!(details.agent, "Claude Code");
         assert_eq!(details.status, AgentStatus::WaitingApproval);
@@ -209,7 +206,7 @@ mod tests {
             path: "/projects/omna-app-worktrees/map-labels".into(),
             head: Head::Branch("map-labels".into()),
         };
-        let details = Attention::new(&project(), Some(&worktree), &session());
+        let details = Attention::new(&project(), Some(&worktree), &session(), &[]);
         assert_eq!(details.location, "omna-app · map-labels");
     }
 
@@ -227,7 +224,7 @@ mod tests {
         let title = "Довга задача з Unicode та деталями збірки ".repeat(20);
         session.title = Some(title.trim().to_owned().into());
         session.name = Some("builder".into());
-        let details = Attention::new(&project, Some(&worktree), &session);
+        let details = Attention::new(&project, Some(&worktree), &session, &[]);
         let label = details.label();
         for expected in [
             "Needs approval",
@@ -247,7 +244,7 @@ mod tests {
         for title in [None, Some(""), Some(" \n\t ")] {
             let mut session = session();
             session.title = title.map(Into::into);
-            let details = Attention::new(&project(), None, &session);
+            let details = Attention::new(&project(), None, &session, &[]);
             assert_eq!(details.title, "Untitled task");
             assert_eq!(details.location, "omna-app");
         }
@@ -268,7 +265,7 @@ mod tests {
         ] {
             let mut session = session();
             session.status = status;
-            let details = Attention::new(&project, Some(&worktree), &session);
+            let details = Attention::new(&project, Some(&worktree), &session, &[]);
             assert_eq!(details.location, "omna-app · Detached HEAD");
             assert!(details.label().starts_with(status.label()));
         }
@@ -278,7 +275,7 @@ mod tests {
     fn a_silent_start_does_not_confirm_a_permission_request() {
         let mut session = session();
         session.reported = false;
-        let details = Attention::new(&project(), None, &session);
+        let details = Attention::new(&project(), None, &session, &[]);
         assert!(details.label().starts_with("Needs attention"));
         assert!(
             details
@@ -295,7 +292,7 @@ mod tests {
             path: project.path.clone(),
             head: Head::Branch("develop".into()),
         };
-        let details = Attention::new(&project, Some(&worktree), &session());
+        let details = Attention::new(&project, Some(&worktree), &session(), &[]);
         let (title, body) = details.notification(AgentStatus::Done);
         assert_eq!(title, "Claude Code · omna-app · develop");
         assert_eq!(

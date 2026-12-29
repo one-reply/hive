@@ -51,13 +51,8 @@ fn workspace_sections(cx: &App) -> Vec<Section> {
                 position,
                 project,
                 |worktree| projects.is_selected(&project.host, &project.path, worktree),
-                |path| {
-                    agents
-                        .sessions(&project.host, path)
-                        .iter()
-                        .filter(|session| pipelines.ticket_for_session(session.session).is_none())
-                        .collect()
-                },
+                |path| agents.sessions(&project.host, path),
+                |id| pipelines.ticket_for_session(id).is_some(),
             )
         })
         .collect();
@@ -88,7 +83,7 @@ fn attention_sections(cx: &App) -> Vec<Section> {
             continue;
         };
         let worktree = project.worktrees.iter().find(|tree| tree.path == *path);
-        let attention = Attention::new(project, worktree, session);
+        let attention = Attention::new(project, worktree, session, agents.sessions(host, path));
         rows.push(destinations::attention_row(attention, session.session));
     }
     rows.extend(pipeline_rows(true, cx));
@@ -111,7 +106,6 @@ fn attention_sections(cx: &App) -> Vec<Section> {
 fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
     let app = AppState::get(cx);
     let pipelines = app.pipelines.read(cx);
-    let library = &app.store.read(cx).state.pipelines;
     let projects = app.projects.read(cx);
     let mut rows = Vec::new();
     for (_, session) in app.agents.read(cx).all() {
@@ -121,10 +115,7 @@ fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
         let Some(ticket) = pipelines.ticket_for_session(session.session) else {
             continue;
         };
-        let Some(run) = library.runs.iter().find(|r| r.id() == ticket.run) else {
-            continue;
-        };
-        let Some(project) = projects.project(run.host(), run.owner()) else {
+        let Some((run, project)) = pipelines.listed_run(ticket.run, projects, cx) else {
             continue;
         };
         rows.push(destinations::pipeline_row(
@@ -197,10 +188,7 @@ impl ListDelegate for Destinations {
                     let pipelines = app.pipelines.clone();
                     pipelines.update(cx, |p, cx| p.reveal(id, cx));
                 }
-                Target::Session(session) => {
-                    let agents = app.agents.clone();
-                    agents.update(cx, |agents, cx| agents.reveal(session, cx));
-                }
+                Target::Session(session) => reveal_agent(session, cx),
                 Target::Workspace {
                     host,
                     project,
@@ -260,28 +248,31 @@ fn refresh_list(list: &WeakEntity<ListState<Destinations>>, window: &mut Window,
             .and_then(|ix| delegate.row(ix))
             .map(|row| row.target.clone());
         delegate.refresh(cx);
-        if delegate.attention {
-            let selected = attention_selection(&delegate.sections, target.as_ref());
-            if selected != list.selected_index() {
-                list.set_selected_index(selected, window, cx);
-                list.scroll_to_selected_item(window, cx);
-            }
+        let selected =
+            selection_after_refresh(&delegate.sections, target.as_ref(), delegate.attention);
+        if selected != list.selected_index() {
+            list.set_selected_index(selected, window, cx);
+            list.scroll_to_selected_item(window, cx);
         }
         cx.notify();
     });
 }
 
-/// Attention has a single, filtered section. Keep Enter on the same destination after a report.
-fn attention_selection(sections: &[Section], target: Option<&Target>) -> Option<IndexPath> {
-    let rows = &sections.first()?.rows;
-    if rows.is_empty() {
-        return None;
+/// A background change can move a destination across both rows and sections.
+/// Only the attention queue advances to the next waiter if the selected target left.
+fn selection_after_refresh(
+    sections: &[Section],
+    target: Option<&Target>,
+    attention: bool,
+) -> Option<IndexPath> {
+    if let Some(target) = target {
+        for (index, section) in sections.iter().enumerate() {
+            if let Some(row) = section.rows.iter().position(|row| row.target == *target) {
+                return Some(IndexPath::new(row).section(index));
+            }
+        }
     }
-    let row = rows
-        .iter()
-        .position(|row| Some(&row.target) == target)
-        .unwrap_or(0);
-    Some(IndexPath::new(row))
+    (attention && !sections.first()?.rows.is_empty()).then_some(IndexPath::default())
 }
 
 pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
@@ -300,6 +291,11 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
     let weak = list.downgrade();
     // The dialog closure retains the subscription exactly as long as the list is visible.
     let subscription = window.observe(&agents, cx, move |_, window, cx| {
+        refresh_list(&weak, window, cx);
+    });
+    let projects = AppState::get(cx).projects.clone();
+    let weak = list.downgrade();
+    let project_subscription = window.observe(&projects, cx, move |_, window, cx| {
         refresh_list(&weak, window, cx);
     });
     let pipelines = AppState::get(cx).pipelines.clone();
@@ -321,7 +317,12 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
                 list.update(cx, |list, cx| list.focus(window, cx))
             });
         }
-        let _keep_alive = (&subscription, &pipeline_subscription, &queue_subscription);
+        let _keep_alive = (
+            &subscription,
+            &project_subscription,
+            &pipeline_subscription,
+            &queue_subscription,
+        );
         dialog
             .title(if attention {
                 "Needs attention"

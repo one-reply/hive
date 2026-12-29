@@ -49,7 +49,7 @@ pub(super) enum Look {
     Agent {
         kind: AgentKind,
         title: SharedString,
-        /// `None` over SSH, where the status cannot be read.
+        /// `None` over SSH when the agent has not reported its status.
         status: Option<AgentStatus>,
         status_text: SharedString,
     },
@@ -121,19 +121,29 @@ pub(super) struct Section {
 /// The project's checkouts, each followed by the agents running in it. The primary checkout
 /// stands for the project itself, so there is no separate project row that goes to the same
 /// place. `is_current` says whether a checkout (`None` for a plain folder) is the one shown;
-/// `agents` lists the agents in a checkout, without those working on pipeline steps.
+/// number panes against all peers before hiding pipeline steps in their own section.
 pub(super) fn project_section<'a>(
     position: usize,
     project: &Project,
     is_current: impl Fn(Option<&Path>) -> bool,
-    agents: impl Fn(&Path) -> Vec<&'a AgentSession>,
+    agents: impl Fn(&Path) -> &'a [AgentSession],
+    is_pipeline: impl Fn(EntityId) -> bool,
 ) -> Section {
     let mut rows = Vec::new();
+    let add_agents = |rows: &mut Vec<Row>, worktree: Option<&Worktree>| {
+        let peers = agents(worktree.map_or(&project.path, |tree| &tree.path));
+        let mut sessions: Vec<_> = peers.iter().filter(|s| !is_pipeline(s.session)).collect();
+        // Discovery can finish out of order. Match the strip and its pane numbers.
+        sessions.sort_unstable_by_key(|s| s.session);
+        rows.extend(
+            sessions
+                .into_iter()
+                .map(|session| agent_row(project, worktree, session, peers)),
+        );
+    };
     if project.worktrees.is_empty() {
         rows.push(folder_row(project, is_current(None)));
-        for session in agents(&project.path) {
-            rows.push(agent_row(project, None, session));
-        }
+        add_agents(&mut rows, None);
     }
     for worktree in &project.worktrees {
         rows.push(worktree_row(
@@ -141,9 +151,7 @@ pub(super) fn project_section<'a>(
             worktree,
             is_current(Some(&worktree.path)),
         ));
-        for session in agents(&worktree.path) {
-            rows.push(agent_row(project, Some(worktree), session));
-        }
+        add_agents(&mut rows, Some(worktree));
     }
     Section {
         header: Some(Header::Project {
@@ -219,18 +227,32 @@ fn folder_row(project: &Project, current: bool) -> Row {
     )
 }
 
-fn agent_row(project: &Project, worktree: Option<&Worktree>, session: &AgentSession) -> Row {
-    let agent = session.kind.name();
-    let title = session
+fn agent_row(
+    project: &Project,
+    worktree: Option<&Worktree>,
+    session: &AgentSession,
+    peers: &[AgentSession],
+) -> Row {
+    let agent = session.display_name(peers);
+    let task = session
         .title
         .as_deref()
         .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .unwrap_or(agent);
-    let (status, status_text) = if !project.host.is_local() {
-        (None, "Status unavailable".to_owned())
-    } else if session.reported {
+        .filter(|title| !title.is_empty());
+    let description = match task {
+        Some(task) => format!("{agent}: {task}"),
+        None => agent.clone(),
+    };
+    // Keep the identifying pane name visible even when two agents report the same task.
+    let title = if agent == session.kind.name() {
+        task.unwrap_or(&agent)
+    } else {
+        &description
+    };
+    let (status, status_text) = if session.reported {
         (Some(session.status), session.status.label().to_owned())
+    } else if !project.host.is_local() {
+        (None, "Status unavailable".to_owned())
     } else {
         let label = session.status_label();
         (Some(session.status), format!("{label} · estimated"))
@@ -239,7 +261,6 @@ fn agent_row(project: &Project, worktree: Option<&Worktree>, session: &AgentSess
         Some(worktree) => (place(project, worktree), worktree.name()),
         None => (project.name.clone(), String::new()),
     };
-    let pane = session.name.as_deref().unwrap_or_default();
     let host = ssh_target(&project.host).unwrap_or_default();
     Row::new(
         Look::Agent {
@@ -249,8 +270,8 @@ fn agent_row(project: &Project, worktree: Option<&Worktree>, session: &AgentSess
             status_text: status_text.clone().into(),
         },
         Target::Session(session.session),
-        format!("{agent}: {title} · {status_text} · {place}"),
-        &[agent, pane, title, &status_text, &place, &folder, &host],
+        format!("{description} · {status_text} · {place}"),
+        &[&description, &status_text, &place, &folder, &host],
     )
 }
 
@@ -369,7 +390,7 @@ mod tests {
     #[test]
     fn a_project_lists_its_checkouts_without_a_duplicate_project_row() {
         let project = project(checkouts());
-        let section = project_section(0, &project, |_| false, |_| Vec::new());
+        let section = project_section(0, &project, |_| false, |_| &[], |_| false);
         assert_eq!(
             labels(&section),
             ["omna-app: main (primary)", "omna-app: fix/pods"]
@@ -392,7 +413,7 @@ mod tests {
     fn a_plain_folder_project_has_one_folder_row() {
         let project = project(Vec::new());
         let current = |worktree: Option<&Path>| worktree.is_none();
-        let section = project_section(2, &project, current, |_| Vec::new());
+        let section = project_section(2, &project, current, |_| &[], |_| false);
         assert_eq!(labels(&section), ["omna-app: /projects/omna-app"]);
         assert!(matches!(
             section.rows[0].look,
@@ -417,20 +438,36 @@ mod tests {
             &project,
             |_| false,
             |path| match path == Path::new("/projects/omna-app") {
-                true => primary.iter().collect(),
-                false => Vec::new(),
+                true => &primary,
+                false => &[],
             },
+            |_| false,
         );
         assert_eq!(
             labels(&section),
             [
                 "omna-app: main (primary)",
-                "Claude Code: Fix the build · Working · omna-app / main",
-                "Claude Code: Claude Code · Working · omna-app / main",
+                "Claude Code #1: Fix the build · Working · omna-app / main",
+                "Claude Code #2 · Working · omna-app / main",
                 "omna-app: fix/pods",
             ]
         );
         assert_eq!(section.rows[1].target, Target::Session(EntityId::from(1)));
+    }
+
+    #[test]
+    fn both_switchers_use_the_session_strips_pane_numbers() {
+        let project = project(Vec::new());
+        let agents = [session(2, None), session(1, None)];
+        let section = project_section(0, &project, |_| false, |_| &agents, |_| false);
+        for (row, session) in section.rows[1..].iter().zip(agents.iter().rev()) {
+            assert_eq!(row.target, Target::Session(session.session));
+            let name = session.display_name(&agents);
+            assert!(matches!(&row.look, Look::Agent { title, .. } if title.as_ref() == name));
+            assert!(row.label.contains(&name));
+            let attention = Attention::new(&project, None, session, &agents);
+            assert!(attention.label().contains(&name));
+        }
     }
 
     #[test]
@@ -439,7 +476,7 @@ mod tests {
             worktree("/projects/omna-app", Some("main")),
             worktree("/projects/omna-app-worktrees/bisect", None),
         ]);
-        let section = project_section(0, &project, |_| false, |_| Vec::new());
+        let section = project_section(0, &project, |_| false, |_| &[], |_| false);
         assert_eq!(section.rows[1].label, "omna-app: bisect (detached)");
         assert!(matches!(
             &section.rows[1].look,
@@ -454,7 +491,8 @@ mod tests {
             0,
             &project,
             |worktree| worktree == Some(Path::new("/projects/omna-app-worktrees/fix-pods")),
-            |_| Vec::new(),
+            |_| &[],
+            |_| false,
         );
         assert_eq!(section.rows[1].label, "omna-app: fix/pods (current)");
         assert!(matches!(
@@ -473,9 +511,10 @@ mod tests {
             &local,
             |_| false,
             |path| match path == Path::new("/projects/omna-app") {
-                true => vec![&estimated],
-                false => Vec::new(),
+                true => std::slice::from_ref(&estimated),
+                false => &[],
             },
+            |_| false,
         );
         assert!(matches!(
             &section.rows[1].look,
@@ -487,16 +526,24 @@ mod tests {
         remote.host = Host::Ssh {
             target: "build-server".into(),
         };
-        let reported = session(2, Some("Task"));
+        let mut reported = session(2, Some("Task"));
+        reported.status = AgentStatus::WaitingApproval;
+        let sessions = [reported, estimated];
         let section = project_section(
             0,
             &remote,
             |_| false,
             |path| match path == Path::new("/projects/omna-app") {
-                true => vec![&reported],
-                false => Vec::new(),
+                true => &sessions,
+                false => &[],
             },
+            |_| false,
         );
+        assert!(matches!(
+            &section.rows[2].look,
+            Look::Agent { status: Some(AgentStatus::WaitingApproval), status_text, .. }
+                if status_text == "Needs approval"
+        ));
         assert!(matches!(
             &section.rows[1].look,
             Look::Agent { status: None, status_text, .. } if status_text == "Status unavailable"
@@ -514,8 +561,8 @@ mod tests {
         second.path = "/projects/omna-back".into();
         let agents = [session(1, Some("Write release notes"))];
         vec![
-            project_section(0, &first, |_| false, |_| Vec::new()),
-            project_section(1, &second, |_| false, |_| agents.iter().collect::<Vec<_>>()),
+            project_section(0, &first, |_| false, |_| &[], |_| false),
+            project_section(1, &second, |_| false, |_| &agents, |_| false),
         ]
     }
 
@@ -547,13 +594,45 @@ mod tests {
     }
 
     #[test]
+    fn workspace_selection_follows_the_agent_across_background_updates() {
+        use super::super::{IndexPath, selection_after_refresh};
+        let project = project(Vec::new());
+        let agents = [
+            session(1, Some("One")),
+            session(2, Some("Two")),
+            session(3, Some("Three")),
+        ];
+        let sections = |live: &[AgentSession]| {
+            vec![
+                sample().remove(0),
+                project_section(1, &project, |_| false, |_| live, |_| false),
+            ]
+        };
+        let selected = sections(&agents)[1].rows[2].target.clone();
+        let remaining = sections(&agents[1..]);
+        assert_eq!(
+            selection_after_refresh(&remaining, Some(&selected), false),
+            Some(IndexPath::new(1).section(1))
+        );
+        assert_eq!(
+            selection_after_refresh(&sections(&agents[2..]), Some(&selected), false),
+            None
+        );
+        let filtered = filter(remaining, "Two");
+        assert_eq!(
+            selection_after_refresh(&filtered, Some(&selected), false),
+            Some(IndexPath::default())
+        );
+    }
+
+    #[test]
     fn attention_rows_follow_the_queue_and_selection_follows_the_target() {
-        use super::super::attention_selection;
+        use super::super::selection_after_refresh;
         let project = project(checkouts());
         let ordinary = |id, status| {
             let mut agent = session(id, Some("Task"));
             agent.status = status;
-            attention_row(Attention::new(&project, None, &agent), agent.session)
+            attention_row(Attention::new(&project, None, &agent, &[]), agent.session)
         };
         let mut failed = session(4, None);
         failed.status = AgentStatus::Failed;
@@ -586,18 +665,18 @@ mod tests {
         );
         let sections = filter(vec![section], "omna");
         assert_eq!(
-            attention_selection(&sections, Some(&session(1)))
+            selection_after_refresh(&sections, Some(&session(1)), true)
                 .unwrap()
                 .row,
             3
         );
         assert_eq!(
-            attention_selection(&sections, Some(&session(9)))
+            selection_after_refresh(&sections, Some(&session(9)), true)
                 .unwrap()
                 .row,
             0
         );
-        assert_eq!(attention_selection(&[], Some(&session(1))), None);
+        assert_eq!(selection_after_refresh(&[], Some(&session(1)), true), None);
     }
 
     #[gpui::test]
@@ -621,7 +700,7 @@ mod tests {
                 gate_row(3, "omna-back", "Retry interrupted work", true),
                 pipeline_row("omna-app", &"Long title ".repeat(40), &agent),
                 attention_row(
-                    Attention::new(&project(checkouts()), None, &agent),
+                    Attention::new(&project(checkouts()), None, &agent, &[]),
                     agent.session,
                 ),
             ];

@@ -2,6 +2,7 @@
 //! rows sit on a card, divided by hairlines.
 
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -41,6 +42,11 @@ impl Item {
     }
 }
 
+/// The same caption also appears on palette swatches under their hover tint.
+pub(super) fn caption_color(theme: &Theme) -> Hsla {
+    crate::ui::theme::readable(theme.muted_foreground, theme.group_box.blend(theme.button))
+}
+
 /// A name with a muted line under it; an empty description leaves the line out.
 pub(super) fn label(
     title: impl Into<SharedString>,
@@ -56,7 +62,7 @@ pub(super) fn label(
             label.child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(caption_color(cx.theme()))
                     .child(description),
             )
         })
@@ -114,7 +120,7 @@ pub(super) fn page_header(
                 .child(
                     div()
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(caption_color(cx.theme()))
                         .child(description.into()),
                 ),
         )
@@ -175,10 +181,7 @@ impl Section {
 impl RenderOnce for Section {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, divider) = (
-            theme.muted_foreground,
-            theme.border.opacity(DIVIDER_OPACITY),
-        );
+        let (muted, divider) = (caption_color(theme), theme.border.opacity(DIVIDER_OPACITY));
         let has_header = self.title.is_some() || !self.actions.is_empty();
         let header = has_header.then(|| {
             h_flex()
@@ -242,6 +245,20 @@ mod tests {
                 contrast(divider, theme.group_box) >= 1.05,
                 "{name}: row divider"
             );
+        }
+    }
+
+    #[test]
+    fn captions_are_readable_on_the_page_card_and_hovered_swatch() {
+        for (name, theme) in resolved() {
+            let ink = super::caption_color(&theme);
+            for background in [
+                theme.background,
+                theme.group_box,
+                theme.group_box.blend(theme.button),
+            ] {
+                assert!(contrast(background, background.blend(ink)) >= 4.5, "{name}");
+            }
         }
     }
 }

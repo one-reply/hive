@@ -114,7 +114,10 @@ impl RenderOnce for SearchableListItemElement {
                     this.hover(|this| this.bg(cx.theme().accent.opacity(0.7)))
                 })
             })
-            .when(self.selected, |this| this.bg(cx.theme().tokens.accent))
+            .when(self.selected && !self.disabled, |this| {
+                this.bg(cx.theme().tokens.accent)
+                    .child(crate::list::selection_marker(cx))
+            })
             .when(self.disabled, |this| {
                 this.cursor_not_allowed()
                     .text_color(cx.theme().muted_foreground)

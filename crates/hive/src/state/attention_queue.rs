@@ -148,17 +148,13 @@ fn waiting(
 ) -> Vec<(Waiter, bool)> {
     let projects = projects.read(cx);
     let pipelines = pipelines.read(cx);
-    // Runs survive removal of their project. Like the switcher, only count destinations
-    // that can be opened, using the run's owner rather than its temporary checkout.
     let sessions = agents
         .read(cx)
         .all()
         .filter(|(_, agent)| agent.unread)
         .filter(
             |((host, path), agent)| match pipelines.ticket_for_session(agent.session) {
-                Some(ticket) => pipelines
-                    .run(ticket.run, cx)
-                    .is_ok_and(|run| projects.project(run.host(), run.owner()).is_some()),
+                Some(ticket) => pipelines.listed_run(ticket.run, projects, cx).is_some(),
                 None => projects.owner(host, path).is_some(),
             },
         )

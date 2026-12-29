@@ -22,11 +22,15 @@ Controls Hive renders move on fixed-duration transitions, not springs. `src/them
 
 The window's focused-input registry holds a weak reference so that closing the last editor releases its buffer and undo history. A context menu acquires its own reference for the duration of its actions. The Tree-sitter folding adapter seeks to the edited byte range when updating fold candidates. Recheck these changes on a gpui-kit upgrade.
 
+`src/root.rs` restores keyboard focus after a dialog closes only if the window still has no focus. Applying a replacement can focus a file preview while the confirmation fades out. Returning focus to the hidden Replace field then broke Save and Find File. `crates/hive/tests/editor_widget.rs` checks the preview, normal focus restoration, reduced motion and nested dialogs.
+
 Plain dock and inspector tabs use a rounded active fill and the list hover color. They no longer need adjoining borders or the first-tab prefix exception in `src/dock/tab_panel.rs`. Diff rows use the palette’s added and removed backgrounds. The hunk header leaves room for its staging controls.
 
 Neutral buttons, text fields and selects share the `button.background` fill and `radius_lg`. The defaults in `src/theme/schema.rs` tint the surface underneath, so fields remain visible on cards and sidebars. In `src/input/input.rs` and `src/select.rs`, the transparent edge reserves space for focus. In `src/button/button.rs`, only explicit outlines get a border. The inner row respects the caller’s alignment and only the dropdown caret moves to the trailing edge. Hive checks the rendered fields together in `ui/workspace/pipelines/tests.rs`.
 
 Search fields in `src/command/state.rs` and `src/list/list.rs` use the standard input with room for its focus ring. A borderless command palette inherits the dialog surface. The segmented tabs in Files and Pipelines use the same track and active fill as the Settings controls. Both the sliding indicator and its first frame use this fill. Ghost buttons use the same hover color as Hive’s animated buttons. Menus have single-pixel dividers and share the popover radius and shadow with tooltips.
+
+`src/list/list_item.rs` and `src/searchable_list/item.rs` draw the same vertical cursor beside the selected row. The theme caps the list fill at 20% opacity, which leaves little contrast on Carbon. The cursor uses `list.active.border` at its configured opacity. A select keeps its checkmark on the confirmed value while the cursor moves. Hive checks both rows after pressing ↓ in `ui/theme/catalog_tests.rs`.
 
 # core-text
 

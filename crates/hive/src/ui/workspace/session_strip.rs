@@ -105,6 +105,8 @@ impl SessionStrip {
             .tooltip("New agent")
             .accessibility_label("New agent")
             .dropdown_menu(new_agent_menu);
+        let previous_width = self.scroll.bounds().size.width;
+        let scroll = self.scroll.clone();
         h_flex()
             .relative()
             .flex_none()
@@ -116,6 +118,16 @@ impl SessionStrip {
             .child(row)
             .child(ScrollableMask::vertical_wheel(&self.scroll))
             .child(add)
+            .on_children_prepainted(move |_, window, _| {
+                // GPUI consumes scroll requests before updating the viewport bounds.
+                // Only the next frame can reveal the tab against the narrower viewport.
+                if let Some((_, index)) = reveal
+                    && scroll.bounds().size.width < previous_width
+                {
+                    scroll.scroll_to_item(index);
+                    window.request_animation_frame();
+                }
+            })
     }
 }
 
@@ -135,8 +147,12 @@ impl Render for SessionStrip {
         };
         let tabs = agents
             .all()
-            .map(|((host, path), session)| {
-                let pipeline = pipelines.ticket_for_session(session.session).is_some();
+            .filter_map(|((host, path), session)| {
+                let ticket = pipelines.ticket_for_session(session.session);
+                if let Some(ticket) = ticket {
+                    pipelines.listed_run(ticket.run, projects, cx)?;
+                }
+                let pipeline = ticket.is_some();
                 let location = location(
                     host,
                     path,
@@ -144,7 +160,12 @@ impl Render for SessionStrip {
                     &projects.items,
                     pipeline,
                 );
-                Tab::new(session, agents.sessions(host, path), location, pipeline)
+                Some(Tab::new(
+                    session,
+                    agents.sessions(host, path),
+                    location,
+                    pipeline,
+                ))
             })
             .collect();
         let row = self.row(tabs, active, window, cx);
@@ -171,19 +192,36 @@ fn location(
         str::to_owned,
     );
     let mut parts = Vec::new();
+    let path_label;
     if pipeline {
         parts.push("Pipeline");
-    } else if let Some(project) = project
-        && projects.iter().any(|other| {
-            other.host == *host
-                && other.path != project.path
-                && other
-                    .worktrees
-                    .iter()
-                    .any(|tree| tree.branch() == Some(&branch))
-        })
-    {
-        parts.push(project.name.as_str());
+    } else if let Some(project) = project {
+        let mut others = projects
+            .iter()
+            .filter(|p| p.host == *host && p.path != project.path);
+        if others.clone().any(|other| other.name == project.name) {
+            // Put the distinguishing directory before the tab's ellipsis.
+            let suffix = project
+                .path
+                .ancestors()
+                .skip(1)
+                .filter_map(|parent| project.path.strip_prefix(parent).ok())
+                .find(|suffix| {
+                    !others
+                        .clone()
+                        .any(|other| other.name == project.name && other.path.ends_with(suffix))
+                })
+                .unwrap_or(&project.path);
+            path_label = suffix.to_string_lossy();
+            parts.push(path_label.as_ref());
+        } else if others.any(|other| {
+            other
+                .worktrees
+                .iter()
+                .any(|tree| tree.branch() == Some(&branch))
+        }) {
+            parts.push(project.name.as_str());
+        }
     }
     if let Host::Ssh { target } = host {
         parts.push(target);
@@ -330,11 +368,13 @@ impl Tab {
             .tooltip(move |window, cx| Tooltip::new(self.label.clone()).build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| {
-                AppState::get(cx).agents.clone().update(cx, |agents, cx| {
-                    if agents.can_reveal_agent(id, self.kind, cx) {
-                        agents.reveal(id, cx);
-                    }
-                });
+                if AppState::get(cx)
+                    .agents
+                    .read(cx)
+                    .can_reveal_agent(id, self.kind, cx)
+                {
+                    reveal_agent(id, cx);
+                }
             })
             .hover_bg(&hover, background, hovered)
     }

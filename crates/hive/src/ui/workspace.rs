@@ -144,14 +144,29 @@ fn run_notice_key(run: u64) -> (&'static str, u64) {
     ("pipeline-run", run)
 }
 
+/// The project may have been removed since the notification or tab was drawn.
+/// Check again before `Agents::reveal` marks the request as read.
+fn reveal_agent(session: EntityId, cx: &mut App) {
+    let app = AppState::get(cx);
+    let pipelines = app.pipelines.read(cx);
+    if let Some(ticket) = pipelines.ticket_for_session(session)
+        && pipelines
+            .listed_run(ticket.run, app.projects.read(cx), cx)
+            .is_none()
+    {
+        return;
+    }
+    app.agents
+        .clone()
+        .update(cx, |agents, cx| agents.reveal(session, cx));
+}
+
 /// Shows whoever is next in the attention queue; with nobody waiting, the empty list says so.
 fn show_next_waiting(window: &mut Window, cx: &mut App) {
     let app = AppState::get(cx);
-    let (agents, pipelines) = (app.agents.clone(), app.pipelines.clone());
+    let pipelines = app.pipelines.clone();
     match app.attention.clone().update(cx, |queue, _| queue.advance()) {
-        Some(Waiter::Session(session)) => {
-            agents.update(cx, |agents, cx| agents.reveal(session, cx))
-        }
+        Some(Waiter::Session(session)) => reveal_agent(session, cx),
         Some(Waiter::Run(run)) => pipelines.update(cx, |pipelines, cx| pipelines.reveal(run, cx)),
         None => switcher::open(true, window, cx),
     }
@@ -338,16 +353,13 @@ impl Workspace {
                     if !settings.agent_notifications {
                         return;
                     }
-                    let agents = app.agents.clone();
                     let (title, body) = this.attention_text(session, *status, cx);
                     window.push_notification(
                         Notification::info(body)
                             .title(title)
                             .id1::<AgentsEvent>(attention_notice_key(session))
                             .system()
-                            .on_click(move |_, _, cx| {
-                                agents.update(cx, |agents, cx| agents.reveal(session, cx))
-                            }),
+                            .on_click(move |_, _, cx| reveal_agent(session, cx)),
                         cx,
                     );
                 }
@@ -522,7 +534,12 @@ impl Workspace {
     fn attention_text(&self, session: EntityId, status: AgentStatus, cx: &App) -> (String, String) {
         match self.place_of(session, cx) {
             Some((project, worktree, agent)) => {
-                Attention::new(&project, worktree.as_ref(), &agent).notification(status)
+                let path = worktree.as_ref().map_or(&project.path, |tree| &tree.path);
+                let peers = AppState::get(cx)
+                    .agents
+                    .read(cx)
+                    .sessions(&project.host, path);
+                Attention::new(&project, worktree.as_ref(), &agent, peers).notification(status)
             }
             None => (
                 "Agent needs attention".to_owned(),

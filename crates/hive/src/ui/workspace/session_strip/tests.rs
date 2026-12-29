@@ -69,6 +69,39 @@ fn the_same_branch_on_another_project_or_host_has_context() {
 }
 
 #[test]
+fn same_named_projects_on_the_same_branch_have_distinct_tabs() {
+    let projects = [
+        "/a/long/shared/prefix/east/src/Atlas",
+        "/a/long/shared/prefix/west/src/Atlas",
+    ]
+    .map(|path| Project {
+        name: "Atlas".into(),
+        path: path.into(),
+        host: Host::Local,
+        filter: WorktreeFilter::All,
+        identity: ProjectIdentity::default(),
+        worktrees: vec![Worktree {
+            path: path.into(),
+            head: Head::Branch("main".into()),
+        }],
+    });
+    let [first, second] = projects.each_ref().map(|project| {
+        let agent = session(1);
+        let location = location(
+            &project.host,
+            &project.path,
+            Some(project),
+            &projects,
+            false,
+        );
+        Tab::new(&agent, std::slice::from_ref(&agent), location, false)
+    });
+    assert_eq!(first.location, "east/src/Atlas · main");
+    assert_eq!(second.location, "west/src/Atlas · main");
+    assert_ne!(first.label, second.label);
+}
+
+#[test]
 fn an_estimate_never_claims_the_agent_wants_permission() {
     let mut agent = session(1);
     agent.status = AgentStatus::WaitingApproval;
@@ -99,6 +132,7 @@ struct Strip {
     strip: SessionStrip,
     editor: FocusHandle,
     count: u64,
+    width: f32,
 }
 
 impl Render for Strip {
@@ -112,7 +146,7 @@ impl Render for Strip {
             .collect();
         let active = (self.count != 0).then(|| EntityId::from(self.count));
         div()
-            .w(px(340.))
+            .w(px(self.width))
             .track_focus(&self.editor)
             .child(self.strip.row(tabs, active, window, cx))
     }
@@ -136,6 +170,7 @@ fn overflow_reveals_the_selected_tab_without_taking_focus_or_undoing_scroll(
             },
             editor,
             count: 0,
+            width: 340.,
         }
     });
     cx.run_until_parked();
@@ -157,4 +192,21 @@ fn overflow_reveals_the_selected_tab_without_taking_focus_or_undoing_scroll(
     scroll.set_offset(point(px(0.), px(0.)));
     cx.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(scroll.offset().x, px(0.));
+    for width in [1000., 350.] {
+        view.update(cx, |view, cx| {
+            view.width = width;
+            view.count = 4;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+            assert!(view.read(cx).editor.is_focused(window));
+        });
+        let selected = scroll.bounds_for_item(3).unwrap();
+        assert!(selected.left() + scroll.offset().x >= scroll.bounds().left());
+        assert!(selected.right() + scroll.offset().x <= scroll.bounds().right());
+    }
 }

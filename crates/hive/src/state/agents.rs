@@ -39,6 +39,12 @@ pub(crate) use endpoint::{Endpoint, PaneEndpoint};
 /// table snapshot per tick stays negligible.
 const POLL_INTERVAL: Duration = Duration::from_millis(800);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewDraftError {
+    RecipientGone,
+    PendingDraft,
+}
+
 /// One agent in one terminal pane.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AgentSession {
@@ -485,21 +491,23 @@ impl Agents {
         kind: AgentKind,
         prompt: String,
         cx: &mut App,
-    ) -> bool {
+    ) -> Result<(), ReviewDraftError> {
         if !self
             .sessions(&target.host, &target.path)
             .iter()
             .any(|s| s.session == id && s.kind == kind)
         {
-            return false;
+            return Err(ReviewDraftError::RecipientGone);
         }
-        let Some(session) = self.live_session(id, cx) else {
-            return false;
-        };
-        session.update(cx, |session, cx| {
-            session.prepare_agent_draft(kind, prompt, false, cx)
-        });
-        true
+        let session = self
+            .live_session(id, cx)
+            .ok_or(ReviewDraftError::RecipientGone)?;
+        session
+            .update(cx, |session, cx| {
+                session.try_prepare_agent_draft(kind, prompt, false, cx)
+            })
+            .then_some(())
+            .ok_or(ReviewDraftError::PendingDraft)
     }
 
     pub(crate) fn preferred_session(
@@ -1573,6 +1581,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn another_draft_cannot_replace_text_still_waiting_for_the_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::state::terminal_session::DraftStatus;
+        let kind = AgentKind::Codex;
+        let pane = Pane::new(kind, false, cx);
+        pane.session.update(cx, |session, cx| {
+            assert!(session.try_prepare_agent_draft(kind, "first".into(), true, cx));
+            assert!(!session.try_prepare_agent_draft(kind, "second".into(), false, cx));
+            assert_eq!(session.agent_draft.as_ref().unwrap().text, "first");
+            session.agent_draft.as_mut().unwrap().status = DraftStatus::Waiting("busy".into());
+            assert!(session.try_prepare_agent_draft(kind, "first".into(), false, cx));
+            assert!(matches!(
+                session.agent_draft.as_ref().unwrap().status,
+                DraftStatus::Waiting(_)
+            ));
+            assert!(!session.try_prepare_agent_draft(kind, "second".into(), false, cx));
+            assert_eq!(session.agent_draft.as_ref().unwrap().text, "first");
+            session.agent_draft.as_mut().unwrap().status = DraftStatus::Inserted;
+            assert!(session.try_prepare_agent_draft(kind, "second".into(), false, cx));
+            assert_eq!(session.agent_draft.as_ref().unwrap().text, "second");
+            session.dismiss_agent_draft(cx);
+            assert!(session.try_prepare_agent_draft(kind, "third".into(), false, cx));
+        });
+    }
+
+    #[gpui::test]
     fn review_uses_the_chosen_session_and_refuses_a_stale_choice(cx: &mut gpui::TestAppContext) {
         use super::{AgentSession, Host, Terminal, TerminalSession};
         use gpui_kit::AppContext as _;
@@ -1623,7 +1658,14 @@ mod tests {
             );
             assert!(agents.can_reveal_agent(chosen, kind, cx));
             assert!(!agents.can_reveal_agent(chosen, AgentKind::ClaudeCode, cx));
-            assert!(agents.prepare_review_draft(&target, chosen, kind, "edited review".into(), cx));
+            assert_eq!(
+                agents.prepare_review_draft(&target, chosen, kind, "edited review".into(), cx),
+                Ok(())
+            );
+            assert_eq!(
+                agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx),
+                Err(super::ReviewDraftError::PendingDraft)
+            );
             assert_eq!(
                 pane.session.read(cx).agent_draft.as_ref().unwrap().text,
                 "edited review"
@@ -1635,7 +1677,10 @@ mod tests {
                 agents.active_session(&target.host, &target.path, cx),
                 Some(other.entity_id())
             );
-            assert!(!agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx));
+            assert_eq!(
+                agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx),
+                Err(super::ReviewDraftError::RecipientGone)
+            );
             assert!(other.read(cx).agent_draft.is_none());
         });
     }
