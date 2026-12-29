@@ -40,17 +40,28 @@ pub use crate::searchable_list::SearchableVec;
 pub struct Caret {
     size: Size,
     color: Option<Hsla>,
+    rotation: Option<f32>,
 }
 
 impl Caret {
     /// Create a select caret sized for its trigger.
     pub fn new(size: Size) -> Self {
-        Self { size, color: None }
+        Self {
+            size,
+            color: None,
+            rotation: None,
+        }
     }
 
     /// Set the caret color.
     pub fn text_color(mut self, color: Hsla) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Rotate the caret by `radians`.
+    pub(crate) fn rotate(mut self, radians: f32) -> Self {
+        self.rotation = Some(radians);
         self
     }
 }
@@ -64,6 +75,9 @@ impl RenderOnce for Caret {
                 _ => Size::Medium,
             })
             .when_some(self.color, |this, color| this.text_color(color))
+            .when_some(self.rotation, |this, radians| {
+                this.rotate(gpui::radians(radians))
+            })
     }
 }
 
@@ -545,6 +559,40 @@ where
         let outline_visible = self.state.open || (is_focused && !self.state.disabled);
 
         let (bg, fg) = input_style(self.state.disabled, cx);
+        let hovered = window.use_keyed_state(("select-hover", cx.entity_id()), cx, |_, _| false);
+        let hover_t = gpui_base::motion::transition(
+            ElementId::from(("select-hover-t", cx.entity_id())),
+            if !self.state.disabled && !self.state.open && *hovered.read(cx) {
+                1.0_f32
+            } else {
+                0.
+            },
+            crate::hover_transition(),
+            window,
+            cx,
+        );
+        let focus_t = gpui_base::motion::transition(
+            ElementId::from(("select-focus-t", cx.entity_id())),
+            if outline_visible && self.state.appearance {
+                1.0_f32
+            } else {
+                0.
+            },
+            gpui_base::motion::Transition::new(std::time::Duration::from_millis(160))
+                .ease(gpui::ease_in_out),
+            window,
+            cx,
+        );
+        let open_t = gpui_base::motion::transition(
+            ElementId::from(("select-open-t", cx.entity_id())),
+            if self.state.open { 1.0_f32 } else { 0. },
+            gpui_base::motion::Transition::new(std::time::Duration::from_millis(160))
+                .ease(gpui::ease_in_out),
+            window,
+            cx,
+        );
+        let trigger_bg = crate::mix_hsla(bg, cx.theme().button_hover, hover_t);
+        let ring_color = cx.theme().ring;
 
         self.state.list.update(cx, |list, cx| {
             list.set_searchable(searchable, cx);
@@ -567,9 +615,13 @@ where
                         .items_center()
                         .justify_between()
                         .border_1()
-                        .border_color(cx.theme().transparent)
+                        .border_color(if focus_t > 0. {
+                            ring_color.opacity(focus_t)
+                        } else {
+                            cx.theme().transparent
+                        })
                         .when(self.state.appearance, |this| {
-                            this.bg(bg)
+                            this.bg(trigger_bg)
                                 .text_color(fg)
                                 .when(self.state.disabled, |this| this.opacity(0.5))
                                 .rounded(cx.theme().radius_lg)
@@ -577,13 +629,34 @@ where
                         .input_size(self.state.size)
                         .input_text_size(self.state.size)
                         .refine_style(&self.state.style)
-                        .when(outline_visible && self.state.appearance, |this| {
-                            this.border_1().border_color(cx.theme().ring)
-                        })
                         .when(
-                            outline_visible && self.state.appearance && self.focus_ring_enabled,
-                            |this| this.focus_ring_style(window, cx),
+                            focus_t > 0.
+                                && self.state.appearance
+                                && self.focus_ring_enabled
+                                && cx.theme().focus_ring,
+                            |this| {
+                                this.shadow(vec![
+                                    gpui::BoxShadow::new(
+                                        px(0.),
+                                        px(0.),
+                                        ring_color.alpha(0.5 * focus_t),
+                                    )
+                                    .blur_radius(px(0.))
+                                    .spread_radius(px(3.)),
+                                ])
+                            },
                         )
+                        .when(!self.state.disabled, |this| {
+                            let hovered = hovered.clone();
+                            this.on_hover(move |is_hovered, _, cx| {
+                                hovered.update(cx, |current, cx| {
+                                    if *current != *is_hovered {
+                                        *current = *is_hovered;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                        })
                         .when(allow_open, |this| {
                             this.on_click(cx.listener(Self::toggle_menu))
                         })
@@ -624,6 +697,7 @@ where
                                             .into_any_element(),
                                         None => Caret::new(self.state.size)
                                             .text_color(cx.theme().muted_foreground)
+                                            .rotate(std::f32::consts::PI * open_t)
                                             .into_any_element(),
                                     };
 

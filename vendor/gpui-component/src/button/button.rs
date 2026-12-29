@@ -633,8 +633,41 @@ impl RenderOnce for Button {
         let children = self.children;
         let instance_style = base.style().clone();
         let normal_style = style.normal(self.outline, cx);
+        let hover_style = style.hovered(self.outline, cx);
         let selected_style = style.selected(self.outline, cx);
         let disabled_style = style.disabled(self.outline, cx);
+        let eases_hover = interactive
+            && instance_style.background.is_none()
+            && (normal_style.bg != hover_style.bg
+                || normal_style.fg != hover_style.fg
+                || normal_style.border != hover_style.border);
+        let hovered_state = eases_hover.then(|| {
+            window.use_keyed_state((self.id.clone(), "button-hovered"), cx, |_, _| false)
+        });
+        let hover_progress = if let Some(state) = &hovered_state {
+            let target = if interactive && !selected && *state.read(cx) {
+                1.0_f32
+            } else {
+                0.
+            };
+            gpui_base::motion::transition(
+                (self.id.clone(), "button-hover"),
+                target,
+                crate::hover_transition(),
+                window,
+                cx,
+            )
+        } else {
+            0.
+        };
+        let idle_bg = crate::mix_background(
+            normal_style.bg,
+            hover_style.bg,
+            hover_progress,
+        );
+        let idle_fg = crate::mix_hsla(normal_style.fg, hover_style.fg, hover_progress);
+        let idle_border =
+            crate::mix_hsla(normal_style.border, hover_style.border, hover_progress);
         let icon_size = self.icon_size.unwrap_or_else(|| match self.size {
             Size::Size(v) => Size::Size(v * 0.75),
             _ => self.size,
@@ -728,9 +761,9 @@ impl RenderOnce for Button {
                     .when(self.border_edges.bottom, |this| this.border_b_1())
             })
             .when(!self.disabled && !selected, |this| {
-                this.border_color(normal_style.border)
-                    .bg(normal_style.bg)
-                    .text_color(normal_style.fg)
+                this.border_color(idle_border)
+                    .bg(idle_bg)
+                    .text_color(idle_fg)
                     .when(normal_style.underline, |this| this.text_decoration_1())
                     // A loading button keeps its normal colors, but must not react
                     // to the pointer, it is not waiting for another click.
@@ -742,9 +775,9 @@ impl RenderOnce for Button {
                                 .text_color(active_style.fg)
                         })
                         .when_some(hover_group, |this, group| {
-                            let idle_bg = style.hovered(self.outline, cx).bg.opacity(0.5);
-                            this.when(hover_group_held, |this| this.bg(idle_bg))
-                                .group_hover(group, |this| this.bg(idle_bg))
+                            let group_bg = hover_style.bg.opacity(0.5);
+                            this.when(hover_group_held, |this| this.bg(group_bg))
+                                .group_hover(group, |this| this.bg(group_bg))
                         })
                     })
             })
@@ -755,10 +788,15 @@ impl RenderOnce for Button {
                 if !interactive || selected {
                     return this;
                 }
-                let hover_style = style.hovered(self.outline, cx);
-                this.bg(hover_style.bg)
-                    .border_color(hover_style.border)
-                    .text_color(hover_style.fg)
+                if eases_hover {
+                    this.bg(idle_bg)
+                        .border_color(idle_border)
+                        .text_color(idle_fg)
+                } else {
+                    this.bg(hover_style.bg)
+                        .border_color(hover_style.border)
+                        .text_color(hover_style.fg)
+                }
             })
             .line_height(relative(1.25))
             .refine_style(&instance_style);
@@ -902,22 +940,38 @@ impl RenderOnce for Button {
         .when(loading, |this| {
             this.on_click(|_, _, cx| cx.stop_propagation())
         })
-        .when_some(self.on_hover.filter(|_| hoverable), |this, on_hover| {
-            this.on_hover(move |hovered, window, cx| {
-                on_hover(hovered, window, cx);
-            })
-        })
         .map(|this| {
+            let user_hover = self.on_hover.filter(|_| hoverable);
+            let combined_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>> =
+                if hovered_state.is_some() || user_hover.is_some() {
+                    Some(Rc::new(move |hovered, window, cx| {
+                        if let Some(state) = &hovered_state {
+                            state.update(cx, |current, cx| {
+                                if *current != *hovered {
+                                    *current = *hovered;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                        if let Some(on_hover) = &user_hover {
+                            on_hover(hovered, window, cx);
+                        }
+                    }))
+                } else {
+                    None
+                };
             if let Some(builder) = self.tooltip_builder {
-                this.managed_tooltip_with(
+                this.managed_tooltip_and_hover(
                     tooltip_placement,
                     tooltip_show_delay,
+                    combined_hover,
                     move |window, cx| builder(window, cx),
                 )
             } else if let Some((tooltip, action)) = self.tooltip {
-                this.managed_tooltip_with(
+                this.managed_tooltip_and_hover(
                     tooltip_placement,
                     tooltip_show_delay,
+                    combined_hover,
                     move |window, cx| {
                         Tooltip::new(tooltip.clone())
                             .when_some(action.clone(), |this, (action, context)| {
@@ -929,6 +983,8 @@ impl RenderOnce for Button {
                             .build(window, cx)
                     },
                 )
+            } else if let Some(combined_hover) = combined_hover {
+                this.on_hover(move |hovered, window, cx| combined_hover(hovered, window, cx))
             } else {
                 this
             }

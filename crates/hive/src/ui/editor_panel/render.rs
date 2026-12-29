@@ -166,8 +166,23 @@ impl Render for EditorPanel {
             conflict,
         };
         body = body.children(self.render_notes(notes, window, cx));
+        let mode_entered = crate::ui::entrance::entering(
+            ("editor-view-mode", self.document.entity_id()),
+            (shows_markdown, image.is_some()),
+            window,
+            cx,
+        );
         if shows_markdown {
-            return body.child(markdown_preview::render(&self.document, cx));
+            return body.child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .when(mode_entered < 1., |el| el.opacity(mode_entered))
+                    .child(markdown_preview::render(&self.document, cx)),
+            );
         }
         if let Some(image) = image {
             let document = self.document.downgrade();
@@ -179,6 +194,7 @@ impl Render for EditorPanel {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .when(mode_entered < 1., |el| el.opacity(mode_entered))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| this.image_focus.focus(window, cx)),
@@ -227,6 +243,7 @@ impl Render for EditorPanel {
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
+                    .when(mode_entered < 1., |el| el.opacity(mode_entered))
                     .capture_any_mouse_down(move |event, _, cx| {
                         if event.button == MouseButton::Left {
                             selection_document

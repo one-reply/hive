@@ -490,12 +490,11 @@ impl RenderOnce for TabBar {
         let tabs = self.base;
         let mut rendered_tabs = Vec::with_capacity(self.children.len());
         let max_width = self.max_width;
-        // A hovered folder tab shows its fill and hides the separators beside
-        // it, one of which belongs to its neighbor, so the bar tracks the hover.
-        let hovered_tab = (self.variant == TabVariant::Folder).then(|| {
-            window.use_keyed_state(format!("{}-tab-hovered", self.id), cx, |_, _| None::<usize>)
-        });
-        let hovered_ix = hovered_tab.as_ref().and_then(|state| *state.read(cx));
+        // Track hovered tab across all variants so every tab eases its hover state,
+        // and folder tabs hide adjacent separators cleanly.
+        let hovered_tab =
+            window.use_keyed_state(format!("{}-tab-hovered", self.id), cx, |_, _| None::<usize>);
+        let hovered_ix = *hovered_tab.read(cx);
         let has_shape = |ix| selected_index == Some(ix) || hovered_ix == Some(ix);
 
         for (ix, child) in self.children.into_iter().enumerate() {
@@ -514,11 +513,22 @@ impl RenderOnce for TabBar {
             tab.indicator_ready = indicator_ready;
             tab.indicator_epoch = indicator_epoch;
             tab.hovered = hovered_ix == Some(ix);
+            let disabled = tab.disabled;
+            tab.hover_amount = transition(
+                ElementId::from((SharedString::from(format!("{}-tab-hover", self.id)), ix)),
+                if !disabled && hovered_ix == Some(ix) {
+                    1.0_f32
+                } else {
+                    0.
+                },
+                crate::hover_transition(),
+                window,
+                cx,
+            );
             tab.separator = self.variant == TabVariant::Folder
                 && ix + 1 < num_tabs
                 && !has_shape(ix)
                 && !has_shape(ix + 1);
-            let disabled = tab.disabled;
             let mut tab = tab
                 .when_some(selected_index, |tab, selected_index| {
                     tab.selected(selected_index == ix)
@@ -552,6 +562,23 @@ impl RenderOnce for TabBar {
             let flex_grow = tab.style().flex_grow;
             let flex_basis = tab.style().flex_basis;
 
+            let track_hover = {
+                let hovered_tab = hovered_tab.clone();
+                move |hovered: &bool, _: &mut Window, cx: &mut App| {
+                    hovered_tab.update(cx, |state, cx| {
+                        let next = match *hovered {
+                            true => Some(ix),
+                            false if *state == Some(ix) => None,
+                            false => *state,
+                        };
+                        if next != *state {
+                            *state = next;
+                            cx.notify();
+                        }
+                    });
+                }
+            };
+
             rendered_tabs.push(if let Some(ref rc) = bounds_rc {
                 let rc = rc.clone();
                 let selected = selected_index == Some(ix);
@@ -559,12 +586,14 @@ impl RenderOnce for TabBar {
                 // direct children. Keep the indicator inside the first tab so
                 // only logical tabs occupy those indices.
                 div()
+                    .id(("tab-slot", ix))
                     .flex_shrink_0()
                     .map(|mut this| {
                         this.style().flex_grow = flex_grow;
                         this.style().flex_basis = flex_basis;
                         this
                     })
+                    .when(!disabled, |this| this.on_hover(track_hover))
                     .on_prepaint(move |bounds, window, _| {
                         let mut measured = rc.borrow_mut();
                         if let Some(slot) = measured.tabs.get_mut(ix) {
@@ -595,34 +624,18 @@ impl RenderOnce for TabBar {
                     })
                     .child(tab)
                     .into_any_element()
-            } else if let Some(hovered_tab) = hovered_tab.clone() {
+            } else {
                 div()
-                    .id(("folder-tab", ix))
+                    .id(("tab-slot", ix))
                     .flex_shrink_0()
                     .map(|mut this| {
                         this.style().flex_grow = flex_grow;
                         this.style().flex_basis = flex_basis;
                         this
                     })
-                    .when(!disabled, |this| {
-                        this.on_hover(move |hovered, _, cx| {
-                            hovered_tab.update(cx, |state, cx| {
-                                let next = match *hovered {
-                                    true => Some(ix),
-                                    false if *state == Some(ix) => None,
-                                    false => *state,
-                                };
-                                if next != *state {
-                                    *state = next;
-                                    cx.notify();
-                                }
-                            });
-                        })
-                    })
+                    .when(!disabled, |this| this.on_hover(track_hover))
                     .child(tab)
                     .into_any_element()
-            } else {
-                tab.into_any_element()
             });
         }
 

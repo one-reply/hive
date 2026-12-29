@@ -286,10 +286,17 @@ impl RunView {
 }
 impl Render for RunView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let session_entered = entering(
+            ("pipeline-run-session", self.id),
+            self.session.as_ref().map(|(ticket, _)| *ticket),
+            w,
+            cx,
+        );
         if let Some((ticket, session)) = &self.session {
             let back_hover = Hover::new("session-back", w, cx);
             return v_flex()
                 .size_full()
+                .when(session_entered < 1., |el| el.opacity(session_entered))
                 .child(
                     h_flex()
                         .p_2()
@@ -367,6 +374,7 @@ impl Render for RunView {
         if !RunTab::shown(Some(&run)).contains(&self.tab) {
             self.tab = RunTab::Timeline;
         }
+        let tab_entered = entering(("pipeline-run-tab", self.id), self.tab, w, cx);
         let content = match self.tab {
             RunTab::Timeline => {
                 let scale = range.map(|range| elapsed::chart_range(range, recording));
@@ -376,6 +384,16 @@ impl Render for RunView {
             RunTab::Checks => self.checks(&run, w, cx),
             RunTab::Activity => self.activity(&run, w, cx),
         };
+        let content = if tab_entered < 1. {
+            div()
+                .flex_none()
+                .min_w_0()
+                .opacity(tab_entered)
+                .child(content)
+                .into_any_element()
+        } else {
+            content
+        };
         // The page scrolls as one: a header taller than the window would otherwise crush the
         // tab below it to nothing. The page is at least the window's height so a diff can fill
         // what the header leaves, and never shrinks below its content (see
@@ -383,6 +401,7 @@ impl Render for RunView {
         let page = v_flex()
             .flex_shrink_0()
             .min_h_full()
+            .when(session_entered < 1., |page| page.opacity(session_entered))
             .child(top)
             .child(navigation)
             .children(self.completion_summary(&run, w, cx))

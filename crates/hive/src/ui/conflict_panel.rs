@@ -7,7 +7,7 @@ use crate::{
         git::{ConflictRequest, ConflictState, Git},
         git_conflict::{Content, GitConflict},
     },
-    ui::{editor_panel::CloseFile, loading, tab_message, workspace::right_sidebar_toggle},
+    ui::{editor_panel::CloseFile, loading, tab_message},
 };
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Disableable as _;
@@ -481,16 +481,6 @@ impl Panel for ConflictPanel {
                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
                 .smooth_hover(ButtonLook::Ghost, &close_hover, cx),
         )
-    }
-    /// The right-sidebar toggle keeps the window's top-right corner while that sidebar is closed.
-    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
-        (!AppState::get(cx)
-            .store
-            .read(cx)
-            .state
-            .settings
-            .git_panel_open)
-            .then(|| vec![right_sidebar_toggle()])
     }
     fn inner_padding(&self, _: &App) -> bool {
         false

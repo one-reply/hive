@@ -9,8 +9,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tab::TabBar;
 use gpui_kit::{
-    Background, Context, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
-    TestAppContext, VisualTestContext, Window, div,
+    AppContext as _, Background, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Render, ScaledPixels, Styled as _, TestAppContext, VisualTestContext, Window, div,
 };
 
 const FRAME: Duration = Duration::from_millis(16);
@@ -196,4 +196,252 @@ fn tab_fill_slides_and_resizes_from_its_current_position(cx: &mut TestAppContext
     let files = tab_fill(cx);
     assert!(git.left() < moving.left() && moving.left() < files.left());
     assert!(git.size.width < moving.size.width && moving.size.width < files.size.width);
+}
+
+struct HoverButtons;
+
+impl Render for HoverButtons {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        div().size_full().p_6().child(
+            Button::new("action")
+                .primary()
+                .label("Run")
+                .debug_selector(|| "hover-button".into()),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_library_button_eases_its_hover_and_settles_with_zero_idle_frames(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| HoverButtons);
+    frame(cx);
+    let idle = cx.update(|_, cx| Background::from(cx.theme().tokens.button_primary));
+    let hovered = cx.update(|_, cx| Background::from(cx.theme().tokens.button_primary_hover));
+    let center = cx.debug_bounds("hover-button").expect("button").center();
+
+    let button_bg = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| quad.background.as_solid().is_some_and(|c| c.a > 0.))
+                .expect("painted button")
+                .background
+        })
+    };
+    assert_eq!(button_bg(cx), idle);
+
+    cx.simulate_mouse_move(center, None, Default::default());
+    frame(cx);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    frame(cx);
+    frame(cx);
+    let midway = button_bg(cx);
+    assert_ne!(midway, idle);
+    assert_ne!(midway, hovered);
+
+    cx.executor().advance_clock(Duration::from_millis(120));
+    frame(cx);
+    let asked = frame(cx);
+    assert_eq!(button_bg(cx), hovered);
+    assert_eq!(asked, 0, "a hovered button at rest asks for no frames");
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(300.), gpui::px(300.)),
+        None,
+        Default::default(),
+    );
+    let asked = frame(cx);
+    assert_eq!(button_bg(cx), idle);
+    assert_eq!(asked, 0);
+}
+
+#[gpui::test]
+fn an_unselected_tab_eases_its_hover_fill_and_stops_once_settled(cx: &mut TestAppContext) {
+    use gpui_kit::component::tab::Tab;
+
+    struct HoverTabs;
+    impl Render for HoverTabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            TabBar::new("hover-tabs")
+                .bg(gpui::transparent_black())
+                .selected_index(0)
+                .child(Tab::new().label("Git"))
+                .child(
+                    Tab::new()
+                        .label("Files")
+                        .debug_selector(|| "second-tab".into()),
+                )
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| HoverTabs);
+    frame(cx);
+    frame(cx);
+    let second = cx.debug_bounds("second-tab").expect("second tab").center();
+    let hovered_fill = cx.update(|_, cx| Background::from(cx.theme().list_hover));
+
+    cx.simulate_mouse_move(second, None, Default::default());
+    frame(cx);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    frame(cx);
+    frame(cx);
+    let midway_quads = cx.update(|window, cx| {
+        let active = Background::from(cx.theme().tokens.tab_active);
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.background != active && q.background.as_solid().is_some_and(|c| c.a > 0.))
+            .map(|q| q.background)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(midway_quads.len(), 1);
+    assert_ne!(midway_quads[0], hovered_fill, "still easing toward hover");
+
+    cx.executor().advance_clock(Duration::from_millis(120));
+    frame(cx);
+    let asked = frame(cx);
+    let settled = cx.update(|window, _| {
+        window
+            .painted_quads()
+            .into_iter()
+            .any(|q| q.background == hovered_fill)
+    });
+    assert!(settled);
+    assert_eq!(asked, 0);
+}
+
+#[gpui::test]
+fn tooltips_rise_on_enter_glide_between_nearby_triggers_and_fade_out_on_leave(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::base::Root;
+    use gpui_kit::component::button::Button;
+
+    struct Triggers;
+    impl Render for Triggers {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(
+                    Button::new("first")
+                        .absolute()
+                        .left(gpui::px(20.))
+                        .top(gpui::px(40.))
+                        .w(gpui::px(60.))
+                        .h(gpui::px(28.))
+                        .label("A")
+                        .tooltip("First action")
+                        .tooltip_show_delay(Duration::ZERO)
+                        .debug_selector(|| "first-trigger".into()),
+                )
+                .child(
+                    Button::new("second")
+                        .absolute()
+                        .left(gpui::px(110.))
+                        .top(gpui::px(40.))
+                        .w(gpui::px(60.))
+                        .h(gpui::px(28.))
+                        .label("B")
+                        .tooltip("Second action")
+                        .tooltip_show_delay(Duration::ZERO)
+                        .debug_selector(|| "second-trigger".into()),
+                )
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let window = cx.update(|cx| {
+        cx.open_window(Default::default(), |window, cx| {
+            let view = cx.new(|_| Triggers);
+            cx.new(|cx| Root::new(view, window, cx))
+        })
+        .unwrap()
+    });
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    frame(&mut cx);
+
+    let first = cx.debug_bounds("first-trigger").unwrap().center();
+    let second = cx.debug_bounds("second-trigger").unwrap().center();
+    let tooltip_quad = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let popover = cx.theme().popover;
+            let small = gpui::ScaledPixels(60. * window.scale_factor());
+            let below = gpui::ScaledPixels(50. * window.scale_factor());
+            window
+                .painted_quads()
+                .into_iter()
+                .find(|q| {
+                    q.bounds.origin.y > below
+                        && q.bounds.size.height < small
+                        && q.background.as_solid().is_some_and(|c| {
+                            (c.h - popover.h).abs() < 0.01
+                                && (c.s - popover.s).abs() < 0.01
+                                && (c.l - popover.l).abs() < 0.01
+                                && c.a > 0.
+                        })
+                })
+                .map(|q| (q.bounds, q.background.as_solid().unwrap().a))
+        })
+    };
+
+    // Enter: starts slightly lower and translucent, then settles at rest.
+    cx.simulate_mouse_move(first, None, Default::default());
+    frame(&mut cx);
+    cx.executor().advance_clock(Duration::from_millis(30));
+    frame(&mut cx);
+    frame(&mut cx);
+    let (enter_bounds, enter_alpha) = tooltip_quad(&mut cx).expect("entering tooltip");
+    assert!(enter_alpha > 0. && enter_alpha < 1.);
+
+    cx.executor().advance_clock(Duration::from_millis(200));
+    frame(&mut cx);
+    let asked = frame(&mut cx);
+    let (rest_first, rest_alpha) = tooltip_quad(&mut cx).expect("settled tooltip");
+    assert!((rest_alpha - 1.).abs() < 0.01);
+    assert!(
+        enter_bounds.origin.y > rest_first.origin.y,
+        "rose into place"
+    );
+    assert_eq!(asked, 0);
+
+    // Switch: glides horizontally from the first trigger toward the second.
+    cx.simulate_mouse_move(second, None, Default::default());
+    frame(&mut cx);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    frame(&mut cx);
+    frame(&mut cx);
+    let (gliding, _) = tooltip_quad(&mut cx).expect("gliding tooltip");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    frame(&mut cx);
+    let asked = frame(&mut cx);
+    let (rest_second, _) = tooltip_quad(&mut cx).expect("second settled");
+    assert!(gliding.origin.x < rest_second.origin.x, "glided right");
+    assert_eq!(asked, 0);
+
+    // Leave: fades out before the 300ms grace period finishes and stops asking for frames.
+    cx.simulate_mouse_move(
+        gpui::point(gpui::px(400.), gpui::px(400.)),
+        None,
+        Default::default(),
+    );
+    frame(&mut cx);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    frame(&mut cx);
+    frame(&mut cx);
+    let (_, exit_alpha) = tooltip_quad(&mut cx).expect("fading out");
+    assert!(exit_alpha > 0. && exit_alpha < 1.);
+
+    cx.executor().advance_clock(Duration::from_millis(120));
+    frame(&mut cx);
+    let asked = frame(&mut cx);
+    assert!(
+        tooltip_quad(&mut cx).is_none(),
+        "faded away before grace ends"
+    );
+    assert_eq!(asked, 0);
 }

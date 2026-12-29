@@ -9,7 +9,7 @@ use super::fade::Fade;
 use super::*;
 use gpui_kit::base::TooltipRequest;
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::tooltip::{Tooltip, window_overlay};
+use gpui_kit::component::tooltip::{Tooltip, hide_window_overlay, window_overlay};
 use hive_core::package_lens::Dependency;
 use segments::{Action, PADDING, Segment, Tone, layout, segments};
 use std::cell::RefCell;
@@ -200,18 +200,18 @@ fn point_tooltip(hover: &LensHover, under: Option<&Target>, window: &mut Window,
     if previous == key {
         return;
     }
-    let Some(overlay) = window_overlay(window, cx) else {
-        return;
-    };
     match under {
         Some(target) => {
+            let Some(overlay) = window_overlay(window, cx) else {
+                return;
+            };
             let text = target.tooltip.clone();
             let request = TooltipRequest::new(target.bounds, move |window, cx| {
                 Tooltip::new(text.clone()).build(window, cx)
             });
             overlay.update(cx, |overlay, cx| overlay.request_show(request, window, cx));
         }
-        None => overlay.update(cx, |overlay, cx| overlay.request_hide(window, cx)),
+        None => hide_window_overlay(window, cx),
     }
 }
 
@@ -238,12 +238,9 @@ fn drop_stale_tooltip(
         }
         pointer.tooltip = None;
     }
-    let Some(overlay) = window_overlay(window, cx) else {
-        return;
-    };
     // Not while painting: the overlay re-renders the window it is part of.
     window.defer(cx, move |window, cx| {
-        overlay.update(cx, |overlay, cx| overlay.request_hide(window, cx))
+        hide_window_overlay(window, cx);
     });
 }
 

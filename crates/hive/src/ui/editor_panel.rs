@@ -424,15 +424,6 @@ impl BasePanel for EditorPanel {
     }
 }
 impl Panel for EditorPanel {
-    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
-        (!AppState::get(cx)
-            .store
-            .read(cx)
-            .state
-            .settings
-            .git_panel_open)
-            .then(|| vec![crate::ui::workspace::right_sidebar_toggle()])
-    }
     fn tab_name(&self, cx: &App) -> Option<SharedString> {
         (!self.alone).then(|| self.label(cx))
     }

@@ -31,6 +31,8 @@ pub(crate) struct WindowState {
     pub(crate) tooltip_overlay: Entity<gpui_base::TooltipOverlay>,
     tooltip_hovered_trigger: Option<GlobalElementId>,
     tooltip_trigger_lifetime: std::rc::Weak<()>,
+    tooltip_last_epoch: usize,
+    tooltip_leaving_epoch: Option<usize>,
     /// Bounds of the tooltip trigger last pressed, whose tooltip stays
     /// dismissed until the pointer moves outside them.
     tooltip_pressed_trigger: Option<Bounds<Pixels>>,
@@ -111,6 +113,8 @@ impl WindowState {
                 .new(|_| gpui_base::TooltipOverlay::new().render_with(render_tooltip)),
             tooltip_hovered_trigger: None,
             tooltip_trigger_lifetime: std::rc::Weak::new(),
+            tooltip_last_epoch: 0,
+            tooltip_leaving_epoch: None,
             tooltip_pressed_trigger: None,
             native_menu_overlay: cx.new(|_| FallbackMenuOverlay::new()),
             touch_selection_overlay: cx.new(|cx| WindowTouchSelectionOverlay::new(window, cx)),
@@ -624,14 +628,43 @@ impl WindowState {
             if hovered {
                 state.tooltip_hovered_trigger = Some(trigger.clone());
                 state.tooltip_trigger_lifetime = lifetime;
+                state.tooltip_leaving_epoch = None;
             } else if state.tooltip_hovered_trigger.as_ref() == Some(trigger) {
                 state.tooltip_hovered_trigger = None;
                 state.tooltip_trigger_lifetime = std::rc::Weak::new();
+                state.tooltip_leaving_epoch = Some(state.tooltip_last_epoch);
             } else {
                 return None;
             }
             Some(state.tooltip_overlay.clone())
         })
+    }
+
+    /// Records the active tooltip `epoch` and reports whether its trigger has already been left.
+    ///
+    /// A new `epoch` means a fresh `request_show` arrived (including direct `window_overlay`
+    /// callers), which clears any earlier exit state automatically.
+    pub(crate) fn sync_tooltip_epoch(epoch: usize, window: &Window, cx: &mut App) -> bool {
+        let Some(entity) = Self::entity(window, cx) else {
+            return false;
+        };
+        entity.update(cx, |state, _| {
+            if state.tooltip_last_epoch != epoch {
+                state.tooltip_last_epoch = epoch;
+                state.tooltip_leaving_epoch = None;
+            }
+            state.tooltip_leaving_epoch == Some(epoch)
+        })
+    }
+
+    /// Marks the currently displayed tooltip epoch as leaving so it fades out during the grace
+    /// period. Used by direct `window_overlay` callers alongside `request_hide`.
+    pub(crate) fn mark_tooltip_leaving(window: &Window, cx: &mut App) {
+        if let Some(entity) = Self::entity(window, cx) {
+            entity.update(cx, |state, _| {
+                state.tooltip_leaving_epoch = Some(state.tooltip_last_epoch);
+            });
+        }
     }
 
     fn dismiss_removed_tooltip(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -650,6 +683,7 @@ impl WindowState {
                 }
                 state.tooltip_hovered_trigger = None;
                 state.tooltip_trigger_lifetime = std::rc::Weak::new();
+                state.tooltip_leaving_epoch = None;
                 state
                     .tooltip_overlay
                     .update(cx, |overlay, cx| overlay.hide(cx));

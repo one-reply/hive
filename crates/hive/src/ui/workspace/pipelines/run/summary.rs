@@ -60,15 +60,15 @@ impl RunView {
             w,
             cx,
         );
-        let (toggle_label, toggle_icon) = if self.summary_expanded {
-            ("Hide reports", Lucide::ChevronUp)
+        let toggle_label = if self.summary_expanded {
+            "Hide reports"
         } else {
-            ("Show reports", Lucide::ChevronDown)
+            "Show reports"
         };
         let toggle = button_with_icon(
             "completion-reports",
             toggle_label,
-            toggle_icon,
+            Icon::new(Lucide::ChevronDown).rotate(radians(std::f32::consts::PI * unfolded)),
             ButtonLook::Outline,
             w,
             cx,

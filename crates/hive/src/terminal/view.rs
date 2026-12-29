@@ -10,6 +10,7 @@ use crate::state::terminal_session::{
     AgentPlacement, SessionEvent, SessionStatus, TerminalSession,
 };
 use crate::ui::files_panel::DraggedFiles;
+use crate::ui::floating_card::Card;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, notification::Notification};
 use gpui_kit::component::{Sizable as _, button::Button, menu::ContextMenuExt as _, v_flex};
@@ -66,8 +67,8 @@ pub struct TerminalView {
     marked_text: Option<String>,
     /// Keys this terminal saw go down and not yet up; see `keyboard`.
     held_keys: Vec<String>,
-    /// The find bar, while it is open; see `search`.
-    search: Option<search::Search>,
+    /// The find bar, while it is open or fading out; see `search`.
+    search: Card<search::Search>,
     /// The name the user gave this pane; it stays when the pane's session is replaced.
     pub(crate) label: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
@@ -181,7 +182,7 @@ impl TerminalView {
             link_hover: link::LinkHover::default(),
             marked_text: None,
             held_keys: Vec::new(),
-            search: None,
+            search: Card::default(),
             label: None,
             _subscriptions: subscriptions,
         }

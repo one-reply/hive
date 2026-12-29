@@ -143,11 +143,19 @@ impl Workspace {
                     }))
                     .panel_toggle(pipelines, &bottom, cx),
             )
-            .child(right_sidebar_toggle().small().panel_toggle(
-                self.git_open && !pipelines,
-                &right,
-                cx,
-            ));
+            .child(
+                Button::new("toggle-right-sidebar")
+                    .cursor_pointer()
+                    .small()
+                    .icon(Lucide::PanelRight)
+                    .tooltip_with_action(
+                        "Toggle right sidebar",
+                        &ToggleGitPanel,
+                        Some(keymap::CONTEXT),
+                    )
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleGitPanel), cx))
+                    .panel_toggle(self.git_open && !pipelines, &right, cx),
+            );
         self.animate_title_inset(
             TitleBar::new()
                 .h(TITLE_BAR_HEIGHT)

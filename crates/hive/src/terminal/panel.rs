@@ -22,7 +22,7 @@ use crate::app::AppState;
 use crate::ui::agent_status;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::keymap;
-use crate::ui::workspace::{OpenHistory, right_sidebar_toggle};
+use crate::ui::workspace::OpenHistory;
 use hive_core::agent::AgentStatus;
 use hive_core::host::Host;
 
@@ -549,15 +549,6 @@ impl Panel for TerminalPanel {
                     )
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenHistory), cx)),
             );
-        }
-        if !AppState::get(cx)
-            .store
-            .read(cx)
-            .state
-            .settings
-            .git_panel_open
-        {
-            buttons.push(right_sidebar_toggle());
         }
         Some(buttons)
     }
