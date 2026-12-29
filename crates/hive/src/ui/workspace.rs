@@ -11,9 +11,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{DockArea, DockPlacement, PanelId, panel_handle};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, InteractiveElementExt as _, Sizable as _, TitleBar, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::host::Host;
@@ -48,11 +46,9 @@ mod persistence;
 mod pipelines;
 mod project_center;
 mod right_tab;
-mod session_strip;
-mod title;
-pub(crate) use session_strip::new_agent_menu;
 pub(crate) mod switcher;
 mod tab_keys;
+mod title;
 
 use crate::state::store::SaveError;
 pub(crate) use git::right_sidebar_toggle;
@@ -88,7 +84,6 @@ pub struct Workspace {
     sidebar: Entity<Sidebar>,
     sidebar_focus: FocusHandle,
     inspector_focus: FocusHandle,
-    session_strip: Entity<session_strip::SessionStrip>,
     sidebar_open: bool,
     drawers_moving: bool,
     /// Live width while dragging; written to the `Store` once the drag ends.
@@ -399,7 +394,6 @@ impl Workspace {
             sidebar: cx.new(Sidebar::new),
             sidebar_focus: cx.focus_handle(),
             inspector_focus: cx.focus_handle(),
-            session_strip: cx.new(session_strip::SessionStrip::new),
             sidebar_open: true,
             drawers_moving: false,
             sidebar_width,
@@ -763,10 +757,11 @@ impl Render for Workspace {
         let overlay = self.pipeline_overlay(window, cx);
         let covered = overlay.as_ref().is_some_and(|(covered, _)| *covered);
         let mut content = h_flex()
-            .min_h_0()
-            .w_full()
             .flex_1()
             .min_w_0()
+            .h_full()
+            .mr(WORKSPACE_MARGIN)
+            .when(!open, |el| el.ml(WORKSPACE_MARGIN))
             .when(!covered, |el| el.child(center_el))
             .when(!covered && right > 0., |el| {
                 el.child(self.render_right_sidebar(right, window, cx))
@@ -782,16 +777,7 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .child(left_el)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pr(WORKSPACE_MARGIN)
-                    .when(!open, |el| el.pl(WORKSPACE_MARGIN))
-                    .child(self.session_strip.clone())
-                    .child(frame::workspace_frame(content, window, cx)),
-            )
+            .child(frame::workspace_frame(content, window, cx))
             .when(open && left >= 1., |el| {
                 el.child(self.render_sidebar_resize_handle(cx))
             });

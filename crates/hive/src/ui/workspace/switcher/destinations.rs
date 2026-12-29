@@ -456,13 +456,14 @@ mod tests {
     }
 
     #[test]
-    fn both_switchers_use_the_session_strips_pane_numbers() {
+    fn both_switchers_number_panes_in_creation_order() {
         let project = project(Vec::new());
-        let agents = [session(2, None), session(1, None)];
+        let agents = [session(9, None), session(4, None)];
         let section = project_section(0, &project, |_| false, |_| &agents, |_| false);
-        for (row, session) in section.rows[1..].iter().zip(agents.iter().rev()) {
+        for (index, session) in agents.iter().rev().enumerate() {
+            let row = &section.rows[index + 1];
             assert_eq!(row.target, Target::Session(session.session));
-            let name = session.display_name(&agents);
+            let name = format!("Claude Code #{}", index + 1);
             assert!(matches!(&row.look, Look::Agent { title, .. } if title.as_ref() == name));
             assert!(row.label.contains(&name));
             let attention = Attention::new(&project, None, session, &agents);

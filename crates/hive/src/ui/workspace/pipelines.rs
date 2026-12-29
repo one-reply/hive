@@ -90,13 +90,6 @@ impl PipelinePanel {
             _subscriptions: subscriptions,
         }
     }
-    pub(super) fn active_session(&self, cx: &App) -> Option<EntityId> {
-        match &self.screen {
-            Screen::Run(run) => run.read(cx).active_session(cx),
-            _ => None,
-        }
-    }
-
     fn history_list() -> ListState {
         ListState::new(0, ListAlignment::Top, library::HISTORY_OVERDRAW)
     }

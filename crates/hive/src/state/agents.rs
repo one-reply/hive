@@ -82,7 +82,7 @@ impl AgentSession {
         }
     }
 
-    /// Keep pane numbers identical in the session strip and the review recipient picker.
+    /// Keep pane numbers identical in the switchers and the review recipient picker.
     pub(crate) fn display_name(&self, peers: &[Self]) -> String {
         fn pane(s: &AgentSession) -> &str {
             s.name.as_deref().map(str::trim).unwrap_or_default()

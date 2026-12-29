@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -430,10 +431,6 @@ impl TerminalPanel {
         cx.defer(move |cx| git.update(cx, |g, cx| g.activate_path(&host, &path, cx)));
     }
 
-    /// Let Workspace own new tabs so close tracking includes every terminal.
-    fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.dispatch_action(Box::new(NewTerminal), cx);
-    }
 }
 
 impl EventEmitter<PanelEvent> for TerminalPanel {}
@@ -497,15 +494,30 @@ impl Panel for TerminalPanel {
             })
     }
 
-    /// "+" and the split buttons; the right-sidebar toggle joins them while that sidebar is
-    /// closed, so it keeps its place in the window's top-right corner.
-    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
-        let mut buttons = vec![
+    fn title_suffix(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let focus = self.focus_handle(cx);
+        Some(
             Button::new("terminal-new")
                 .cursor_pointer()
+                .xsmall()
+                .ghost()
+                .tab_stop(false)
                 .icon(IconName::Plus)
-                .tooltip("New terminal tab")
-                .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx))),
+                .tooltip("New tab")
+                .accessibility_label("New tab")
+                .dropdown_menu(move |menu, window, cx| {
+                    let menu = menu.action_context(focus.clone()).menu_with_icon(
+                        "Terminal",
+                        Lucide::Terminal,
+                        Box::new(NewTerminal),
+                    );
+                    crate::ui::new_tab::agents(menu, window, cx)
+                }),
+        )
+    }
+
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let mut buttons = vec![
             Button::new("terminal-split-right")
                 .cursor_pointer()
                 .icon(Lucide::SquareSplitHorizontal)

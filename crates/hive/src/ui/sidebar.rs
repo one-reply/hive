@@ -731,7 +731,7 @@ impl Render for Sidebar {
                         .w_full()
                         .icon(Lucide::Plus)
                         .label("New agent")
-                        .dropdown_menu(crate::ui::workspace::new_agent_menu),
+                        .dropdown_menu(crate::ui::new_tab::agents),
                 ),
             )
     }
