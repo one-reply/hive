@@ -102,7 +102,7 @@ impl Workspace {
                         &ShowAttention,
                         Some(keymap::CONTEXT),
                     )
-                    .when(!compact, |button| button.label("Needs attention"))
+                    .accessibility_label("Needs attention")
                     .when(count > 0, |button| {
                         button.child(
                             div()
