@@ -7,14 +7,10 @@ use gpui_kit::component::{
     Icon,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
-    tab::{Tab, TabBar},
 };
 
 #[cfg(test)]
 mod tests;
-
-/// Room between a mode's icon and its name.
-const MODE_ICON_GAP: Pixels = px(6.);
 
 pub(super) fn input(
     mode: SearchMode,
@@ -126,51 +122,26 @@ impl FilesPanel {
     }
 
     /// `Files | Content`: what the field searches.
-    pub(super) fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = self.files.read(cx).search_mode();
-        let theme = cx.theme();
-        let (accent, idle) = (theme.foreground, theme.muted_foreground);
-        // The chosen mode reads at a glance: its icon takes the accent, the other mode recedes.
-        let tab = |icon: Lucide, label: &'static str, shown: SearchMode| {
-            let selected = mode == shown;
-            Tab::new()
-                .aria_label(label)
-                .flex_1()
-                .cursor_pointer()
-                .child(
-                    h_flex()
-                        .gap(MODE_ICON_GAP)
-                        .when(!selected, |content| content.text_color(idle))
-                        .when(selected, |content| content.font_weight(FontWeight::MEDIUM))
-                        .child(
-                            Icon::new(icon)
-                                .small()
-                                .when(selected, |icon| icon.text_color(accent)),
-                        )
-                        .child(label),
-                )
-        };
-        div().px_2().pb_2().child(
-            TabBar::new("files-search-mode")
-                .segmented()
-                .w_full()
-                .selected_index(match mode {
-                    SearchMode::Names => 0,
-                    SearchMode::Content => 1,
-                })
-                .child(tab(Lucide::Files, "Files", SearchMode::Names))
-                .child(tab(Lucide::TextSearch, "Content", SearchMode::Content))
-                .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                    let mode = if *ix == 0 {
-                        SearchMode::Names
-                    } else {
-                        SearchMode::Content
-                    };
+    pub(super) fn mode_switch(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let panel = cx.entity();
+        crate::ui::segmented::icon_segmented(
+            "files-search-mode",
+            [
+                (SearchMode::Names, Lucide::Files, "Files"),
+                (SearchMode::Content, Lucide::TextSearch, "Content"),
+            ],
+            self.files.read(cx).search_mode(),
+            move |mode, window, cx| {
+                panel.update(cx, |this, cx| {
                     this.files
                         .update(cx, |files, cx| files.set_search_mode(mode, cx));
                     this.focus_search(window, cx);
-                })),
+                });
+            },
+            window,
+            cx,
         )
+        .debug_selector(|| "files-search-mode".into())
     }
 
     pub(super) fn search_field(

@@ -301,15 +301,6 @@ impl Render for FilesPanel {
         let state = files.read(cx);
         let tree = self.tree.clone();
         let target = state.target().cloned();
-        let title = target
-            .as_ref()
-            .and_then(|t| t.path.file_name())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Files".into());
-        let full_path = target
-            .as_ref()
-            .map(|t| t.path.display().to_string())
-            .unwrap_or_default();
         let settings = state.settings.clone();
         let content_mode = state.search_mode() == SearchMode::Content;
         let picker = state.destination_for().is_some();
@@ -402,34 +393,24 @@ impl Render for FilesPanel {
             }))
             .child(
                 h_flex()
-                    .px_2()
-                    .py_1()
+                    .pr_2()
                     .gap_1()
                     .min_w_0()
                     .child(
-                        gpui_kit::component::Icon::new(Lucide::GitBranch)
-                            .small()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .id("files-root-label")
+                        h_flex()
+                            .id("files-root-drop")
+                            .p_2()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(rems(LABEL_SIZE / 16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(full_path.clone()).build(window, cx)
-                            })
+                            .self_stretch()
                             .can_drop(move |value, _, _| {
                                 pasting::accepts_drop(value, root_target.as_ref(), Path::new(""))
                             })
                             .drag_over::<moving::DraggedFiles>(|style, _, _, cx| {
                                 style.bg(cx.theme().drop_target)
                             })
-                            .when(local, |label| {
-                                label.drag_over::<ExternalPaths>(|style, _, _, cx| {
+                            .when(local, |area| {
+                                area.drag_over::<ExternalPaths>(|style, _, _, cx| {
                                     style.bg(cx.theme().drop_target)
                                 })
                             })
@@ -443,7 +424,7 @@ impl Render for FilesPanel {
                                     p.paste(PathBuf::new(), paths.paths().to_vec(), window, cx)
                                 })
                             })
-                            .child(title),
+                            .when(!picker, |area| area.child(self.mode_switch(window, cx))),
                     )
                     .child(
                         Button::new("files-refresh")
@@ -588,7 +569,6 @@ impl Render for FilesPanel {
                             }),
                     ),
             )
-            .when(!picker, |body| body.child(self.mode_switch(cx)))
             .child(self.search_field(available, window, cx))
             .when(content_mode && target.is_some(), |body| {
                 body.child(self.replace_field(available, window, cx))
