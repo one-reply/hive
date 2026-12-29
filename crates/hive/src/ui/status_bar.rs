@@ -222,8 +222,11 @@ fn level_ramp(position: f32, [ok, warning, critical]: [Hsla; 3]) -> Hsla {
     }
 }
 
-/// Logo and a bar of what is left of the limit that will stop work first; the provider's name
-/// and every window show on hover.
+fn remaining_label(limit: &UsageWindow) -> String {
+    format!("{:.0}%", limit.remaining_percent())
+}
+
+/// Show the binding limit in the bar and all windows on hover.
 fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut App) -> AnyElement {
     let binding = provider.binding_window();
     let summary = if let Some(binding) = binding {
@@ -280,11 +283,7 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
                 })
                 .child(summary)
                 .when_some(binding.filter(|_| detailed), |row, usage| {
-                    row.child(
-                        div()
-                            .text_xs()
-                            .child(format!("{}%", usage.remaining_percent())),
-                    )
+                    row.child(div().text_xs().child(remaining_label(usage)))
                 }),
         );
     let provider = provider.clone();
@@ -363,7 +362,7 @@ fn window_details(ix: usize, limit: &UsageWindow, window: &mut Window, cx: &mut 
             h_flex()
                 .justify_between()
                 .child(div().font_weight(FontWeight::MEDIUM).child(limit.label))
-                .child(format!("{:.0}% left", limit.remaining_percent())),
+                .child(format!("{} left", remaining_label(limit))),
         )
         .child(
             Progress::new(("usage-card-bar", ix))
@@ -525,6 +524,21 @@ mod tests {
         keychain::CredentialError,
         usage::{Provider, UsageError, UsageWindow, Vendor},
     };
+
+    #[test]
+    fn fractional_usage_has_a_whole_percent_label() {
+        let label = |percent| {
+            super::remaining_label(&UsageWindow {
+                label: "5h",
+                percent,
+                resets_at: None,
+            })
+        };
+        assert_eq!(label(52.673861384391785), "47%");
+        assert_eq!(label(52.1), "48%");
+        assert_eq!(label(0.), "100%");
+        assert_eq!(label(100.), "0%");
+    }
 
     #[test]
     fn unavailable_limits_never_show_cached_usage() {
