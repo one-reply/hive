@@ -152,15 +152,18 @@ impl Workspace {
         let entered = entering("right-sidebar-tab", selected_files, window, cx);
         let git_absent = AppState::get(cx).git.read(cx).has_no_repository();
         let width = self.git_width;
-        let tab = |label: &'static str, icon: Lucide, choice, enabled: bool| {
-            Tab::new()
-                .prefix(h_flex().pl_2().child(Icon::new(icon).small()))
-                .label(label)
-                .cursor_pointer()
-                .disabled(!enabled)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, _, cx| this.choose_right_tab(choice, cx)))
-        };
+        let tab =
+            |label: &'static str, icon: Lucide, choice, enabled: bool| {
+                Tab::new()
+                    .prefix(h_flex().relative().left_2().child(Icon::new(icon).small()))
+                    .label(label)
+                    .cursor_pointer()
+                    .disabled(!enabled)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_right_tab(choice, window, cx)
+                    }))
+            };
         let header = h_flex()
             .id("right-sidebar-header")
             .h(TAB_BAR_HEIGHT)

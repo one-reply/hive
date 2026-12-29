@@ -886,7 +886,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &ShowGitPanel, window, cx| {
                 this.restore_dock(window, cx);
-                this.show_right_tab(RightTab::Git, cx);
+                this.show_right_tab(RightTab::Git, window, cx);
                 this.git_panel
                     .update(cx, |panel, cx| panel.focus_changes(window, cx));
             }))
@@ -896,7 +896,7 @@ impl Render for Workspace {
                     cx.listener(
                         |this, command: &crate::ui::git_panel::Command, window, cx| {
                             this.restore_dock(window, cx);
-                            this.show_right_tab(RightTab::Git, cx);
+                            this.show_right_tab(RightTab::Git, window, cx);
                             let command = *command;
                             this.git_panel
                                 .update(cx, |panel, cx| panel.run_command(command, window, cx));
@@ -909,7 +909,7 @@ impl Render for Workspace {
                 // Show Files means the tree, as Explorer does: leave content search behind.
                 let files = this.files_panel.read(cx).files.clone();
                 files.update(cx, |files, cx| files.set_search_mode(SearchMode::Names, cx));
-                this.show_right_tab(RightTab::Files, cx)
+                this.show_right_tab(RightTab::Files, window, cx)
             }))
             .bg(bg)
             .text_color(cx.theme().foreground)

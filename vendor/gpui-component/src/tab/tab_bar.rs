@@ -200,20 +200,11 @@ impl TabBar {
     /// with the indicator slide.
     fn render_indicator(
         &self,
-        bounds_rc: &Option<Rc<RefCell<TabIndicatorBounds>>>,
+        bounds: &RefCell<TabIndicatorBounds>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<(AnyElement, u64)> {
-        let has_indicator = matches!(
-            self.variant,
-            TabVariant::Segmented | TabVariant::Pill | TabVariant::Underline
-        );
-        let num_tabs = self.children.len();
-        let selected_ix = self.selected_index.unwrap_or(usize::MAX);
-
-        if !(has_indicator && num_tabs > 0 && selected_ix < num_tabs) {
-            return None;
-        }
+        let selected_ix = self.selected_index.filter(|&ix| ix < self.children.len())?;
 
         let prev_key = format!("{}-tab-prev", self.id);
         let anim_key = format!("{}-tab-anim", self.id);
@@ -229,12 +220,10 @@ impl TabBar {
             initialized.update(cx, |v, _| *v = true);
         }
 
-        self.update_anim_params(selected_ix, bounds_rc, &prev_selected, &anim_params, cx);
+        self.update_anim_params(selected_ix, bounds, &prev_selected, &anim_params, cx);
 
         let (to_left, to_width, epoch) = *anim_params.read(cx);
-        if let Some(rc) = bounds_rc {
-            rc.borrow_mut().placed = (to_left, to_width);
-        }
+        bounds.borrow_mut().placed = (to_left, to_width);
         if to_width <= px(0.) {
             return None;
         }
@@ -271,6 +260,9 @@ impl TabBar {
             .left(left)
             .w(width)
             .map(|el| match variant {
+                TabVariant::Tab => el
+                    .bg(cx.theme().tokens.tab_active)
+                    .rounded(cx.theme().radius),
                 TabVariant::Segmented => el.flex().items_center().child(
                     div()
                         .w_full()
@@ -303,18 +295,13 @@ impl TabBar {
     fn update_anim_params(
         &self,
         selected_ix: usize,
-        bounds_rc: &Option<Rc<RefCell<TabIndicatorBounds>>>,
+        bounds: &RefCell<TabIndicatorBounds>,
         prev_selected: &gpui::Entity<usize>,
         anim_params: &gpui::Entity<(Pixels, Pixels, u64)>,
         cx: &mut App,
     ) {
-        let rc = match bounds_rc {
-            Some(rc) => rc,
-            None => return,
-        };
-
         let prev_ix = *prev_selected.read(cx);
-        let bounds = rc.borrow();
+        let bounds = bounds.borrow();
         let container = bounds.container;
 
         if container.size.width == px(0.) {
@@ -434,10 +421,15 @@ impl RenderOnce for TabBar {
             _ => px(0.),
         };
 
-        let has_indicator = matches!(
-            self.variant,
-            TabVariant::Segmented | TabVariant::Pill | TabVariant::Underline
-        );
+        let has_indicator = match self.variant {
+            // The dock selects individual tabs and fades their fills itself.
+            TabVariant::Tab => self
+                .selected_index
+                .and_then(|ix| self.children.get(ix))
+                .is_some_and(|tab| !tab.disabled),
+            TabVariant::Segmented | TabVariant::Pill | TabVariant::Underline => true,
+            _ => false,
+        };
         let num_tabs = self.children.len();
 
         // Bounds tracking for tab indicator animation.
@@ -479,7 +471,9 @@ impl RenderOnce for TabBar {
         reveal.advance(window, cx);
 
         let padding_x = paddings.left;
-        let indicator = self.render_indicator(&bounds_rc, window, cx);
+        let indicator = bounds_rc
+            .as_deref()
+            .and_then(|bounds| self.render_indicator(bounds, window, cx));
         let indicator_epoch = indicator.as_ref().map(|(_, epoch)| *epoch).unwrap_or(0);
         let mut indicator_element = indicator.map(|(el, _)| el);
         let indicator_ready = indicator_element.is_some();

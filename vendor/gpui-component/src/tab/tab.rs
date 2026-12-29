@@ -790,8 +790,9 @@ impl RenderOnce for Tab {
         // full-strength indicator color.
         let suppress_active_visual =
             self.selected && !self.disabled && self.indicator_active && self.indicator_ready;
-        // Pill paints its active state via the outer `bg`.
-        let selected_outer_bg = if suppress_active_visual && self.variant == TabVariant::Pill {
+        let selected_outer_bg = if suppress_active_visual
+            && matches!(self.variant, TabVariant::Tab | TabVariant::Pill)
+        {
             cx.theme().transparent.into()
         } else {
             selected_style.bg
