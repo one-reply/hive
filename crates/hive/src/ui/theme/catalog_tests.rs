@@ -136,12 +136,21 @@ fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
     assert!(named("Hive Dark").is_none());
     let mut theme = Theme::default();
     theme.apply_config(&Rc::new(carbon.config.clone()));
+    // Menus and commands highlight with accent, searchable lists use list_active.
+    for selected in [theme.accent, theme.list_active] {
+        assert!(contrast(theme.popover, selected) >= 1.18);
+        assert!(contrast(theme.list_hover, selected) >= 1.08);
+    }
+    assert!(contrast(theme.accent_foreground, theme.accent) >= 4.5);
     let style = &theme.highlight_theme.style;
     for background in [
         theme.title_bar,
         theme.sidebar,
         theme.background,
         theme.secondary,
+        theme.popover,
+        theme.accent,
+        theme.list_hover,
         theme.list_active,
         theme.tab_active,
         style.editor_active_line.unwrap(),
