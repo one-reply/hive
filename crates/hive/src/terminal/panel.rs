@@ -430,7 +430,6 @@ impl TerminalPanel {
         let git = AppState::get(cx).git.clone();
         cx.defer(move |cx| git.update(cx, |g, cx| g.activate_path(&host, &path, cx)));
     }
-
 }
 
 impl EventEmitter<PanelEvent> for TerminalPanel {}
