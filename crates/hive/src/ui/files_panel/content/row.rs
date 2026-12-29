@@ -2,11 +2,11 @@
 //! so the panel reads the same in both search modes.
 use super::super::{
     ICON_SIZE, LABEL_SIZE, META_SIZE, icons,
-    row::{CHEVRON_DURATION, CHEVRON_OPEN},
+    row::{CHEVRON_DURATION, CHEVRON_OPEN, row_fills},
 };
 use super::*;
 use crate::ui::hover::SmoothHoverBg as _;
-use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY, match_highlight};
+use crate::ui::theme::match_highlight;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use hive_core::{files::content_search::LineMatch, settings::FilesSettings};
@@ -154,18 +154,9 @@ fn shell(
     cx: &mut App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (sidebar, foreground) = (theme.sidebar, theme.foreground);
+    let foreground = theme.foreground;
     let font = theme.font_family.clone();
-    let background = if selected {
-        sidebar.blend(foreground.opacity(SELECTED_BACKGROUND_OPACITY))
-    } else {
-        sidebar
-    };
-    let hovered = if selected {
-        background
-    } else {
-        background.blend(foreground.opacity(0.06))
-    };
+    let (background, hovered) = row_fills(selected, cx);
     let hover = Hover::new(key.clone(), window, cx);
     h_flex()
         .id(key)
@@ -175,13 +166,7 @@ fn shell(
         .gap(rems(6. / 16.))
         .pl(rems(indent / 16.))
         .pr_2()
-        .rounded_sm()
-        .border_1()
-        .border_color(if selected {
-            sidebar.blend(foreground.opacity(SELECTED_BORDER_OPACITY))
-        } else {
-            background
-        })
+        .rounded_md()
         .font_family(font)
         .text_size(rems(settings.font_size() / 16.))
         .text_color(foreground)

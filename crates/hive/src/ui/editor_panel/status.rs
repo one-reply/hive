@@ -12,7 +12,6 @@ use lsp_types::{Diagnostic, DiagnosticSeverity};
 const SEVERITY_ICON_SIZE: Rems = rems(12. / 16.);
 /// Shorter than the status bar's icons, like its own group dividers.
 const SPLIT_DIVIDER_HEIGHT: Pixels = px(12.);
-const SPLIT_BORDER_OPACITY: f32 = 0.65;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct DiagnosticCounts {
@@ -316,7 +315,6 @@ fn changes_button(
         }
     };
     let main_hover = Hover::new("file-changes", window, cx);
-    let border = cx.theme().border.opacity(SPLIT_BORDER_OPACITY);
     let main = Button::new("file-changes")
         .xsmall()
         .cursor_pointer()
@@ -337,9 +335,14 @@ fn changes_button(
     }
     let sources_hover = Hover::new("file-sources", window, cx);
     split
-        .border_1()
-        .border_color(border)
-        .child(div().flex_none().w_px().h(SPLIT_DIVIDER_HEIGHT).bg(border))
+        .bg(cx.theme().button)
+        .child(
+            div()
+                .flex_none()
+                .w_px()
+                .h(SPLIT_DIVIDER_HEIGHT)
+                .bg(cx.theme().border),
+        )
         .child(
             Button::new("file-sources")
                 .xsmall()

@@ -199,7 +199,7 @@ impl Sidebar {
             .when(sessions.len() > 1, |row| {
                 row.child(
                     div()
-                        .text_size(BADGE_TEXT)
+                        .text_size(META_TEXT)
                         .text_color(muted)
                         .child(sessions.len().to_string()),
                 )
@@ -264,17 +264,24 @@ fn render_session(
         .when_some(session.name.clone(), |row, name| {
             row.child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(name),
             )
         })
         .child(div().flex_none().child(session.kind.name()))
-        .child(div().text_color(muted).child(if session.reported {
-            session.status.label().to_owned()
-        } else {
-            format!("{} · estimated", session.status_label())
-        }))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(muted)
+                .child(if session.reported {
+                    session.status.label().to_owned()
+                } else {
+                    format!("{} · estimated", session.status_label())
+                }),
+        )
         .when_some(session.title.clone(), |row, title| {
             row.child(
                 div()

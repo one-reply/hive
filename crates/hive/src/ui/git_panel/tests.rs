@@ -113,6 +113,31 @@ fn all_three_sections_fit_the_narrow_sidebar_with_a_change_count(cx: &mut TestAp
     });
 }
 
+#[gpui::test]
+fn a_long_compare_base_uses_the_sidebar_width_without_overflow(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+    };
+    struct NarrowCompare(Entity<GitPanel>);
+    impl Render for NarrowCompare {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let compare = self.0.update(cx, |panel, cx| panel.compare(window, cx));
+            div().w(px(280.)).child(compare)
+        }
+    }
+
+    let (git, panel, cx) = open(None, cx);
+    git.update(cx, |git, _| {
+        git.base = Some("refs/heads/feature/very-long-branch-name-for-compare-view".into());
+    });
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| NarrowCompare(panel));
+        window.draw(cx).clear(cx);
+    });
+    let picker = cx.debug_bounds("compare-base").unwrap();
+    assert_eq!(picker.size.width, px(280.));
+}
+
 /// Makes `target` the worktree `git` shows, as following the project selection does.
 fn show(git: &Entity<Git>, target: &Target, cx: &mut VisualTestContext) {
     git.update(cx, |git, cx| {

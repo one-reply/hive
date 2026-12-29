@@ -154,11 +154,7 @@ impl EditorPanel {
             .occlude()
             .w(WIDTH)
             .h(HEIGHT)
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .shadow_md()
+            .popover_style(cx)
             .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {

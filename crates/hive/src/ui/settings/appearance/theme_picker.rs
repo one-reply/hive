@@ -14,12 +14,10 @@ use crate::ui::theme::catalog::{self, Definition};
 /// Three cards share a row; below this width each they wrap instead.
 const CARD_MIN_WIDTH: Rems = rems(9.);
 const PREVIEW_HEIGHT: Rems = rems(5.25);
-const CARD_RADIUS: Pixels = px(10.);
-const PREVIEW_RADIUS: Pixels = px(6.);
+const CARD_RADIUS: Pixels = px(12.);
+const PREVIEW_RADIUS: Pixels = px(9.);
 const SAMPLE_SIZE: Rems = rems(0.65);
 const SELECTED_EDGE: f32 = 0.45;
-const SELECTED_OPACITY: f32 = 0.035;
-const HOVER_OPACITY: f32 = 0.065;
 const FOCUS_OPACITY: f32 = 0.12;
 const PREVIEW_BORDER_OPACITY: f32 = 0.12;
 
@@ -127,7 +125,7 @@ fn swatch(
                 .text_xs()
                 .text_color(if selected { fg } else { theme.muted_foreground })
                 .font_weight(if selected {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
@@ -142,11 +140,7 @@ fn swatch(
         )
         // Enter and Space on the focused card arrive as this click too.
         .on_click(move |_, _, cx| select(cx))
-        .hover_bg(
-            &hover,
-            fg.opacity(if selected { SELECTED_OPACITY } else { 0. }),
-            fg.opacity(HOVER_OPACITY),
-        )
+        .hover_bg(&hover, theme.transparent, theme.button)
 }
 
 fn preview(definition: &Definition, selected: bool, cx: &App) -> Div {

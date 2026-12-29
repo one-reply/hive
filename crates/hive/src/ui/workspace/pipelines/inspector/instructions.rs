@@ -301,6 +301,7 @@ impl TemplateEditor {
         let prompt = self.inspector.instruction.read(cx).value();
         let empty = prompt.is_empty();
         let hover = Hover::new("stage-prompt-preview", w, cx);
+        let focus = cx.theme().ring;
         // The text itself opens the editor: the pencil is easy to miss in a narrow panel.
         let preview = div()
             .id("stage-prompt-preview")
@@ -313,9 +314,10 @@ impl TemplateEditor {
             .tab_index(0)
             .px_3()
             .py_2()
-            .rounded_md()
+            .rounded(cx.theme().radius_lg)
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(transparent_black())
+            .focus_visible(move |s| s.border_color(focus))
             .cursor_pointer()
             .text_sm()
             .when(empty, |el| el.italic())
@@ -341,7 +343,7 @@ impl TemplateEditor {
                 .focus(w, cx);
             cx.notify()
         })
-        .hover_bg(&hover, cx.theme().transparent, cx.theme().muted)
+        .hover_bg(&hover, cx.theme().button, cx.theme().button_hover)
         .into_any_element()
     }
 }

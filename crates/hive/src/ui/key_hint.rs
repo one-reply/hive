@@ -25,6 +25,11 @@ pub(crate) fn label(keystroke: &Keystroke) -> String {
 
 /// `keystroke` as a key chip.
 pub(crate) fn render(keystroke: &Keystroke, cx: &App) -> Div {
+    chip(label(keystroke), cx)
+}
+
+/// Search results already hold a formatted shortcut.
+pub(crate) fn chip(label: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .flex_shrink_0()
@@ -32,12 +37,15 @@ pub(crate) fn render(keystroke: &Keystroke, cx: &App) -> Div {
         .px_1()
         .min_w_5()
         .rounded(theme.radius / 2.)
-        .bg(theme.tokens.muted)
-        .text_color(theme.muted_foreground)
+        .bg(theme.button)
+        .text_color(super::theme::readable(
+            theme.muted_foreground,
+            theme.popover.blend(theme.button),
+        ))
         .text_xs()
         .text_center()
         .line_height(relative(1.))
-        .child(label(keystroke))
+        .child(label.into())
 }
 
 /// The chip of the binding `action` has in `context`, if it has one.

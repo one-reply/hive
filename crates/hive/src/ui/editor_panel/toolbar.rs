@@ -4,9 +4,7 @@
 //! Git changes) is in the status bar (`status`); Prepare agent draft is in the editor's
 //! context menu.
 use super::*;
-
-const SEGMENT_GAP: Pixels = px(2.);
-const SEGMENT_TRACK_PADDING: Pixels = px(2.);
+use crate::ui::segmented::{SEGMENT_RADIUS, segment_track};
 
 /// `None` when there is nothing to put in the bar: the breadcrumbs are off and the file has
 /// no controls of its own.
@@ -83,16 +81,7 @@ fn preview_mode_switch(
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
 ) -> Div {
-    let theme = cx.theme();
-    let track = h_flex()
-        .flex_none()
-        .items_center()
-        .gap(SEGMENT_GAP)
-        .p(SEGMENT_TRACK_PADDING)
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted);
+    let track = segment_track(cx).flex_none();
 
     [PreviewMode::Preview, PreviewMode::Code]
         .into_iter()
@@ -106,7 +95,8 @@ fn preview_mode_switch(
             let hover = Hover::new(id, window, cx).enabled(enabled);
             track.child(
                 Button::new(id)
-                    .xsmall()
+                    .small()
+                    .rounded(SEGMENT_RADIUS)
                     .cursor_pointer()
                     .label(label)
                     .selected(selected)

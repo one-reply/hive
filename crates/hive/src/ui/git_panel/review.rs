@@ -30,15 +30,14 @@ impl GitPanel {
         let files = state.files.clone();
         let muted = cx.theme().muted_foreground;
         let mut content = v_flex().gap_1().child(
-            h_flex()
-                .mt_3()
-                .px_1()
-                .gap_2()
-                .items_center()
+            v_flex()
+                .mt_2()
+                .gap_1()
+                .min_w_0()
                 .child(
                     Button::new("compare-base")
                         .cursor_pointer()
-                        .xsmall()
+                        .w_full()
                         .min_w_0()
                         .icon(Lucide::GitCompareArrows)
                         .label(base.as_deref().map_or_else(
@@ -50,14 +49,15 @@ impl GitPanel {
                         .on_click(cx.listener(|this, _, window, cx| {
                             git_controls::branches(this.git.clone(), true, window, cx)
                         }))
-                        .smooth_hover(ButtonLook::Outline, &base_hover, cx),
+                        .smooth_hover(ButtonLook::Outline, &base_hover, cx)
+                        .debug_selector(|| "compare-base".into()),
                 )
                 .child(
                     div()
                         .flex_shrink_0()
                         .text_size(META_TEXT)
                         .text_color(muted)
-                        .child("→ HEAD · commits only"),
+                        .child("Base → HEAD · commits only"),
                 ),
         );
         if let Some(base) = base.clone() {
@@ -241,7 +241,6 @@ impl GitPanel {
                 h_flex().justify_center().py_2().child(
                     Button::new("history-more")
                         .cursor_pointer()
-                        .xsmall()
                         .label("Load 50 more")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.git.update(cx, |g, cx| g.load_review(true, cx))

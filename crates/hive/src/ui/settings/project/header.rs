@@ -17,8 +17,6 @@ impl ProjectPage {
             .items_center()
             .justify_center()
             .rounded(TILE_RADIUS)
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.group_box)
             .child(project_badge::render(
                 &snapshot.identity,
@@ -55,16 +53,20 @@ impl ProjectPage {
     }
 }
 
-/// A small outlined label, for what a project is and where it lives.
+/// What a project is and where it lives.
 fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .px_1p5()
         .rounded_md()
-        .border_1()
-        .border_color(theme.border)
+        .bg(theme.button)
+        .min_w_0()
+        .truncate()
         .text_xs()
-        .text_color(theme.muted_foreground)
+        .text_color(crate::ui::theme::readable(
+            theme.muted_foreground,
+            theme.background.blend(theme.button),
+        ))
         .child(text.into())
 }
 

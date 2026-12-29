@@ -5,6 +5,11 @@ use crate::ui::{agent_logo, hover::SmoothHoverBg as _};
 use gpui_kit::component::{menu::ContextMenuExt as _, tooltip::Tooltip};
 use hive_core::agent::AgentKind;
 
+/// Keep the canvas grid and connecting lines behind the card when a palette uses a translucent hover.
+fn raised_hover(cx: &App) -> Hsla {
+    cx.theme().tab_active.blend(cx.theme().button_hover)
+}
+
 /// What a stage card shows. The canvas and the card under the pointer draw it the same way.
 #[derive(Clone)]
 pub(super) struct Face {
@@ -38,7 +43,7 @@ impl Face {
     /// The role tile and the two lines of text, for a row the caller sizes and frames.
     pub(super) fn content(&self, selected: bool, cx: &App) -> [AnyElement; 2] {
         let color = if selected {
-            cx.theme().warning
+            theme::readable(cx.theme().warning, cx.theme().tab_active)
         } else {
             cx.theme().muted_foreground
         };
@@ -160,6 +165,11 @@ impl TemplateEditor {
         let id = SharedString::from(format!("pipeline-{kind}-{ix}"));
         let hover = Hover::new(id.clone(), w, cx);
         let selected = item == self.selected;
+        let fill = if selected {
+            hover.mix(cx.theme().tab_active, raised_hover(cx))
+        } else {
+            hover.mix(cx.theme().list_hover, cx.theme().accent)
+        };
         let mut node = h_flex()
             .id(id)
             .absolute()
@@ -178,13 +188,11 @@ impl TemplateEditor {
             ))
             .tab_index(0)
             .cursor_pointer()
+            .bg(fill)
+            .on_hover(hover.listener())
             .border_1()
             .border_color(if selected {
-                map::wire_ink(
-                    cx.theme().tab_active,
-                    cx.theme().warning,
-                    cx.theme().foreground,
-                )
+                map::wire_ink(fill, cx.theme().warning, cx.theme().foreground)
             } else {
                 cx.theme().border
             })
@@ -218,15 +226,7 @@ impl TemplateEditor {
             };
             node = node.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
         }
-        let card = react(node, reaction(self.dragging, item), cx).hover_bg(
-            &hover,
-            if selected {
-                cx.theme().tab_active
-            } else {
-                cx.theme().list_hover
-            },
-            cx.theme().accent,
-        );
+        let card = react(node, reaction(self.dragging, item), cx);
         // A right click offers what the ⋯ menu offers the selected stage.
         card.context_menu(self.stage_menu(item, cx))
             .into_any_element()
@@ -256,7 +256,7 @@ impl TemplateEditor {
             s.template.toggle_plan_approval();
             cx.notify();
         })
-        .hover_bg(&hover, cx.theme().tab_active, cx.theme().button_hover)
+        .hover_bg(&hover, cx.theme().tab_active, raised_hover(cx))
         .into_any_element()
     }
 

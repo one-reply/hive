@@ -11,7 +11,6 @@ use hive_core::agent::AgentStatus;
 const PROJECT_BADGE: Pixels = px(14.);
 /// Agents sit under their checkout, starting where its title starts.
 const AGENT_INDENT: Pixels = px(24.);
-const TAG_BORDER_OPACITY: f32 = 0.3;
 const TAG_BACKGROUND_OPACITY: f32 = 0.08;
 
 /// The icon and color of an agent status, shared with the attention list.
@@ -54,7 +53,13 @@ pub(super) fn header(header: &Header, cx: &App) -> AnyElement {
             ))
             .child(div().min_w_0().truncate().child(name.clone()))
             .when_some(host.clone(), |line, host| {
-                line.child(tag(host, theme.muted_foreground))
+                line.child(
+                    tag(host.clone(), theme.muted_foreground)
+                        .max_w(relative(0.5))
+                        .truncate()
+                        .id(("switcher-host", *position))
+                        .tooltip(move |window, cx| Tooltip::new(host.clone()).build(window, cx)),
+                )
             }),
         Header::Pipelines => line
             .child(
@@ -67,10 +72,12 @@ pub(super) fn header(header: &Header, cx: &App) -> AnyElement {
     .into_any_element()
 }
 
-pub(super) fn render(row: &Row, id: SharedString, cx: &App) -> ListItem {
+pub(super) fn render(row: &Row, id: SharedString, attention: bool, cx: &App) -> ListItem {
     let label = row.label.clone();
-    let item = ListItem::new(id)
+    let item = ListItem::new(id.clone())
+        .debug_selector(|| id.to_string())
         .cursor_pointer()
+        .rounded(cx.theme().radius)
         .accessibility_label(label.clone());
     let tooltip = move |item: ListItem| {
         item.tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
@@ -139,34 +146,52 @@ pub(super) fn render(row: &Row, id: SharedString, cx: &App) -> ListItem {
             project,
             status,
             reason,
-        } => tooltip(
-            item.child(
-                line(agent_logo::icon(*kind, cx).size_4(), task.clone())
-                    .child(spacer())
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(project.clone()),
-                    )
-                    .child(status_line(Some(*status), (*reason).into(), cx)),
-            ),
-        ),
-        Look::PipelineGate { project, status } => item.child(
-            line(
-                Icon::new(Lucide::Workflow).size_4().text_color(muted),
-                project.clone(),
+        } => {
+            if attention {
+                return tooltip(item.py_0().child(super::attention::card(
+                    status_icon(*status, cx),
+                    reason,
+                    task,
+                    (agent_logo::icon(*kind, cx), kind.name().into()),
+                    &format!("Pipeline · {project}").into(),
+                    cx,
+                )));
+            }
+            tooltip(
+                item.child(
+                    line(agent_logo::icon(*kind, cx).size_4(), task.clone())
+                        .child(spacer())
+                        .child(
+                            div()
+                                .max_w(relative(0.35))
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(project.clone()),
+                        )
+                        .child(status_line(Some(*status), (*reason).into(), cx)),
+                ),
             )
-            .child(spacer())
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(status.clone()),
-            ),
-        ),
+        }
+        Look::PipelineGate {
+            project,
+            status,
+            failed,
+        } => {
+            let (icon, color, reason) = if *failed {
+                (Lucide::CircleX, theme.danger, "Failed")
+            } else {
+                (Lucide::CircleAlert, theme.warning, "Needs attention")
+            };
+            tooltip(item.py_0().child(super::attention::card(
+                (icon, color),
+                reason,
+                status,
+                (Icon::new(Lucide::Workflow), "Pipeline".into()),
+                project,
+                cx,
+            )))
+        }
     }
 }
 
@@ -215,8 +240,6 @@ fn tag(text: impl Into<SharedString>, color: Hsla) -> Div {
         .flex_none()
         .px_1p5()
         .rounded_sm()
-        .border_1()
-        .border_color(color.opacity(TAG_BORDER_OPACITY))
         .bg(color.opacity(TAG_BACKGROUND_OPACITY))
         .text_xs()
         .font_weight(FontWeight::NORMAL)

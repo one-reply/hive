@@ -223,9 +223,7 @@ fn query_chip(query: QueryChip, cx: &App) -> impl IntoElement {
         .px_2()
         .py_0p5()
         .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted)
+        .bg(theme.button)
         .child(
             Icon::new(Lucide::Search)
                 .xsmall()

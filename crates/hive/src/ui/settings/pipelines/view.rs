@@ -110,7 +110,7 @@ impl PipelinesPage {
             .gap_3()
             .px_4()
             .py_3()
-            .rounded_lg()
+            .rounded(theme.radius_lg)
             .cursor_pointer()
             .hover_bg(&hover, theme.transparent, color.opacity(ROW_HOVER_TINT))
             .focus_visible(move |style| style.bg(color.opacity(ROW_FOCUS_TINT)))
@@ -128,7 +128,7 @@ impl PipelinesPage {
                                     .flex_1()
                                     .min_w_0()
                                     .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(prompt.name.clone()),
                             )
@@ -350,7 +350,15 @@ fn usage_badge(uses: usize, color: Hsla, cx: &App) -> Div {
     if uses == 0 {
         badge.text_color(cx.theme().muted_foreground)
     } else {
-        badge.bg(color.opacity(TINT_OPACITY)).text_color(color)
+        let fill = color.opacity(TINT_OPACITY);
+        let surface = cx
+            .theme()
+            .group_box
+            .blend(color.opacity(ROW_FOCUS_TINT))
+            .blend(fill);
+        badge
+            .bg(fill)
+            .text_color(crate::ui::theme::readable(color, surface))
     }
 }
 

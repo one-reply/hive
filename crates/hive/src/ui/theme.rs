@@ -12,7 +12,6 @@ use crate::app::AppState;
 pub(crate) mod catalog;
 
 pub(super) const SELECTED_BACKGROUND_OPACITY: f32 = 0.09;
-pub(super) const SELECTED_BORDER_OPACITY: f32 = 0.14;
 /// Tint behind matched text. Strong enough to scan a long result list at a glance.
 const MATCH_HIGHLIGHT_OPACITY: f32 = 0.4;
 

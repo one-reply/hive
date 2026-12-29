@@ -26,6 +26,8 @@ Plain dock and inspector tabs use a rounded active fill and the list hover color
 
 Neutral buttons, text fields and selects share the `button.background` fill and `radius_lg`. The defaults in `src/theme/schema.rs` tint the surface underneath, so fields remain visible on cards and sidebars. In `src/input/input.rs` and `src/select.rs`, the transparent edge reserves space for focus. In `src/button/button.rs`, only explicit outlines get a border. The inner row respects the caller’s alignment and only the dropdown caret moves to the trailing edge. Hive checks the rendered fields together in `ui/workspace/pipelines/tests.rs`.
 
+Search fields in `src/command/state.rs` and `src/list/list.rs` use the standard input with room for its focus ring. A borderless command palette inherits the dialog surface. The segmented tabs in Files and Pipelines use the same track and active fill as the Settings controls. Both the sliding indicator and its first frame use this fill. Ghost buttons use the same hover color as Hive’s animated buttons. Menus have single-pixel dividers and share the popover radius and shadow with tooltips.
+
 # core-text
 
 Hive uses the source and licenses from core-text 21.0.0, crate SHA-256 `a593227b66cbd4007b2a050dfdd9e1d1318311409c8d600dc82ba1b15ca9c130`. The backport applies the Create Rule in `CTFontCollection::get_descriptors`. Three elided lifetimes in `run.rs` are made explicit for Hive's toolchain. Remove this patch when the font stack can use a published version containing the fix. [Upstream fix](https://github.com/servo/core-foundation-rs/pull/746)

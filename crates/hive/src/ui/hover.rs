@@ -19,9 +19,6 @@ const HOVER_DURATION: Duration = Duration::from_millis(140);
 pub(crate) const WIDE_HOVER_DURATION: Duration = Duration::from_millis(240);
 /// How much of the primary color stays under the pointer; the rest is the page background.
 const PRIMARY_HOVER_WEIGHT: f32 = 0.85;
-/// The surface an unselected segment gets under the pointer and while pressed.
-const SEGMENT_HOVER_OPACITY: f32 = 0.06;
-const SEGMENT_ACTIVE_OPACITY: f32 = 0.1;
 /// Soft semantic pill surfaces (status/retry/diagnostic buttons).
 pub(crate) const SOFT_IDLE_OPACITY: f32 = 0.12;
 const SOFT_HOVER_OPACITY: f32 = 0.20;
@@ -157,8 +154,7 @@ pub(crate) enum ButtonLook {
     Primary,
     Danger,
     Info,
-    /// One choice of a segmented control: the selected one is raised on the page background,
-    /// the others are muted text on the track.
+    /// One choice of a segmented control without an animated backdrop.
     Segment {
         selected: bool,
     },
@@ -175,14 +171,9 @@ impl ButtonLook {
     fn colors(self, cx: &App) -> ButtonColors {
         let theme = cx.theme();
         match self {
-            // gpui-component's ghost hover: the accent surface, halved in dark themes.
             Self::Ghost => ButtonColors {
                 idle_bg: theme.transparent,
-                hover_bg: if theme.is_dark() {
-                    theme.accent.opacity(0.5)
-                } else {
-                    theme.accent
-                },
+                hover_bg: theme.button_hover,
                 idle_fg: theme.secondary_foreground,
                 hover_fg: theme.accent_foreground,
                 active_bg: theme.button_active,
@@ -227,21 +218,28 @@ impl ButtonLook {
                 active_bg: theme.button_primary_active,
                 border: None,
             },
-            Self::Segment { selected: true } => ButtonColors {
-                idle_bg: theme.accent,
-                hover_bg: theme.accent,
-                idle_fg: theme.foreground,
-                hover_fg: theme.foreground,
-                active_bg: theme.background,
-                border: Some(theme.border),
-            },
+            Self::Segment { selected: true } => {
+                let surface = theme
+                    .group_box
+                    .blend(theme.button)
+                    .blend(theme.button_hover);
+                let ink = super::theme::readable(theme.foreground, surface);
+                ButtonColors {
+                    idle_bg: theme.button_hover,
+                    hover_bg: theme.button_hover,
+                    idle_fg: ink,
+                    hover_fg: ink,
+                    active_bg: theme.button_active,
+                    border: None,
+                }
+            }
             Self::SegmentOnBackdrop => ButtonColors {
                 idle_bg: theme.transparent,
                 hover_bg: theme.transparent,
                 idle_fg: theme.foreground,
                 hover_fg: theme.foreground,
                 active_bg: theme.transparent,
-                border: Some(theme.transparent),
+                border: None,
             },
             Self::SegmentOnTint(tint) => ButtonColors {
                 idle_bg: theme.transparent,
@@ -249,17 +247,21 @@ impl ButtonLook {
                 idle_fg: tint,
                 hover_fg: tint,
                 active_bg: theme.transparent,
-                border: Some(theme.transparent),
+                border: None,
             },
-            // The transparent border keeps every segment the size of the selected one, so the
-            // labels do not shift when the choice moves.
             Self::Segment { selected: false } => ButtonColors {
                 idle_bg: theme.transparent,
-                hover_bg: theme.foreground.opacity(SEGMENT_HOVER_OPACITY),
-                idle_fg: theme.muted_foreground,
-                hover_fg: theme.foreground,
-                active_bg: theme.foreground.opacity(SEGMENT_ACTIVE_OPACITY),
-                border: Some(theme.transparent),
+                hover_bg: theme.button,
+                idle_fg: super::theme::readable(
+                    theme.muted_foreground,
+                    theme.group_box.blend(theme.button),
+                ),
+                hover_fg: super::theme::readable(
+                    theme.foreground,
+                    theme.group_box.blend(theme.button).blend(theme.button),
+                ),
+                active_bg: theme.button_active,
+                border: None,
             },
             Self::Soft(accent) => ButtonColors {
                 idle_bg: accent.opacity(SOFT_IDLE_OPACITY),
@@ -310,15 +312,8 @@ pub(crate) trait SmoothButton {
 
 impl SmoothButton for Button {
     fn panel_toggle(self, open: bool, hover: &Hover, cx: &App) -> Stateful<Div> {
-        self.toggled(open).smooth_hover(
-            if open {
-                ButtonLook::Soft(cx.theme().foreground)
-            } else {
-                ButtonLook::Ghost
-            },
-            hover,
-            cx,
-        )
+        self.toggled(open)
+            .smooth_hover(ButtonLook::Segment { selected: open }, hover, cx)
     }
 
     fn smooth_hover(self, look: ButtonLook, hover: &Hover, cx: &App) -> Stateful<Div> {
@@ -340,7 +335,7 @@ fn styled_button(button: Button, look: ButtonLook, hover: &Hover, cx: &App) -> B
     let colors = look.colors(cx);
     let bg = hover.mix(colors.idle_bg, colors.hover_bg);
     let fg = hover.mix(colors.idle_fg, colors.hover_fg);
-    // Segments and semantic pills keep their edge as the fill changes.
+    // Semantic pills keep their edge as the fill changes.
     let variant = ButtonCustomVariant::new(cx)
         .color(colors.border.unwrap_or(colors.idle_bg))
         .foreground(fg)

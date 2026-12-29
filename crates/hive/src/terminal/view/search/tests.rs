@@ -83,6 +83,22 @@ fn typing_in_the_find_bar_searches_and_stays_out_of_the_program(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn a_missed_search_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let width = px(290.);
+    cx.simulate_resize(gpui::size(width, px(360.)));
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    cx.simulate_input("absent");
+    draw(cx);
+    let bar = cx.debug_bounds("terminal-search").expect("find bar");
+    assert!(bar.left() >= super::BAR_INSET, "{bar:?}");
+    assert!(bar.right() <= width - super::BAR_RIGHT, "{bar:?}");
+    assert!(view.read_with(cx, |view, _| view.search.as_ref().unwrap().missed));
+    assert_eq!(written(&view, cx), b"");
+}
+
+#[gpui::test]
 fn find_again_returns_to_the_field_with_its_text_selected(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     cx.simulate_keystrokes("cmd-f");

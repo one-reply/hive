@@ -97,7 +97,8 @@ fn attention_sections(cx: &App) -> Vec<Section> {
             rows.push(destinations::gate_row(
                 id,
                 &project.name,
-                &status.to_string(),
+                &status,
+                pipelines.error(id).is_some(),
             ));
         }
     }
@@ -150,7 +151,7 @@ impl ListDelegate for Destinations {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let id = SharedString::from(format!("destination:{}:{}", ix.section, ix.row));
-        Some(row::render(self.row(ix)?, id, cx))
+        Some(row::render(self.row(ix)?, id, self.attention, cx))
     }
     fn render_section_header(
         &mut self,
@@ -232,10 +233,21 @@ impl ListDelegate for Destinations {
     fn render_empty(
         &mut self,
         _: &mut Window,
-        _: &mut Context<ListState<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        div()
+        v_flex()
+            .size_full()
+            .justify_center()
+            .items_center()
             .p_4()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(if self.attention && self.query.is_empty() {
+                Lucide::CircleCheck
+            } else {
+                Lucide::Search
+            }))
             .child(empty_message(self.attention, &self.query))
     }
 }
@@ -322,20 +334,12 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
             } else {
                 "Search projects, worktrees, agents…"
             }))
-            .map(|dialog| match attention {
-                true => dialog.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Select a notification to open the run or terminal."),
-                ),
-                false => dialog.child(key_hints(cx)),
-            })
+            .child(key_hints(!list.read(cx).delegate().sections.is_empty(), cx))
     });
 }
 
 /// How to move through the list and open a row, under it; the dialog has its own close button.
-fn key_hints(cx: &App) -> impl IntoElement {
+fn key_hints(has_rows: bool, cx: &App) -> impl IntoElement {
     let hint = |keys: &'static [&'static str], text: &'static str| {
         h_flex()
             .gap_1()
@@ -350,8 +354,11 @@ fn key_hints(cx: &App) -> impl IntoElement {
         .gap_4()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(hint(&["up", "down"], "Move"))
-        .child(hint(&["enter"], "Open"))
+        .when(has_rows, |row| {
+            row.child(hint(&["up", "down"], "Move"))
+                .child(hint(&["enter"], "Open"))
+        })
+        .child(hint(&["escape"], "Close"))
 }
 
 fn empty_message(attention: bool, query: &str) -> &'static str {

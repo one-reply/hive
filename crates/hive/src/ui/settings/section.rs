@@ -6,11 +6,7 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// How strongly a card's border shows. The border, not the fill, keeps a card visible: some
-/// palettes give `group_box` almost the page's own color.
-const CARD_BORDER_OPACITY: f32 = 0.7;
-const CARD_RADIUS: Pixels = px(10.);
-/// Rows of one card are divided more quietly than the card is outlined.
+const CARD_RADIUS: Pixels = px(12.);
 const DIVIDER_OPACITY: f32 = 0.55;
 /// Below this width a row's control moves under its title instead of squeezing it.
 const ROW_TITLE_MIN_WIDTH: Rems = rems(12.);
@@ -212,8 +208,6 @@ impl RenderOnce for Section {
         let card = v_flex()
             .w_full()
             .rounded(CARD_RADIUS)
-            .border_1()
-            .border_color(theme.border.opacity(CARD_BORDER_OPACITY))
             .bg(theme.group_box)
             .children(self.rows.into_iter().enumerate().map(|(ix, row)| {
                 div()
@@ -232,19 +226,21 @@ impl RenderOnce for Section {
 
 #[cfg(test)]
 mod tests {
-    use super::CARD_BORDER_OPACITY;
     use crate::ui::theme::catalog::{contrast, resolved};
 
     #[test]
     fn cards_stand_out_from_the_page_in_every_palette() {
         for (name, theme) in resolved() {
-            let edge = theme
-                .group_box
-                .blend(theme.border.opacity(CARD_BORDER_OPACITY));
-            assert!(contrast(edge, theme.background) >= 1.1, "{name}: card edge");
             assert!(
                 contrast(theme.group_box, theme.background) >= 1.05,
                 "{name}: card fill"
+            );
+            let divider = theme
+                .group_box
+                .blend(theme.border.opacity(super::DIVIDER_OPACITY));
+            assert!(
+                contrast(divider, theme.group_box) >= 1.05,
+                "{name}: row divider"
             );
         }
     }

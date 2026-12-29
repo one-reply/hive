@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::ui::text_field::TextField;
-use crate::ui::theme::SELECTED_BACKGROUND_OPACITY;
+use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, readable};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,17 +45,11 @@ use crate::ui::list_motion::{moved_item, placed};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::{project_badge, settings};
 
-/// Detached-HEAD badge (Tailwind amber-500, git's "modified" decoration).
-const DETACHED_COLOR: u32 = 0xf59e0b;
 const HEADER_HEIGHT: Pixels = px(34.);
 const HEADER_INSET: Pixels = px(10.);
 const TITLE_TEXT: Rems = rems(13.5 / 16.);
 const META_TEXT: Pixels = px(11.);
-const BADGE_TEXT: Pixels = px(10.);
 const BADGE_HEIGHT: Pixels = px(16.);
-/// The badge's line box fills exactly the space inside its 1px border; the theme's taller
-/// default line height overflows the badge and pushes the label below its center.
-const BADGE_LINE_HEIGHT: Pixels = px(14.);
 /// "primary" is all x-height with a descender, so a box centered on the title's caps and a
 /// label centered in its line box both read high/low by about a pixel: the box drops by this
 /// much to center on the title's lowercase, and the label rises by the same amount inside it.
@@ -259,6 +253,7 @@ impl Sidebar {
             cx,
         );
         let fg = cx.theme().sidebar_foreground;
+        let focus = cx.theme().ring;
         let new_worktree_hover = Hover::new(("new-worktree", ix), window, cx);
         let collapse_hover = Hover::new(("collapse-project", ix), window, cx);
         let menu_open = window.use_keyed_state(
@@ -353,9 +348,12 @@ impl Sidebar {
             })
             .track_focus(&header_focus)
             .tab_index(0)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |row| row.border_color(focus))
             .h(HEADER_HEIGHT)
             .gap_1p5()
-            .pl(HEADER_INSET)
+            .pl(HEADER_INSET - px(1.))
             // Mirrors the folder icon's inset from the card's left edge.
             .pr_1p5()
             .rounded_md()
@@ -533,17 +531,15 @@ impl Sidebar {
                     .truncate()
                     .child(card.title.clone()),
             )
-            .when(card.is_primary, |s| s.child(primary_badge(fg)));
+            .when(card.is_primary, |s| s.child(primary_badge(cx)));
         let meta_row = (host.is_some() || card.meta.is_some()).then(|| {
             h_flex()
                 .gap_1p5()
                 .pl(BRANCH_ICON + px(8.))
                 .text_size(META_TEXT)
                 .text_color(muted_fg)
-                .when_some(host, |row, host| {
-                    row.child(host_badge(host.clone(), fg, muted_fg))
-                })
-                .children(card.meta.map(Meta::render))
+                .when_some(host, |row, host| row.child(host_badge(host.clone(), cx)))
+                .children(card.meta.map(|meta| meta.render(cx)))
         });
         let header_height = if meta_row.is_some() {
             CARD_HEIGHT_WITH_META
@@ -720,7 +716,6 @@ impl Render for Sidebar {
                 div().px_3().pb_3().child(
                     Button::new("sidebar-new-agent")
                         .cursor_pointer()
-                        .small()
                         .w_full()
                         .icon(Lucide::Plus)
                         .label("New agent")
@@ -772,7 +767,7 @@ impl WorktreeCard {
 }
 
 impl Meta {
-    fn render(self) -> AnyElement {
+    fn render(self, cx: &App) -> AnyElement {
         match self {
             Meta::Path(path) => div()
                 .min_w_0()
@@ -780,24 +775,12 @@ impl Meta {
                 .font_family("monospace")
                 .child(path)
                 .into_any_element(),
-            Meta::Detached => {
-                let amber = rgb(DETACHED_COLOR);
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .h(BADGE_HEIGHT)
-                    .px_1p5()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(amber.opacity(0.3))
-                    .bg(amber.opacity(0.08))
-                    .text_size(BADGE_TEXT)
-                    .line_height(BADGE_LINE_HEIGHT)
-                    .text_color(amber)
-                    .child(Icon::new(Lucide::GitCommitHorizontal).size_3())
-                    .child("detached")
-                    .into_any_element()
-            }
+            Meta::Detached => badge(cx.theme().warning, cx)
+                .flex_none()
+                .gap_1()
+                .child(Icon::new(Lucide::GitCommitHorizontal).size_3())
+                .child("detached")
+                .into_any_element(),
         }
     }
 }
@@ -809,23 +792,24 @@ fn host_label(host: &Host) -> Option<SharedString> {
     }
 }
 
-fn primary_badge(fg: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
+fn badge(ink: Hsla, cx: &App) -> Div {
+    let fill = cx.theme().secondary;
+    h_flex()
         .h(BADGE_HEIGHT)
         .px_1p5()
-        .flex()
-        .items_center()
         .rounded_sm()
-        .border_1()
+        .bg(fill)
+        .text_size(META_TEXT)
+        .line_height(BADGE_HEIGHT)
+        .text_color(readable(ink, fill))
+}
+
+fn primary_badge(cx: &App) -> Div {
+    badge(cx.theme().muted_foreground, cx)
+        .flex_none()
         .relative()
         .top(PRIMARY_BADGE_OPTICAL_SHIFT)
-        .border_color(fg.opacity(0.2))
-        .bg(fg.opacity(0.06))
-        .text_size(BADGE_TEXT)
-        .line_height(BADGE_LINE_HEIGHT)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(fg.opacity(0.7))
         .child(
             div()
                 .relative()
@@ -834,21 +818,14 @@ fn primary_badge(fg: Hsla) -> impl IntoElement {
         )
 }
 
-fn host_badge(label: SharedString, fg: Hsla, muted_fg: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
-        .h(BADGE_HEIGHT)
-        .px_1p5()
-        .flex()
-        .items_center()
-        .rounded_sm()
-        .border_1()
-        .border_color(fg.opacity(0.15))
-        .bg(fg.opacity(0.06))
-        .text_size(BADGE_TEXT)
-        .line_height(BADGE_LINE_HEIGHT)
-        .text_color(muted_fg)
-        .child(label)
+fn host_badge(label: SharedString, cx: &App) -> Stateful<Div> {
+    badge(cx.theme().muted_foreground, cx)
+        .id("worktree-host")
+        .min_w_0()
+        .child(div().min_w_0().truncate().child(label.clone()))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+        })
 }
 
 fn copy_item(label: &'static str, icon: Lucide, text: String) -> PopupMenuItem {

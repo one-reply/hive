@@ -159,13 +159,11 @@ impl PipelinePanel {
                 Button::new("pipeline-new-run")
                     .cursor_pointer()
                     .w_full()
+                    .justify_start()
                     .icon(Lucide::Plus)
-                    .accessibility_label(label)
-                    .child(div().flex_1().text_sm().child(label))
+                    .label(label)
                     .on_click(cx.listener(|p, _, w, cx| p.navigate(Destination::Launch, w, cx)))
-                    .smooth_hover(ButtonLook::Ghost, &launch, cx)
-                    .rounded_lg()
-                    .bg(cx.theme().secondary),
+                    .smooth_hover(ButtonLook::Outline, &launch, cx),
             );
         }
         v_flex()

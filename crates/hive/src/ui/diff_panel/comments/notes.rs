@@ -108,9 +108,8 @@ pub(super) fn render_notes_card(
     let theme = cx.theme();
     v_flex()
         .overflow_hidden()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        .bg(theme.button)
         .child(
             h_flex()
                 .items_center()
@@ -118,7 +117,6 @@ pub(super) fn render_notes_card(
                 .gap_2()
                 .px_3()
                 .py_1()
-                .bg(theme.muted)
                 .border_b_1()
                 .border_color(theme.border)
                 .child(

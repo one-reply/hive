@@ -319,6 +319,7 @@ mod tests {
                 (theme.background, theme.muted_foreground),
                 (theme.background, theme.warning),
                 (theme.tab_active, theme.warning),
+                (theme.tab_active.blend(theme.button_hover), theme.warning),
             ] {
                 let wire = wire_ink(background, accent, theme.foreground);
                 assert!(contrast(wire, background) >= 3., "{name}");

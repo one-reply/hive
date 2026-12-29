@@ -175,16 +175,10 @@ impl DiffPanel {
             );
         let footer = h_flex()
             .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(picker.field().small().appearance(false)),
-            )
+            .child(div().flex_1().min_w_0().child(picker.field()))
             .child(
                 Button::new("paste-note")
                     .cursor_pointer()
-                    .small()
                     .label(action)
                     .tooltip(hint)
                     .on_click(cx.listener(|this, _, window, cx| this.paste_note(window, cx)))

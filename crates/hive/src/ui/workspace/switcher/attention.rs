@@ -1,4 +1,5 @@
 //! The task, agent and workspace behind an unread status report.
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
 use hive_core::agent::{AgentKind, AgentStatus};
@@ -9,8 +10,8 @@ use crate::state::agents::AgentSession;
 use crate::ui::agent_logo;
 
 // List measures one item for every row; reserve two title lines even for a short task.
-const ROW_HEIGHT: Rems = rems(6.5);
-const TITLE_HEIGHT: Rems = rems(2.5);
+const ROW_HEIGHT: Rems = rems(5.625);
+const TITLE_HEIGHT: Rems = rems(2.25);
 const TITLE_LINES: usize = 2;
 const TITLE_LINE_HEIGHT: f32 = 1.25;
 
@@ -41,8 +42,9 @@ impl Attention {
         };
         let mut location = project.name.clone();
         if let Some(worktree) = worktree {
-            if worktree.path != project.path {
-                location.push_str(&format!(" / {}", worktree.name()));
+            let folder = worktree.name();
+            if worktree.path != project.path && worktree.branch() != Some(&folder) {
+                location.push_str(&format!(" / {folder}"));
             }
             location.push_str(&format!(
                 " · {}",
@@ -84,57 +86,73 @@ impl Attention {
     }
 
     pub(super) fn render(&self, cx: &App) -> impl IntoElement {
-        let (icon, color) = super::row::status_icon(self.status, cx);
-        let theme = cx.theme();
-        v_flex()
-            .w_full()
-            .h(ROW_HEIGHT)
-            .py_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .justify_between()
-                    .text_xs()
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1p5()
-                            .text_color(color)
-                            .child(Icon::new(icon).size_3p5())
-                            .child(self.reason),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_1p5()
-                            .text_color(theme.muted_foreground)
-                            .child(agent_logo::icon(self.kind, cx).size_3p5().flex_none())
-                            .child(div().truncate().child(self.agent.clone())),
-                    ),
-            )
-            .child(
-                div()
-                    .h(TITLE_HEIGHT)
-                    .flex_none()
-                    .text_base()
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_normal()
-                    .line_height(relative(TITLE_LINE_HEIGHT))
-                    .line_clamp(TITLE_LINES)
-                    .text_ellipsis()
-                    .child(self.title.clone()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(self.location.clone()),
-            )
+        card(
+            super::row::status_icon(self.status, cx),
+            self.reason,
+            &self.title,
+            (agent_logo::icon(self.kind, cx), self.agent.clone()),
+            &self.location,
+            cx,
+        )
     }
+}
+
+/// The virtual list uses its first row to place every item, including pipeline gates.
+pub(super) fn card(
+    (icon, color): (Lucide, Hsla),
+    reason: &'static str,
+    title: &SharedString,
+    (source_icon, source): (Icon, SharedString),
+    location: &SharedString,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .w_full()
+        .h(ROW_HEIGHT)
+        .py_1p5()
+        .gap_0p5()
+        .child(
+            h_flex()
+                .gap_3()
+                .justify_between()
+                .text_xs()
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1p5()
+                        .text_color(color)
+                        .child(Icon::new(icon).size_3p5())
+                        .child(reason),
+                )
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap_1p5()
+                        .text_color(theme.muted_foreground)
+                        .child(source_icon.size_3p5().flex_none())
+                        .child(div().truncate().child(source)),
+                ),
+        )
+        .child(
+            div()
+                .h(TITLE_HEIGHT)
+                .flex_none()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .whitespace_normal()
+                .line_height(relative(TITLE_LINE_HEIGHT))
+                .line_clamp(TITLE_LINES)
+                .text_ellipsis()
+                .child(title.clone()),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(location.clone()),
+        )
 }
 
 #[cfg(test)]
@@ -183,6 +201,16 @@ mod tests {
         assert_eq!(details.agent, "Claude Code");
         assert_eq!(details.status, AgentStatus::WaitingApproval);
         assert_eq!(details.title, "Помилка збірки: node не знайдено для Pods");
+    }
+
+    #[test]
+    fn a_checkout_named_after_its_branch_shows_the_name_once() {
+        let worktree = Worktree {
+            path: "/projects/omna-app-worktrees/map-labels".into(),
+            head: Head::Branch("map-labels".into()),
+        };
+        let details = Attention::new(&project(), Some(&worktree), &session());
+        assert_eq!(details.location, "omna-app · map-labels");
     }
 
     #[test]

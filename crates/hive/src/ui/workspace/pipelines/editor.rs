@@ -457,7 +457,6 @@ impl Render for TemplateEditor {
         let save = Hover::new("save-template", window, cx);
         bar = bar.child(
             Button::new("save-template")
-                .small()
                 .cursor_pointer()
                 .label(if self.compact {
                     "Save"

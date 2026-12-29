@@ -5,9 +5,9 @@ use crate::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyledExt, h
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Background, ClickEvent, Edges, ElementId,
-    FillOptions, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, PathStyle,
-    Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, canvas,
-    div, point, px, relative,
+    FillOptions, Half as _, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
+    PathStyle, Pixels, Point, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, point, px, relative,
 };
 
 /// Room between two [`TabVariant::Folder`] tabs, holding their separator.
@@ -232,7 +232,7 @@ impl TabVariant {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
                 inner_bg: if selected {
-                    cx.theme().tokens.background.into()
+                    cx.theme().button_hover.into()
                 } else {
                     cx.theme().transparent.into()
                 },
@@ -280,8 +280,7 @@ impl TabVariant {
             TabVariant::Segmented => TabStyle {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
-                inner_bg: cx.theme().tokens.background.into(),
-                shadow: true,
+                inner_bg: cx.theme().button_hover.into(),
                 ..Default::default()
             },
             TabVariant::Underline => TabStyle {
@@ -336,9 +335,9 @@ impl TabVariant {
             },
             TabVariant::Segmented => TabStyle {
                 fg: cx.theme().muted_foreground,
-                bg: cx.theme().tokens.tab_bar.into(),
+                bg: cx.theme().transparent.into(),
                 inner_bg: if selected {
-                    cx.theme().tokens.background.into()
+                    cx.theme().button_hover.into()
                 } else {
                     cx.theme().transparent.into()
                 },
@@ -371,11 +370,7 @@ impl TabVariant {
             return px(0.);
         }
 
-        match size {
-            Size::XSmall | Size::Small => cx.theme().radius,
-            Size::Large => cx.theme().radius_lg,
-            _ => cx.theme().radius_lg,
-        }
+        self.height(size).half().min(cx.theme().radius_full())
     }
 
     fn radius(&self, size: Size, cx: &App) -> Pixels {
@@ -393,13 +388,8 @@ impl TabVariant {
 
     pub(super) fn inner_radius(&self, size: Size, cx: &App) -> Pixels {
         match self {
-            // The inset the active pill sits at, taken off the bar's own radius
-            // so the two curves stay concentric. Floored at zero: a square bar
-            // has nothing to inset from.
-            TabVariant::Segmented => match size {
-                Size::Large => (self.tab_bar_radius(size, cx) - px(3.)).max(px(0.)),
-                _ => (self.tab_bar_radius(size, cx) - px(2.)).max(px(0.)),
-            },
+            // Concentric with the outside of the track.
+            TabVariant::Segmented => self.inner_height(size).half().min(cx.theme().radius_full()),
             _ => px(0.),
         }
     }
@@ -487,7 +477,6 @@ struct TabStyle {
     border_color: Hsla,
     bg: Background,
     fg: Hsla,
-    shadow: bool,
     inner_bg: Background,
 }
 
@@ -498,7 +487,6 @@ impl Default for TabStyle {
             border_color: gpui::transparent_white(),
             bg: gpui::transparent_white().into(),
             fg: gpui::transparent_white(),
-            shadow: false,
             inner_bg: gpui::transparent_white().into(),
         }
     }
@@ -793,7 +781,6 @@ impl RenderOnce for Tab {
         } else {
             (tab_style.inner_bg, hover_style.inner_bg)
         };
-        let inner_shadow = tab_style.shadow && !segmented_indicator_active;
 
         // When a sliding indicator is active and ready, it alone represents the
         // selected state. Suppress the selected tab's own active background/border
@@ -878,7 +865,6 @@ impl RenderOnce for Tab {
             })
             .bg(inner_bg)
             .rounded(inner_radius)
-            .when(inner_shadow, |this| this.shadow_xs())
             .hover(|this| this.bg(hover_inner_bg).rounded(inner_radius));
 
         let inner_element = if animate_fg {
@@ -1017,8 +1003,7 @@ impl RenderOnce for Tab {
                                 .w_full()
                                 .h(inner_height)
                                 .bg(inline_inner_bg)
-                                .rounded(inner_radius)
-                                .when(tab_style.shadow, |this| this.shadow_sm()),
+                                .rounded(inner_radius),
                         ),
                 )
             })

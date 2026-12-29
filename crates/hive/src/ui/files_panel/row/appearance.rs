@@ -22,22 +22,11 @@ pub(super) struct Appearance {
 }
 
 impl Appearance {
-    pub(super) fn background(&self, cx: &App) -> Hsla {
-        if self.selected {
-            cx.theme()
-                .sidebar
-                .blend(cx.theme().foreground.opacity(SELECTED_BACKGROUND_OPACITY))
-        } else {
-            cx.theme().sidebar
-        }
-    }
-
     pub(super) fn render(&self, rename_field: Option<AnyElement>, cx: &App) -> Div {
         let settings = &self.settings;
         let scale = settings.font_size() / LABEL_SIZE;
         let row_height = settings.row_height() / 16.;
         let foreground = cx.theme().foreground;
-        let background = self.background(cx);
         h_flex()
             .relative()
             .w_full()
@@ -46,8 +35,8 @@ impl Appearance {
             .gap(rems(4. / 16.))
             .pl(rems((4. + self.depth as f32 * INDENT * scale) / 16.))
             .pr_2()
-            .rounded_sm()
-            .bg(background)
+            .rounded_md()
+            .bg(row_fills(self.selected, cx).0)
             .font_family(cx.theme().font_family.clone())
             .text_size(rems(settings.font_size() / 16.))
             .text_color(if self.missing || self.ignored || self.disabled {

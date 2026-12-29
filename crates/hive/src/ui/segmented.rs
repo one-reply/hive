@@ -4,18 +4,21 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{
     ActiveTheme as _, Colorize as _, Icon, Selectable as _, Sizable as _, h_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::ui::hover::{
     ButtonLook, Hover, SOFT_BORDER_OPACITY, SOFT_IDLE_OPACITY, SmoothButton as _,
 };
 
-/// Room between the track's border and its segments.
+/// The track and its inset segments have concentric corners.
 const TRACK_PADDING: Pixels = px(2.);
 const SEGMENT_GAP: Pixels = px(2.);
+pub(super) const SEGMENT_RADIUS: Pixels = px(12.);
 /// How long the raised backdrop takes to slide under a new choice.
 const SLIDE: Duration = Duration::from_millis(220);
 
@@ -31,10 +34,24 @@ struct Track {
     moves: usize,
 }
 
+/// The preview switch in the editor also uses this track with its own buttons.
+pub(super) fn segment_track(cx: &App) -> Div {
+    h_flex()
+        .relative()
+        .flex_wrap()
+        .gap(SEGMENT_GAP)
+        .p(TRACK_PADDING)
+        .rounded(SEGMENT_RADIUS + TRACK_PADDING)
+        .bg(cx.theme().button)
+}
+
+fn selected_ink(theme: &Theme, tint: Option<Hsla>) -> Hsla {
+    let fill = tint.map_or(theme.button_hover, |color| color.opacity(SOFT_IDLE_OPACITY));
+    let surface = theme.group_box.blend(theme.button).blend(fill);
+    crate::ui::theme::readable(tint.unwrap_or(theme.foreground), surface)
+}
+
 /// One button per choice on a shared track. Separate buttons keep Tab, Enter and Space.
-///
-/// The track carries a border because several palettes paint `muted` exactly like the card
-/// it sits on.
 pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     id: impl Into<SharedString>,
     choices: impl IntoIterator<Item = (T, &'static str)>,
@@ -113,18 +130,22 @@ fn track<T: Copy + PartialEq + 'static>(
             let hover = Hover::new((id.clone(), ix), window, cx);
             let set = set.clone();
             let selected = choice == current;
-            let look = match (tint, selected && target.is_some()) {
+            let look = match (tint, selected) {
                 (Some(tint), true) => ButtonLook::SegmentOnTint(tint),
-                (Some(tint), false) if selected => ButtonLook::Soft(tint),
-                (None, true) => ButtonLook::SegmentOnBackdrop,
+                (None, true) if target.is_some() => ButtonLook::SegmentOnBackdrop,
                 _ => ButtonLook::Segment { selected },
             };
             let mut button = Button::new((id.clone(), ix))
                 .cursor_pointer()
                 .small()
+                .rounded(SEGMENT_RADIUS)
+                .font_weight(FontWeight::MEDIUM)
                 .label(label)
                 .selected(selected)
                 .toggled(selected);
+            if selected {
+                button = button.text_color(selected_ink(cx.theme(), tint));
+            }
             if let Some(icon) = icon {
                 let icon = Icon::new(icon);
                 button = button.icon(match tint {
@@ -132,9 +153,16 @@ fn track<T: Copy + PartialEq + 'static>(
                     None => icon,
                 });
             }
-            button
+            let segment = button
                 .on_click(move |_, window, cx| set(choice, window, cx))
-                .smooth_hover(look, &hover, cx)
+                .smooth_hover(look, &hover, cx);
+            // A border on the first frame would change the width measured for the backdrop.
+            match tint {
+                Some(color) if selected && target.is_none() => segment
+                    .rounded(SEGMENT_RADIUS)
+                    .bg(color.opacity(SOFT_IDLE_OPACITY)),
+                _ => segment,
+            }
         })
         .collect();
     let theme = cx.theme();
@@ -146,11 +174,10 @@ fn track<T: Copy + PartialEq + 'static>(
             let tint_of = |ix: Option<usize>| ix.and_then(|ix| tints.get(ix).copied().flatten());
             let to_tint = tint_of(chosen);
             let from_tint = tint_of(previous).or(to_tint);
-            let (background, border) = (theme.accent, theme.border);
+            let background = theme.button_hover;
             div()
                 .absolute()
-                .rounded(theme.radius)
-                .border_1()
+                .rounded(SEGMENT_RADIUS)
                 .with_animation(
                     SharedString::from(format!("{id}-backdrop-{moves}")),
                     Animation::new(SLIDE).with_easing(ease_out_quint()),
@@ -162,10 +189,10 @@ fn track<T: Copy + PartialEq + 'static>(
                                 let tint = to.mix_oklab(from, t);
                                 (
                                     tint.opacity(SOFT_IDLE_OPACITY),
-                                    tint.opacity(SOFT_BORDER_OPACITY),
+                                    Some(tint.opacity(SOFT_BORDER_OPACITY)),
                                 )
                             }
-                            _ => (background, border),
+                            _ => (background, None),
                         };
                         backdrop
                             .left(at.origin.x)
@@ -173,22 +200,16 @@ fn track<T: Copy + PartialEq + 'static>(
                             .w(at.size.width)
                             .h(at.size.height)
                             .bg(fill)
-                            .border_color(edge)
+                            .when_some(edge, |backdrop, color| {
+                                backdrop.border_1().border_color(color)
+                            })
                     },
                 )
                 .into_any_element()
         }
         None => div().into_any_element(),
     };
-    h_flex()
-        .relative()
-        .flex_wrap()
-        .gap(SEGMENT_GAP)
-        .p(TRACK_PADDING)
-        .rounded_lg()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.muted)
+    segment_track(cx)
         // The frame the backdrop is placed in: absolute children start where this one does.
         .child(div().absolute().inset_0())
         .child(backdrop)
@@ -272,7 +293,7 @@ mod tests {
             chosen: chosen.clone(),
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        // Inside the first segment, past the track's border and padding.
+        // Inside the first segment, past the track's padding.
         cx.simulate_click(point(px(10.), px(10.)), Modifiers::default());
         assert_eq!(*chosen.borrow(), [1]);
         cx.update(|window, cx| {
@@ -309,18 +330,34 @@ mod tests {
         assert!(super::segment_bounds(&[]).is_empty());
     }
 
-    // Several palettes paint `muted` exactly like a card, so the borders carry the control.
     #[test]
     fn the_track_and_the_chosen_segment_stay_visible_on_a_card_in_every_palette() {
         for (name, theme) in resolved() {
+            let track = theme.group_box.blend(theme.button);
+            let chosen = track.blend(theme.button_hover);
             assert!(
-                contrast(theme.border, theme.group_box) >= 1.1,
+                contrast(track, theme.group_box) >= 1.1,
                 "{name}: track on a card"
             );
             assert!(
-                contrast(theme.border, theme.muted) >= 1.1,
+                contrast(chosen, track) >= 1.1,
                 "{name}: chosen segment on the track"
             );
+            for tint in [
+                None,
+                Some(theme.success),
+                Some(theme.danger),
+                Some(theme.warning),
+            ] {
+                let surface = tint.map_or(chosen, |color| {
+                    track.blend(color.opacity(super::SOFT_IDLE_OPACITY))
+                });
+                let ink = super::selected_ink(&theme, tint);
+                assert!(
+                    contrast(surface.blend(ink), surface) >= 4.5,
+                    "{name}: chosen caption {tint:?}"
+                );
+            }
         }
     }
 }

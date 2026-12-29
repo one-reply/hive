@@ -13,8 +13,6 @@ use crate::ui::text_field::TextField;
 
 const NAV_WIDTH: Pixels = px(232.);
 const NAV_BADGE: Pixels = px(14.);
-const NAV_HOVER_OPACITY: f32 = 0.05;
-const NAV_SELECTED_OPACITY: f32 = 0.09;
 
 impl SettingsWindow {
     pub(super) fn render_nav(&self, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -89,9 +87,7 @@ impl SettingsWindow {
         let hover = Hover::new(id, window, cx);
         let selected = matches!(self.view, View::Page(shown) if shown == page);
         nav_item(id, selected, &hover, cx)
-            .role(Role::Button)
             .aria_label(page.label())
-            .tab_index(0)
             .child(Icon::new(page.icon()).size_4())
             .child(page.label())
             // Enter and Space on the focused item arrive as this click too.
@@ -135,6 +131,7 @@ impl SettingsWindow {
                 let id = ("settings-nav-project", ix);
                 let hover = Hover::new(id, window, cx);
                 nav_item(id, selected, &hover, cx)
+                    .aria_label(name.clone())
                     .child(badge)
                     .child(div().min_w_0().truncate().child(name))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -162,23 +159,36 @@ fn nav_section(title: &str, cx: &App) -> Div {
 /// clear until hovered.
 fn nav_item(id: impl Into<ElementId>, selected: bool, hover: &Hover, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let fg = theme.sidebar_foreground;
+    let (idle, hover_fill, ink) = if selected {
+        (theme.button_hover, theme.button_active, theme.foreground)
+    } else {
+        (theme.transparent, theme.button, theme.sidebar_foreground)
+    };
+    let focus = theme.button_hover;
     h_flex()
         .id(id)
+        .role(Role::Button)
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .tab_index(0)
         .gap_2()
         .px_2()
         .py_1()
-        .rounded_md()
+        .rounded(theme.radius_lg)
         .cursor_pointer()
         .text_sm()
+        .font_weight(if selected {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
         .text_color(crate::ui::theme::readable(
-            if selected { theme.foreground } else { fg },
-            theme.sidebar,
+            ink,
+            theme.sidebar.blend(hover_fill),
         ))
-        .hover_bg(
-            hover,
-            fg.opacity(if selected { NAV_SELECTED_OPACITY } else { 0. }),
-            fg.opacity(NAV_HOVER_OPACITY),
-        )
-        .focus_visible(move |style| style.bg(fg.opacity(NAV_SELECTED_OPACITY)).underline())
+        .hover_bg(hover, idle, hover_fill)
+        .focus_visible(move |style| style.bg(focus).underline())
 }

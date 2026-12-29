@@ -21,6 +21,18 @@ const FILES: usize = 3;
 /// One frame of a 60 Hz display.
 const FRAME: Duration = Duration::from_micros(16_667);
 
+#[gpui::test]
+fn the_selected_row_stays_distinct_from_hover(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (idle, hover) = super::row::row_fills(false, cx);
+        let (selected, selected_hover) = super::row::row_fills(true, cx);
+        assert_ne!(idle, hover);
+        assert_ne!(hover, selected);
+        assert_eq!(selected, selected_hover);
+    });
+}
+
 fn folder(index: usize) -> PathBuf {
     format!("module_{index}").into()
 }

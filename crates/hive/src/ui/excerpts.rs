@@ -262,9 +262,7 @@ impl Render for Results {
             .flex_1()
             .min_h_0()
             .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
+            .bg(theme.button)
             .overflow_hidden();
         v_flex()
             .size_full()

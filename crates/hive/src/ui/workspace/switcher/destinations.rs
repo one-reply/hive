@@ -67,6 +67,7 @@ pub(super) enum Look {
     PipelineGate {
         project: SharedString,
         status: SharedString,
+        failed: bool,
     },
 }
 
@@ -289,11 +290,12 @@ pub(super) fn attention_row(attention: Attention, session: EntityId) -> Row {
     )
 }
 
-pub(super) fn gate_row(id: u64, project: &str, status: &str) -> Row {
+pub(super) fn gate_row(id: u64, project: &str, status: &str, failed: bool) -> Row {
     Row::new(
         Look::PipelineGate {
             project: project.to_owned().into(),
             status: status.to_owned().into(),
+            failed,
         },
         Target::Pipeline(id),
         format!("Pipeline · {project} · {status}"),
@@ -319,6 +321,7 @@ pub(super) fn filter(sections: Vec<Section>, query: &str) -> Vec<Section> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit as gpui;
     use hive_core::projects::Head;
     use hive_core::state::WorktreeFilter;
 
@@ -558,7 +561,7 @@ mod tests {
             ordinary(1, AgentStatus::Done),
             ordinary(2, AgentStatus::WaitingApproval),
             pipeline_row("omna-app", "task", &failed),
-            gate_row(3, "omna-app", "Approve plan"),
+            gate_row(3, "omna-app", "Approve plan", false),
             ordinary(5, AgentStatus::WaitingInput),
         ];
         // The queue, longest wait first; it has not caught up with session 5 yet.
@@ -597,6 +600,54 @@ mod tests {
         assert_eq!(attention_selection(&[], Some(&session(1))), None);
     }
 
+    #[gpui::test]
+    fn pipeline_and_agent_cards_have_the_same_height_in_either_queue_order(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::{Destinations, HEIGHT, List, ListState};
+        use gpui::prelude::*;
+        use gpui::{Context, Entity, Window, px};
+        struct Queue(Entity<ListState<Destinations>>);
+        impl Render for Queue {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                List::new(&self.0).w(px(460.)).h(HEIGHT)
+            }
+        }
+
+        cx.update(gpui::init);
+        for reverse in [false, true] {
+            let agent = session(1, Some("Approve this change"));
+            let mut rows = vec![
+                gate_row(3, "omna-back", "Retry interrupted work", true),
+                pipeline_row("omna-app", &"Long title ".repeat(40), &agent),
+                attention_row(
+                    Attention::new(&project(checkouts()), None, &agent),
+                    agent.session,
+                ),
+            ];
+            if reverse {
+                rows.reverse();
+            }
+            let delegate = Destinations {
+                attention: true,
+                query: String::new(),
+                sections: vec![Section { header: None, rows }],
+                selected: None,
+            };
+            let (_, view) = cx.add_window_view(|window, cx| {
+                Queue(cx.new(|cx| ListState::new(delegate, window, cx)))
+            });
+            view.run_until_parked();
+            let first = view.debug_bounds("destination:0:0").unwrap();
+            let second = view.debug_bounds("destination:0:1").unwrap();
+            let third = view.debug_bounds("destination:0:2").unwrap();
+            assert!(first.size.height > px(0.));
+            assert_eq!(first.size.height, second.size.height);
+            assert_eq!(second.size.height, third.size.height);
+            assert!(first.bottom() <= second.top() && second.bottom() <= third.top());
+        }
+    }
+
     #[test]
     fn pipeline_and_gate_rows_are_found_by_the_word_pipeline() {
         let agent = session(7, None);
@@ -604,7 +655,7 @@ mod tests {
             header: Some(Header::Pipelines),
             rows: vec![
                 pipeline_row("omna-app", "Add dark mode", &agent),
-                gate_row(3, "omna-back", "Waiting for review"),
+                gate_row(3, "omna-back", "Waiting for review", false),
             ],
         }];
         let found = filter(sections, "pipeline dark");
