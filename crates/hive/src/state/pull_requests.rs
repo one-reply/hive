@@ -30,6 +30,34 @@ fn head_key(head: &Head) -> String {
     format!("{head:?}")
 }
 
+/// Only worktrees checked out on a branch can have a PR/MR: detached HEADs always fail
+/// `gh`/`glab` with "not on any branch".
+fn pollable_targets(projects: &[hive_core::projects::Project]) -> Vec<(Key, String)> {
+    projects
+        .iter()
+        .flat_map(|p| {
+            p.worktrees
+                .iter()
+                .filter(|w| matches!(w.head, Head::Branch(_)))
+                .map(move |w| ((p.host.clone(), w.path.clone()), head_key(&w.head)))
+        })
+        .collect()
+}
+
+/// Blocking: reads one target's PR/MR, or `None` when a local worktree folder has vanished
+/// before the next project scan.
+fn read_target(host: &Host, path: &Path) -> Option<(Result<Snapshot, pull_request::Error>, bool)> {
+    if host.is_local() && !path.is_dir() {
+        return None;
+    }
+    let result = pull_request::read(host, path);
+    // An installed CLI can also return 127 for a repository-specific failure.
+    let missing = host.is_local()
+        && matches!(result, Err(pull_request::Error::Missing))
+        && Provider::ALL.into_iter().all(|p| p.executable().is_none());
+    Some((result, missing))
+}
+
 /// The last read of one worktree's PR.
 struct Attempt {
     head: String,
@@ -109,17 +137,8 @@ impl PullRequests {
                 for key in retry {
                     attempted.remove(&key);
                 }
-                let targets = projects.read_with(cx, |projects, _| {
-                    projects
-                        .items
-                        .iter()
-                        .flat_map(|p| {
-                            p.worktrees
-                                .iter()
-                                .map(move |w| ((p.host.clone(), w.path.clone()), head_key(&w.head)))
-                        })
-                        .collect::<Vec<_>>()
-                });
+                let targets =
+                    projects.read_with(cx, |projects, _| pollable_targets(&projects.items));
                 let live: HashSet<_> = targets.iter().map(|(key, _)| key).collect();
                 let _ = this.update(cx, |this, cx| {
                     let count = this.cards.len();
@@ -143,17 +162,31 @@ impl PullRequests {
                         .filter(|attempt| attempt.head == *head)
                         .map_or(0, |attempt| attempt.failures);
                     let (host, path) = key.clone();
-                    let (result, local_tools_missing) = cx
+                    let read = cx
                         .background_executor()
-                        .spawn(async move {
-                            let result = pull_request::read(&host, &path);
-                            // An installed CLI can also return 127 for a repository-specific failure.
-                            let missing = host.is_local()
-                                && matches!(result, Err(pull_request::Error::Missing))
-                                && Provider::ALL.into_iter().all(|p| p.executable().is_none());
-                            (result, missing)
-                        })
+                        .spawn(async move { read_target(&host, &path) })
                         .await;
+                    let Some((result, local_tools_missing)) = read else {
+                        attempted.insert(
+                            key.clone(),
+                            Attempt {
+                                head: head.clone(),
+                                at: now,
+                                failures: failures.saturating_add(1),
+                            },
+                        );
+                        if this
+                            .update(cx, |this, cx| {
+                                if this.cards.remove(key).is_some() {
+                                    cx.notify();
+                                }
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    };
                     if local_tools_missing {
                         local_cards_handled = true;
                         if this
@@ -428,5 +461,42 @@ mod tests {
             hive_core::command::Error::TimedOut
         ))));
         assert!(!backs_off(&Err(Error::Missing)));
+    }
+
+    #[test]
+    fn detached_worktrees_are_not_polled_for_pull_requests() {
+        use hive_core::host::Host;
+        use hive_core::projects::{Head, Project, Worktree};
+        use std::path::PathBuf;
+
+        let projects = [Project {
+            host: Host::Local,
+            name: "app".into(),
+            path: PathBuf::from("/repo"),
+            filter: Default::default(),
+            identity: Default::default(),
+            worktrees: vec![
+                Worktree {
+                    path: PathBuf::from("/repo"),
+                    head: Head::Branch("main".into()),
+                },
+                Worktree {
+                    path: PathBuf::from("/repo-detached"),
+                    head: Head::Detached,
+                },
+            ],
+        }];
+        let targets = super::pollable_targets(&projects);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, (Host::Local, PathBuf::from("/repo")));
+    }
+
+    #[test]
+    fn missing_local_worktree_is_skipped_without_invoking_hosting_cli() {
+        use hive_core::host::Host;
+
+        let missing = std::env::temp_dir().join(format!("hive-pr-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert!(super::read_target(&Host::Local, &missing).is_none());
     }
 }

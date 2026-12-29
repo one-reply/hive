@@ -51,6 +51,7 @@ impl Git {
             let (target, stop) = (target.clone(), stop.clone());
             async move |this, cx| {
                 let (host, path) = (target.host.clone(), target.path.clone());
+                let cancelled = stop.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move {
@@ -69,6 +70,9 @@ impl Git {
                         // Not forced: the review the user is reading keeps its pages.
                         Ok(_) if this.target.as_ref() == Some(&target) => this.refresh(false, cx),
                         Ok(_) => {}
+                        Err(error) if cancelled.is_cancelled() => {
+                            tracing::debug!(path = ?target.path, %error, "background fetch cancelled");
+                        }
                         Err(error) => {
                             tracing::warn!(path = ?target.path, %error, "background fetch failed");
                         }
