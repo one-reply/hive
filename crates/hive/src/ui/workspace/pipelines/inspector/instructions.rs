@@ -11,7 +11,7 @@ use hive_core::pipeline::Prompt;
 /// Picker entry for instructions that belong to the stage alone.
 const CUSTOM: &str = "Custom instructions";
 /// Lines of instructions the inspector shows; longer text scrolls inside its box.
-const PREVIEW_LINES: f32 = 10.;
+const PREVIEW_LINES: f32 = 4.;
 /// Set on the preview so its height limit is a whole number of lines.
 const PREVIEW_LINE_HEIGHT: Rems = rems(1.4);
 
@@ -275,24 +275,18 @@ impl TemplateEditor {
     fn library_prompt(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let text = self.inspector.instruction.read(cx).value();
         let preview = div()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(preview_text(self.selected, text));
         let note = subtle(
-            "From the prompt library. Editing it in Settings updates every stage that follows it.",
+            "Editing this prompt in Settings updates every linked stage.",
             cx,
         );
         let actions = h_flex().child(button_with_icon(
             "edit-library-prompt",
             "Edit in Settings",
             Lucide::Settings,
-            ButtonLook::Outline,
+            ButtonLook::Ghost,
             w,
             cx,
             move |_, _, cx| crate::ui::settings::open_prompt(id, cx),

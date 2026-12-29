@@ -146,7 +146,7 @@ fn track<T: Copy + PartialEq + 'static>(
             let tint_of = |ix: Option<usize>| ix.and_then(|ix| tints.get(ix).copied().flatten());
             let to_tint = tint_of(chosen);
             let from_tint = tint_of(previous).or(to_tint);
-            let (background, border) = (theme.background, theme.border);
+            let (background, border) = (theme.accent, theme.border);
             div()
                 .absolute()
                 .rounded(theme.radius)

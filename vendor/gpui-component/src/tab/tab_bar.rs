@@ -512,10 +512,8 @@ impl RenderOnce for TabBar {
                 child.disabled,
                 None,
             ));
-            let tab_bar_prefix = child.tab_bar_prefix.unwrap_or(true);
             let mut tab = child
                 .ix(ix)
-                .tab_bar_prefix(tab_bar_prefix)
                 .max_width(max_width)
                 .with_variant(self.variant)
                 .with_size(self.size);
@@ -641,21 +639,18 @@ impl RenderOnce for TabBar {
             .items_center()
             .bg(bg)
             .text_color(cx.theme().tab_foreground)
-            .when(
-                self.variant == TabVariant::Underline || self.variant == TabVariant::Tab,
-                |this| {
-                    this.child(
-                        div()
-                            .id("border-b")
-                            .absolute()
-                            .left_0()
-                            .bottom_0()
-                            .size_full()
-                            .border_b_1()
-                            .border_color(cx.theme().border),
-                    )
-                },
-            )
+            .when(self.variant == TabVariant::Underline, |this| {
+                this.child(
+                    div()
+                        .id("border-b")
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .size_full()
+                        .border_b_1()
+                        .border_color(cx.theme().border),
+                )
+            })
             .rounded(self.variant.tab_bar_radius(self.size, cx))
             .paddings(paddings)
             .refine_style(&self.style)

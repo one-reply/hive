@@ -234,7 +234,7 @@ impl TerminalPanel {
     fn pane_agent_status(view: &Entity<TerminalView>, cx: &App) -> Option<AgentStatus> {
         let session = view.read(cx).session().entity_id();
         let agents = cx.try_global::<AppState>()?.agents.read(cx);
-        agents.agent(session).map(|agent| agent.status)
+        agents.agent(session).map(|agent| agent.display_status())
     }
 
     /// The status that speaks for the agents in this tab's panes, which its tab shows;

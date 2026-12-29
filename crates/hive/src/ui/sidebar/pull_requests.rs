@@ -26,6 +26,10 @@ fn request_labels(provider: Provider) -> RequestLabels {
     }
 }
 
+fn show_request_row(selected: bool, status: Option<&Status>) -> bool {
+    selected || matches!(status, Some(Status::Ready(snapshot)) if snapshot.request().is_some())
+}
+
 impl Sidebar {
     /// The PR/MR row of a worktree card. Its controls act only on the `selected` card: on
     /// another card a click anywhere selects that card first. A request that loads while the
@@ -37,20 +41,26 @@ impl Sidebar {
         selected: bool,
         window: &mut Window,
         cx: &mut App,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let status = AppState::get(cx)
             .pull_requests
             .read(cx)
             .status(&project.host, &worktree.path, &worktree.head)
             .cloned();
+        // Keep links visible across projects. Empty states and connection details belong to the selected checkout.
+        if !show_request_row(selected, status.as_ref()) {
+            return None;
+        }
         let slot = row_slot(&project.host, &worktree.path);
         let shown = entering(slot.clone(), status.is_some(), window, cx);
-        div()
-            .opacity(shown)
-            .child(pr_row(
-                project, worktree, status, slot, selected, window, cx,
-            ))
-            .into_any_element()
+        Some(
+            div()
+                .opacity(shown)
+                .child(pr_row(
+                    project, worktree, status, slot, selected, window, cx,
+                ))
+                .into_any_element(),
+        )
     }
 }
 
@@ -254,6 +264,18 @@ mod tests {
                 hover_slot(kind, &first, path),
                 hover_slot(kind, &first, path)
             );
+        }
+    }
+
+    #[test]
+    fn only_the_selected_worktree_shows_loading_and_connection_details() {
+        let failure = super::Status::Unavailable {
+            authentication: None,
+            message: "no remote".into(),
+        };
+        for status in [None, Some(&failure)] {
+            assert!(super::show_request_row(true, status));
+            assert!(!super::show_request_row(false, status));
         }
     }
 

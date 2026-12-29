@@ -171,12 +171,6 @@ impl TabVariant {
             TabVariant::Tab => TabStyle {
                 fg: cx.theme().tab_foreground,
                 bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().transparent,
                 ..Default::default()
             },
             TabVariant::Outline => TabStyle {
@@ -219,13 +213,7 @@ impl TabVariant {
         match self {
             TabVariant::Tab => TabStyle {
                 fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().transparent,
+                bg: cx.theme().list_hover.into(),
                 ..Default::default()
             },
             TabVariant::Outline => TabStyle {
@@ -275,12 +263,6 @@ impl TabVariant {
             TabVariant::Tab => TabStyle {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().tokens.tab_active.into(),
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().border,
                 ..Default::default()
             },
             TabVariant::Outline => TabStyle {
@@ -326,16 +308,6 @@ impl TabVariant {
             TabVariant::Tab => TabStyle {
                 fg: cx.theme().muted_foreground,
                 bg: cx.theme().transparent.into(),
-                border_color: if selected {
-                    cx.theme().border
-                } else {
-                    cx.theme().transparent
-                },
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
                 ..Default::default()
             },
             TabVariant::Outline => TabStyle {
@@ -408,6 +380,7 @@ impl TabVariant {
 
     fn radius(&self, size: Size, cx: &App) -> Pixels {
         match self {
+            TabVariant::Tab => cx.theme().radius,
             TabVariant::Outline | TabVariant::Pill => cx.theme().radius_full(),
             TabVariant::Segmented => match size {
                 Size::XSmall | Size::Small => cx.theme().radius,
@@ -540,7 +513,6 @@ pub struct Tab {
     aria_label: Option<SharedString>,
     pub(super) icon: Option<Icon>,
     prefix: Option<AnyElement>,
-    pub(super) tab_bar_prefix: Option<bool>,
     suffix: Option<AnyElement>,
     children: Vec<AnyElement>,
     variant: TabVariant,
@@ -602,7 +574,6 @@ impl Default for Tab {
             label: None,
             aria_label: None,
             icon: None,
-            tab_bar_prefix: None,
             children: Vec::new(),
             disabled: false,
             selected: false,
@@ -728,12 +699,6 @@ impl Tab {
         self
     }
 
-    /// Set if the tab bar has a prefix.
-    pub(crate) fn tab_bar_prefix(mut self, tab_bar_prefix: bool) -> Self {
-        self.tab_bar_prefix = Some(tab_bar_prefix);
-        self
-    }
-
     /// Set the maximum width of the tab, see [`super::TabBar::max_width`].
     pub(super) fn max_width(mut self, max_width: Option<Pixels>) -> Self {
         self.max_width = max_width;
@@ -783,32 +748,19 @@ impl RenderOnce for Tab {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut normal_style = self.variant.normal(cx);
         let mut selected_style = self.variant.selected(cx);
-        let mut disabled_style = self.variant.disabled(self.selected, cx);
+        let disabled_style = self.variant.disabled(self.selected, cx);
         let mut hover_style = self.variant.hovered(self.selected, cx);
         if self.disabled {
             hover_style = self.variant.disabled(self.selected, cx);
         }
-        let tab_bar_prefix = self.tab_bar_prefix.unwrap_or_default();
-        if !tab_bar_prefix {
-            if self.ix == 0 && self.variant == TabVariant::Tab {
-                normal_style.borders.left = px(0.);
-                selected_style.borders.left = px(0.);
-                disabled_style.borders.left = px(0.);
-                hover_style.borders.left = px(0.);
-            }
-        }
-        // A plain tab rests on transparent fills with the same border widths in
-        // both states, so fading the selected colors by alpha lands exactly on
-        // either end.
+        // Hive eases the active tab's fill independently of its position in the bar.
         if let Some(amount) = self
             .selection
             .filter(|_| self.variant == TabVariant::Tab && !self.disabled)
         {
             let bg = selected_style.bg.opacity(amount);
-            let border_color = selected_style.border_color.opacity(amount);
             for style in [&mut normal_style, &mut selected_style] {
                 style.bg = bg;
-                style.border_color = border_color;
             }
         }
         let tab_style = if self.disabled {

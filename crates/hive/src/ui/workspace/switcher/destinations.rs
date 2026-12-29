@@ -59,6 +59,7 @@ pub(super) enum Look {
         task: SharedString,
         project: SharedString,
         status: AgentStatus,
+        reason: &'static str,
     },
     /// An unread agent report, in the attention list.
     Attention(Attention),
@@ -230,7 +231,7 @@ fn agent_row(project: &Project, worktree: Option<&Worktree>, session: &AgentSess
     } else if session.reported {
         (Some(session.status), session.status.label().to_owned())
     } else {
-        let label = session.status.label();
+        let label = session.status_label();
         (Some(session.status), format!("{label} · estimated"))
     };
     let (place, folder) = match worktree {
@@ -263,13 +264,14 @@ fn place(project: &Project, worktree: &Worktree) -> String {
 /// An agent working on the step of a pipeline run in `project`.
 pub(super) fn pipeline_row(project: &str, task: &str, session: &AgentSession) -> Row {
     let agent = session.kind.name();
-    let status = session.status.label();
+    let status = session.status_label();
     Row::new(
         Look::PipelineAgent {
             kind: session.kind,
             task: task.to_owned().into(),
             project: project.to_owned().into(),
             status: session.status,
+            reason: status,
         },
         Target::Session(session.session),
         format!("Pipeline · {project} · {task} · {agent} · {status}"),

@@ -58,7 +58,7 @@ impl RunView {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_3xl()
+                .text_lg()
                 .font_weight(FontWeight::MEDIUM)
                 .child(task_title(run.task())),
         );
@@ -94,7 +94,10 @@ impl RunView {
             .gap_x_4()
             .gap_y_1()
             .flex_wrap()
-            .child(status_pill(phase, status_color(status, cx)))
+            .child(status_pill(
+                phase,
+                status_color(status, cx.theme().background, cx),
+            ))
             .child(meta_fact(Lucide::Workflow, run.template().name.clone(), cx))
             .children(Self::scope_facts(run, cx));
         if let Some((start, end)) = range {

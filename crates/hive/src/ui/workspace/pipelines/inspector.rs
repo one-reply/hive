@@ -21,7 +21,6 @@ pub(super) struct Inspector {
     instruction: Entity<TextareaState>,
     pub(super) model: Entity<InputState>,
     limit: u8,
-    rename: bool,
     edit_prompt: bool,
     custom_model: bool,
     pub(super) agent: AgentKind,
@@ -92,7 +91,6 @@ impl Inspector {
             instruction: area(body, "", w, cx),
             model: input(&profile.model, "CLI default or exact model ID", w, cx),
             limit,
-            rename: false,
             edit_prompt: false,
             custom_model: false,
             agent: profile.agent,
@@ -181,102 +179,50 @@ impl TemplateEditor {
         );
     }
     pub(super) fn inspector_fields(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let mut fields = v_flex()
-            .gap_4()
-            .child(self.stage_identity(w, cx))
+        let mut fields = v_flex().gap_4().child(
+            section_title(Lucide::SlidersHorizontal, "Stage settings", cx).child(self.ordering(cx)),
+        );
+        if self.template.lanes.len() == 1
+            && matches!(self.selected, Item::Development | Item::Lane(0))
+        {
+            let editor = cx.weak_entity();
+            fields = fields.child(crate::ui::segmented::segmented(
+                "development-profile",
+                [(Item::Development, "Stage"), (Item::Lane(0), "Lane")],
+                self.selected,
+                move |item, window, cx| {
+                    let _ = editor.update(cx, |editor, cx| editor.select(item, window, cx));
+                },
+                w,
+                cx,
+            ));
+        }
+        fields = fields
+            .child(field("Name", &self.inspector.name, cx))
             .child(self.agent_settings(w, cx))
             .child(self.instructions(w, cx));
+        if let Item::Review(i) = self.selected
+            && self.template.reviews.len() > 1
+        {
+            fields = fields.child(setting(
+                Lucide::GitFork,
+                "Run alongside",
+                self.parallel_picker(i, cx),
+                cx,
+            ));
+        }
         // A tester sends findings nowhere and sees no diff to match paths against.
         if self.template.kind == hive_core::pipeline::RecipeKind::Test {
             return fields;
         }
         if matches!(self.selected, Item::Review(_)) {
-            fields = fields.child(self.review_routing(cx));
+            fields = fields
+                .children(self.review_condition(cx))
+                .child(self.review_routing(cx));
         }
-        fields.children(self.review_condition(cx))
-    }
-    fn stage_identity(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let form = &self.inspector;
-        let kind = self.role(self.selected);
-        let lane = matches!(self.selected, Item::Lane(_));
-        let title = form.name.read(cx).value();
-        let mut identity = v_flex().gap_2().child(
-            h_flex()
-                .gap_2()
-                .child(kind.tile(cx))
-                .child(
-                    subtle(
-                        if lane {
-                            "Development lane"
-                        } else {
-                            kind.label()
-                        },
-                        cx,
-                    )
-                    .flex_1(),
-                )
-                .child(self.ordering(cx)),
-        );
-        let editing = form.rename && form.name.read(cx).focus_handle(cx).is_focused(w);
-        let name = if form.rename {
-            // Edited in place, in the title's own type.
-            Input::new(&form.name)
-                .appearance(false)
-                .p_0()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .into_any_element()
-        } else {
-            div()
-                .text_lg()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title)
-                .into_any_element()
-        };
-        let action = if form.rename {
-            icon_action(
-                "stage-name-done",
-                "Finish editing name",
-                Lucide::Check,
-                w,
-                cx,
-                |s: &mut Self, _, cx| {
-                    s.inspector.rename = false;
-                    cx.notify()
-                },
-            )
-        } else {
-            icon_action(
-                "edit-stage-name",
-                "Rename stage",
-                Lucide::Pencil,
-                w,
-                cx,
-                |s: &mut Self, w, cx| {
-                    s.inspector.rename = true;
-                    s.inspector.name.read(cx).focus_handle(cx).focus(w, cx);
-                    cx.notify()
-                },
-            )
-        };
-        // The underline also divides the name from the Agent block below it.
-        identity = identity.child(
-            h_flex()
-                .gap_1()
-                .pb_1()
-                .border_b_1()
-                .border_color(if editing {
-                    cx.theme().ring
-                } else {
-                    cx.theme().border
-                })
-                .child(div().flex_1().min_w_0().child(name))
-                .child(action),
-        );
-        identity
+        fields
     }
 }
-
 /// One block of the inspector, divided from the block above it.
 fn section(cx: &App) -> Div {
     v_flex()

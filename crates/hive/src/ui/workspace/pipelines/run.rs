@@ -33,6 +33,7 @@ use sessions::LiveSession;
 mod stage;
 mod summary;
 mod timeline;
+pub(super) use timeline::working_icon;
 mod unsaved;
 use stage::{Stage, StageIcon as _, StageStatus};
 
@@ -238,6 +239,12 @@ impl RunView {
         let contract = self.contract.read(cx).value().to_string();
         self.decide(Decision::Approve(assignments, contract), cx);
     }
+    pub(super) fn active_session(&self, cx: &App) -> Option<EntityId> {
+        self.session
+            .as_ref()
+            .map(|(_, view)| view.read(cx).session().entity_id())
+    }
+
     pub(super) fn terminal(&mut self, ticket: Ticket, w: &mut Window, cx: &mut Context<Self>) {
         if ticket.run != self.id {
             return;

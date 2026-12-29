@@ -211,21 +211,24 @@ impl ButtonLook {
                 active_bg: theme.button_danger_active,
                 border: None,
             },
-            // Most bundled themes give primary the same hover color as its idle one, so
-            // the hover is derived: a step toward the page background reads in every theme.
+            // Derive hover only if the palette supplies no distinct hover color.
             Self::Primary => ButtonColors {
                 idle_bg: theme.button_primary,
-                hover_bg: theme
-                    .button_primary
-                    .mix_oklab(theme.background, PRIMARY_HOVER_WEIGHT),
+                hover_bg: if theme.button_primary_hover == theme.button_primary {
+                    theme
+                        .button_primary
+                        .mix_oklab(theme.background, PRIMARY_HOVER_WEIGHT)
+                } else {
+                    theme.button_primary_hover
+                },
                 idle_fg: theme.button_primary_foreground,
                 hover_fg: theme.button_primary_foreground,
                 active_bg: theme.button_primary_active,
                 border: None,
             },
             Self::Segment { selected: true } => ButtonColors {
-                idle_bg: theme.background,
-                hover_bg: theme.background,
+                idle_bg: theme.accent,
+                hover_bg: theme.accent,
                 idle_fg: theme.foreground,
                 hover_fg: theme.foreground,
                 active_bg: theme.background,
@@ -308,7 +311,7 @@ impl SmoothButton for Button {
     fn panel_toggle(self, open: bool, hover: &Hover, cx: &App) -> Stateful<Div> {
         self.toggled(open).smooth_hover(
             if open {
-                ButtonLook::Info
+                ButtonLook::Soft(cx.theme().foreground)
             } else {
                 ButtonLook::Ghost
             },

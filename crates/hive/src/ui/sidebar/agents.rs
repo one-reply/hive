@@ -1,6 +1,4 @@
-//! The agents strip of a worktree card (Orca-style): an overall status, the agents' logos and a
-//! count of the rest. Clicking it unfolds one row per agent session; a row shows that agent's
-//! terminal pane. The strip grows in and out with the agents, so it never pops.
+//! A worktree’s status opens its individual terminal sessions.
 #[cfg(test)]
 mod tests;
 
@@ -16,23 +14,16 @@ use crate::ui::hover::mix_colors;
 
 const STRIP_HEIGHT: Pixels = px(24.);
 const SESSION_ROW_HEIGHT: Pixels = px(24.);
-/// Space above the strip (to the meta row) and below the section (to the card's border).
-const SECTION_TOP: Pixels = px(2.);
-const SECTION_BOTTOM: Pixels = px(8.);
 const LOGO_SIZE: Pixels = px(13.);
-/// Logos the strip shows before collapsing the rest into "+N".
-const STRIP_LOGOS: usize = 5;
 const AGENTS_DURATION: Duration = Duration::from_millis(200);
-const STRIP_BACKGROUND_OPACITY: f32 = 0.03;
 const STRIP_HOVER_OPACITY: f32 = 0.07;
-const STRIP_BORDER_OPACITY: f32 = 0.06;
-const PILL_BACKGROUND_OPACITY: f32 = 0.06;
 /// How long the card keeps the tint of an agent that just came to need the user.
 const FLASH_DURATION: Duration = Duration::from_millis(650);
 const FLASH_OPACITY: f32 = 0.12;
 
 /// The agents part of one card: its eased height (the card adds it to its own) and content.
 pub(super) struct AgentsSection {
+    pub(super) toggle: Option<AnyElement>,
     pub(super) height: Pixels,
     pub(super) element: Option<AnyElement>,
     /// The status color of an agent that just came to need the user, and how much of its
@@ -97,13 +88,10 @@ impl Sidebar {
             && self
                 .agents_open
                 .contains(&(target.host.clone(), target.path.to_path_buf()));
-        let full = SECTION_TOP + STRIP_HEIGHT + SECTION_BOTTOM;
-        let height = if live.is_empty() {
-            px(0.)
-        } else if open {
-            full + SESSION_ROW_HEIGHT * live.len() as f32
+        let height = if open {
+            SESSION_ROW_HEIGHT * live.len() as f32
         } else {
-            full
+            px(0.)
         };
         let height = px(eased((key.clone(), "height"), height.as_f32(), window, cx));
         let unfolded = eased(
@@ -112,8 +100,9 @@ impl Sidebar {
             window,
             cx,
         );
-        if sessions.is_empty() || height < px(0.5) {
+        if sessions.is_empty() {
             return AgentsSection {
+                toggle: None,
                 height,
                 element: None,
                 attention,
@@ -121,7 +110,7 @@ impl Sidebar {
         }
         // Folded rows are clipped to nothing; building them would only keep their spinners
         // asking for frames.
-        let rows_shown = height > full;
+        let rows_shown = height > px(0.);
         // Keyed by session, so a row keeps its hover when another agent quits above it.
         let row_hovers: Vec<Hover> = sessions
             .iter()
@@ -135,34 +124,31 @@ impl Sidebar {
             self.projects
                 .read(cx)
                 .is_selected(target.host, target.project, target.worktree);
-        let element = v_flex()
-            .h(height)
-            .flex_none()
-            .overflow_hidden()
-            .opacity((height / full).min(1.))
-            .pt(SECTION_TOP)
-            .child(self.render_strip(
+        let toggle = (!live.is_empty()).then(|| {
+            self.render_strip(
                 &sessions,
                 &(target.host.clone(), target.path.to_path_buf()),
                 unfolded,
                 selected,
                 window,
                 cx,
-            ))
-            .child(
-                v_flex()
-                    // Clip rows before the bottom inset, even while the section animates.
-                    .h((height - full).max(px(0.)))
-                    .flex_none()
-                    .overflow_hidden()
-                    .children(sessions.iter().zip(row_hovers).map(|(session, hover)| {
-                        render_session(session, &target, &hover, &self.working, window, cx)
-                    })),
             )
-            .into_any_element();
+            .into_any_element()
+        });
+        let element = rows_shown.then(|| {
+            v_flex()
+                .h(height)
+                .flex_none()
+                .overflow_hidden()
+                .children(sessions.iter().zip(row_hovers).map(|(session, hover)| {
+                    render_session(session, &target, &hover, &self.working, window, cx)
+                }))
+                .into_any_element()
+        });
         AgentsSection {
+            toggle,
             height,
-            element: Some(element),
+            element,
             attention,
         }
     }
@@ -188,15 +174,21 @@ impl Sidebar {
         let hover = Hover::new((ElementId::from(strip_id.clone()), "hover"), window, cx);
         let fg = cx.theme().sidebar_foreground;
         let muted = cx.theme().muted_foreground;
-        let status = agent_status::foremost(sessions.iter().map(|session| session.status));
-        let hidden = sessions.len().saturating_sub(STRIP_LOGOS);
-        let pill = h_flex()
-            .h(STRIP_HEIGHT - px(6.))
+        let status = agent_status::foremost(sessions.iter().map(AgentSession::display_status));
+        let path_buf = path.clone();
+        h_flex()
+            .id(strip_id.clone())
+            .h(STRIP_HEIGHT)
             .px_1()
-            .gap_1()
+            .flex_none()
             .items_center()
+            .gap_0p5()
             .rounded_md()
-            .bg(fg.opacity(PILL_BACKGROUND_OPACITY))
+            .hover_bg(&hover, fg.opacity(0.), fg.opacity(STRIP_HOVER_OPACITY))
+            .cursor_pointer()
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Agent sessions").build(window, cx)
+            })
             .child(status_icon(
                 (ElementId::from(strip_id.clone()), "status"),
                 status,
@@ -204,40 +196,14 @@ impl Sidebar {
                 window,
                 cx,
             ))
-            .children(
-                sessions
-                    .iter()
-                    .take(STRIP_LOGOS)
-                    .map(|session| logo(session.kind, cx)),
-            )
-            .when(hidden > 0, |pill| {
-                pill.child(
+            .when(sessions.len() > 1, |row| {
+                row.child(
                     div()
                         .text_size(BADGE_TEXT)
                         .text_color(muted)
-                        .child(format!("+{hidden}")),
+                        .child(sessions.len().to_string()),
                 )
-            });
-        let path_buf = path.clone();
-        h_flex()
-            .id(strip_id)
-            .h(STRIP_HEIGHT)
-            .flex_none()
-            .mr_1p5()
-            .pl_0p5()
-            .pr_1()
-            .justify_between()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .border_color(fg.opacity(STRIP_BORDER_OPACITY))
-            .hover_bg(
-                &hover,
-                fg.opacity(STRIP_BACKGROUND_OPACITY),
-                fg.opacity(STRIP_HOVER_OPACITY),
-            )
-            .cursor_pointer()
-            .child(pill)
+            })
             .child(
                 Icon::new(Lucide::ChevronRight)
                     .size_3p5()
@@ -289,7 +255,7 @@ fn render_session(
         .text_size(META_TEXT)
         .child(status_icon(
             ("agent-status", id.as_u64() as usize),
-            session.status,
+            session.display_status(),
             working,
             window,
             cx,
@@ -307,7 +273,7 @@ fn render_session(
         .child(div().text_color(muted).child(if session.reported {
             session.status.label().to_owned()
         } else {
-            format!("{} · estimated", session.status.label())
+            format!("{} · estimated", session.status_label())
         }))
         .when_some(session.title.clone(), |row, title| {
             row.child(

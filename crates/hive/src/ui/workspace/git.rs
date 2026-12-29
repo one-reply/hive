@@ -147,7 +147,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let toggle_hover = Hover::new("toggle-right-sidebar", window, cx);
-        let border = cx.theme().border;
         let open = self.git_open;
         let selected_files = RightTab::selected(cx).is_files();
         let entered = entering("right-sidebar-tab", selected_files, window, cx);
@@ -155,9 +154,8 @@ impl Workspace {
         let width = self.git_width;
         let tab = |label: &'static str, icon: Lucide, choice, enabled: bool| {
             Tab::new()
-                .prefix(Icon::new(icon).small())
+                .prefix(h_flex().pl_2().child(Icon::new(icon).small()))
                 .label(label)
-                .h(TAB_BAR_HEIGHT)
                 .cursor_pointer()
                 .disabled(!enabled)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -169,8 +167,8 @@ impl Workspace {
             .flex_none()
             .child(
                 TabBar::new("right-sidebar-tabs")
-                    .underline()
-                    .small()
+                    .bg(cx.theme().sidebar)
+                    .items_center()
                     .flex_1()
                     .h_full()
                     .px_2()
@@ -184,13 +182,12 @@ impl Workspace {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
                     ),
             );
-        let header = self.window_drag_band(header, |_| true, cx);
         let content = v_flex()
+            .track_focus(&self.inspector_focus)
             .h_full()
             .w(width)
             .flex_none()
-            .border_l_1()
-            .border_color(border)
+            .bg(cx.theme().sidebar)
             .child(header)
             .child(div().flex_1().min_h_0().child(if selected_files {
                 super::cached_at_rest(&self.files_panel, entered)
@@ -243,7 +240,9 @@ impl Workspace {
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<GitResize>, window, cx| {
                     let width = px(clamp_git_panel_width(f32::from(
-                        window.viewport_size().width - event.event.position.x,
+                        window.viewport_size().width
+                            - super::WORKSPACE_MARGIN
+                            - event.event.position.x,
                     )));
                     if width != this.git_width {
                         this.git_width = width;
@@ -254,9 +253,7 @@ impl Workspace {
     }
 }
 
-/// The button that shows or hides the right sidebar. It stays in the window's top-right
-/// corner: in the sidebar's header while it is open, in the center's tab bar (or over the
-/// welcome screen) while it is closed. Callers pick the size.
+/// Shared by the title bar, the inspector and the dock panel toolbars.
 pub(crate) fn right_sidebar_toggle() -> Button {
     Button::new("toggle-right-sidebar")
         .toggled(false)

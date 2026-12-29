@@ -17,6 +17,7 @@ const TITLE_LINE_HEIGHT: f32 = 1.25;
 pub(in crate::ui::workspace) struct Attention {
     kind: AgentKind,
     pub(super) status: AgentStatus,
+    reason: &'static str,
     title: SharedString,
     agent: SharedString,
     location: SharedString,
@@ -54,6 +55,7 @@ impl Attention {
         Self {
             kind: session.kind,
             status: session.status,
+            reason: session.status_label(),
             title: title.to_owned().into(),
             agent: agent.into(),
             location: location.into(),
@@ -63,19 +65,21 @@ impl Attention {
     /// Title and body of the system notification for this report. `status` comes from the
     /// event itself: the listed session can still carry the previous poll's status.
     pub(in crate::ui::workspace) fn notification(&self, status: AgentStatus) -> (String, String) {
+        let reason = if status == self.status {
+            self.reason
+        } else {
+            status.label()
+        };
         (
             format!("{} · {}", self.agent, self.location),
-            format!("{} · {}", status.label(), self.title),
+            format!("{} · {}", reason, self.title),
         )
     }
 
     pub(super) fn label(&self) -> String {
         format!(
             "{} · {} · {} · {}",
-            self.status.label(),
-            self.title,
-            self.agent,
-            self.location
+            self.reason, self.title, self.agent, self.location
         )
     }
 
@@ -100,7 +104,7 @@ impl Attention {
                             .gap_1p5()
                             .text_color(color)
                             .child(Icon::new(icon).size_3p5())
-                            .child(self.status.label()),
+                            .child(self.reason),
                     )
                     .child(
                         h_flex()
@@ -240,6 +244,20 @@ mod tests {
             assert_eq!(details.location, "omna-app · Detached HEAD");
             assert!(details.label().starts_with(status.label()));
         }
+    }
+
+    #[test]
+    fn a_silent_start_does_not_confirm_a_permission_request() {
+        let mut session = session();
+        session.reported = false;
+        let details = Attention::new(&project(), None, &session);
+        assert!(details.label().starts_with("Needs attention"));
+        assert!(
+            details
+                .notification(session.status)
+                .1
+                .starts_with("Needs attention")
+        );
     }
 
     #[test]

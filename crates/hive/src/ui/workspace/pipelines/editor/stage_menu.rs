@@ -114,7 +114,7 @@ fn kept_review(t: &Template, i: usize) -> Option<&'static str> {
 /// Where the selection is once `removed` is gone: on the stage it was on, under that
 /// stage's new position. When the selected stage is the one removed it goes to development,
 /// or to the planner in a test recipe, which shows no development.
-fn selected_after_removal(selected: Item, removed: Item, kind: RecipeKind) -> Item {
+pub(super) fn selected_after_removal(selected: Item, removed: Item, kind: RecipeKind) -> Item {
     match (selected, removed) {
         (Item::Lane(at), Item::Lane(gone)) if at > gone => Item::Lane(at - 1),
         (Item::Review(at), Item::Review(gone)) if at > gone => Item::Review(at - 1),
@@ -155,7 +155,45 @@ fn fill_stage_menu(
     menu
 }
 
+/// One option per parallel group. Picking the current group never reorders its members.
+fn parallel_groups(template: &Template, selected: usize) -> Vec<(Option<usize>, String)> {
+    let mut groups = vec![(None, "Run on its own".into())];
+    for group in template.review_groups() {
+        let peers = group.filter(|&index| index != selected);
+        if let Some(last) = peers.clone().next_back() {
+            let names = peers
+                .map(|index| template.reviews[index].name.as_str())
+                .collect::<Vec<_>>();
+            groups.push((Some(last), names.join(", ")));
+        }
+    }
+    groups
+}
+
 impl TemplateEditor {
+    pub(in crate::ui::workspace::pipelines) fn parallel_picker(
+        &self,
+        review: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let group = self.template.review_group(review);
+        let current = group.clone().rev().find(|&index| index != review);
+        choice(
+            "review-parallel",
+            &current,
+            parallel_groups(&self.template, review),
+            cx,
+            move |editor: &mut Self, selected, w, cx| match selected {
+                Some(index) if !group.contains(&index) => editor.join(review, index, true, w, cx),
+                None if current.is_some() => {
+                    let after = editor.template.review_row(review) + 1;
+                    editor.move_to(Item::Review(review), after, w, cx);
+                }
+                _ => {}
+            },
+        )
+    }
+
     /// The menu of `stage` as the builder a dropdown or a right-click menu takes.
     pub(super) fn stage_menu(
         &self,

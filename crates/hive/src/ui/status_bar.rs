@@ -25,7 +25,8 @@ use crate::ui::{keymap, settings};
 
 /// Width of the per-provider bar in the status bar.
 const BAR_WIDTH: Pixels = px(56.);
-const BAR_HEIGHT: Pixels = px(4.);
+const BAR_HEIGHT: Pixels = px(3.);
+const WIDE_STATUS: Rems = rems(82.);
 const INACTIVE_ICON_OPACITY: f32 = 0.5;
 /// Width of the details card shown on hover.
 const CARD_WIDTH: Pixels = px(240.);
@@ -34,6 +35,10 @@ const CARD_WIDTH: Pixels = px(240.);
 const DIVIDER_HEIGHT: Pixels = px(12.);
 /// How long the keep-awake icon takes to change color between off, on and holding.
 const KEEP_AWAKE_TRANSITION: Duration = Duration::from_millis(180);
+
+fn show_details(width: Pixels, rem: Pixels) -> bool {
+    width >= WIDE_STATUS.to_pixels(rem)
+}
 
 pub struct StatusBarView {
     workspace: WeakEntity<Workspace>,
@@ -129,6 +134,10 @@ impl StatusBarView {
             .cursor_pointer()
             .xsmall()
             .icon(Icon::new(Lucide::Coffee).text_color(color))
+            .when(
+                show_details(window.viewport_size().width, window.rem_size()),
+                |button| button.label("Keep awake"),
+            )
             .tooltip(keep_awake_tooltip(enabled, holding))
             .on_click(move |_, _, cx| {
                 store.update(cx, |store, cx| {
@@ -238,6 +247,7 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
             .bg(cx.theme().muted)
             .into_any_element()
     };
+    let detailed = show_details(window.viewport_size().width, window.rem_size());
     let trigger = div()
         .id(("usage-trigger", ix))
         .role(Role::Group)
@@ -265,7 +275,17 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
                             )
                         }),
                 )
-                .child(summary),
+                .when(detailed, |row| {
+                    row.child(div().text_xs().child(provider.vendor.name()))
+                })
+                .child(summary)
+                .when_some(binding.filter(|_| detailed), |row, usage| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .child(format!("{}%", usage.remaining_percent())),
+                    )
+                }),
         );
     let provider = provider.clone();
     hover_card(
@@ -389,14 +409,32 @@ impl Render for StatusBarView {
             .editor
             .clone()
             .and_then(|editor| file_status::render(&editor, &self.file_spinner, window, cx));
+        let position = self.editor.as_ref().and_then(|panel| {
+            let document = panel.read(cx).document.read(cx);
+            if document.content.shows_preview()
+                || document.base.is_none()
+                || !show_details(window.viewport_size().width, window.rem_size())
+            {
+                return None;
+            }
+            let cursor = document.editor.read(cx).cursor_position();
+            Some(div().text_xs().child(format!(
+                "Ln {}, Col {}    UTF-8",
+                cursor.line + 1,
+                cursor.character + 1
+            )))
+        });
         self.file_spinner.keep_ticking(cx);
         StatusBar::new()
-            .bg(cx.theme().background)
+            .border_t_0()
+            .bg(cx.theme().status_bar)
+            .text_color(cx.theme().muted_foreground)
             .left(
                 Button::new("toggle-pipelines")
                     .cursor_pointer()
                     .xsmall()
-                    .icon(Lucide::PanelBottom)
+                    .icon(Lucide::Workflow)
+                    .label("Pipelines")
                     .accessibility_label("Toggle Pipelines")
                     .tooltip_with_action(
                         "Toggle Pipelines",
@@ -418,12 +456,13 @@ impl Render for StatusBarView {
                     .on_click(move |_, _, cx| usage.update(cx, |u, cx| u.refresh(cx)))
                     .smooth_hover(ButtonLook::Ghost, &refresh_hover, cx),
             )
-            .left(h_flex().gap_6().children(providers))
+            .left(h_flex().gap_3().children(providers))
             .right(
                 h_flex()
                     .gap_1()
                     .items_center()
                     .when_some(file, |row, file| row.child(file).child(divider(cx)))
+                    .children(position)
                     .child(keep_awake)
                     .child(
                         Button::new("settings")
@@ -442,7 +481,14 @@ impl Render for StatusBarView {
 mod tests {
     use super::{keep_awake_tooltip, level_position, level_ramp};
     use crate::ui::hover::mix_colors;
-    use gpui_kit::hsla;
+    use gpui_kit::{hsla, px};
+
+    #[test]
+    fn provider_names_and_caret_details_yield_to_controls_at_large_text_sizes() {
+        assert!(super::show_details(px(1440.), px(16.)));
+        assert!(!super::show_details(px(1440.), px(20.)));
+        assert!(!super::show_details(px(800.), px(16.)));
+    }
     use hive_core::usage::UsageLevel;
 
     #[test]

@@ -11,8 +11,6 @@ mod destinations;
 mod row;
 use attention::Attention;
 use destinations::{Header, Row, Section, Target};
-use hive_core::projects::Worktree;
-use std::path::Path;
 
 pub(super) const WIDTH: Pixels = px(600.);
 pub(super) const HEIGHT: Pixels = px(420.);
@@ -81,25 +79,17 @@ fn attention_sections(cx: &App) -> Vec<Section> {
     let pipelines = app.pipelines.read(cx);
     let projects = app.projects.read(cx);
     let mut rows = Vec::new();
-    for project in &projects.items {
-        let checkouts: Vec<(&Path, Option<&Worktree>)> = if project.worktrees.is_empty() {
-            vec![(&project.path, None)]
-        } else {
-            project
-                .worktrees
-                .iter()
-                .map(|worktree| (worktree.path.as_path(), Some(worktree)))
-                .collect()
-        };
-        for (path, worktree) in checkouts {
-            for session in agents.sessions(&project.host, path) {
-                if !session.unread || pipelines.ticket_for_session(session.session).is_some() {
-                    continue;
-                }
-                let attention = Attention::new(project, worktree, session);
-                rows.push(destinations::attention_row(attention, session.session));
-            }
+    // A checkout registered both as a project and as a worktree still has one queue entry.
+    for ((host, path), session) in agents.all() {
+        if !session.unread || pipelines.ticket_for_session(session.session).is_some() {
+            continue;
         }
+        let Some(project) = projects.owner(host, path) else {
+            continue;
+        };
+        let worktree = project.worktrees.iter().find(|tree| tree.path == *path);
+        let attention = Attention::new(project, worktree, session);
+        rows.push(destinations::attention_row(attention, session.session));
     }
     rows.extend(pipeline_rows(true, cx));
     for (id, (host, path), status) in pipelines.attention(cx) {
@@ -199,7 +189,7 @@ impl ListDelegate for Destinations {
         };
         window.close_dialog(cx);
         // Run after the dialog returns focus; otherwise it would steal focus from the pane.
-        window.defer(cx, move |_, cx| {
+        window.defer(cx, move |window, cx| {
             let app = AppState::get(cx);
             match target {
                 Target::Pipeline(id) => {
@@ -216,6 +206,19 @@ impl ListDelegate for Destinations {
                     worktree,
                 } => {
                     let projects = app.projects.clone();
+                    // Selecting the current worktree emits no change, so uncover it explicitly.
+                    if let Some(workspace) = workspace_in(window, cx) {
+                        workspace.update(cx, |workspace, cx| {
+                            let destination = (host.clone(), project.clone());
+                            if workspace.shown.as_ref() == Some(&destination) {
+                                workspace.restore_dock(window, cx);
+                            } else if let Some(slot) =
+                                workspace.pipeline_panels.get_mut(&destination)
+                            {
+                                slot.hide_for_reveal();
+                            }
+                        });
+                    }
                     projects.update(cx, |projects, cx| {
                         projects.select(&host, &project, worktree.as_deref(), cx)
                     });

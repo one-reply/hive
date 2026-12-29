@@ -30,29 +30,23 @@ mod tab_icon;
 const DRAG_PREVIEW_SIZE: Size<Pixels> = size(px(96.), px(30.));
 /// The 20px close button has a 12px icon: pulling it 8px left keeps the label-to-icon gap at 12px.
 const CLOSE_BUTTON_PULL: Pixels = px(8.);
-/// Width of the left border gpui-component draws on every `Tab`, the first one included.
-const FIRST_TAB_BORDER: Pixels = px(1.);
-/// How long a tab's selected background and border take to fade in or out.
+/// How long a tab's selected background takes to fade in or out.
 const TAB_SELECTION_FADE: Duration = Duration::from_millis(180);
 
 /// `DockSkin` with Hive's own tab bar. Build it with [`CenterDock::dock_area`].
 pub(super) struct CenterDock {
     skin: Rc<DockSkin>,
-    tab_inset: Rc<Cell<Pixels>>,
 }
 
 impl CenterDock {
-    /// A center `DockArea` wearing this appearance. `tab_inset` is the space the tab bar
-    /// leaves free at its left end; the workspace writes it when the title bar sits there.
     pub(super) fn dock_area(
         id: impl Into<SharedString>,
-        tab_inset: Rc<Cell<Pixels>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<DockArea> {
         cx.new(|cx| {
             let skin = DockSkin::new(cx);
-            DockArea::new(id, None, window, cx).with_renderer(Rc::new(Self { skin, tab_inset }))
+            DockArea::new(id, None, window, cx).with_renderer(Rc::new(Self { skin }))
         })
     }
 }
@@ -109,7 +103,6 @@ impl DockAreaRenderer for CenterDock {
             skin: self.skin.tab_group_renderer(),
             scroll_handle: ScrollHandle::default(),
             last_active_ix: Rc::new(Cell::new(None)),
-            tab_inset: self.tab_inset.clone(),
         })
     }
 }
@@ -123,8 +116,6 @@ struct CenterTabs {
     /// scrolls the new tab into view. A clicked tab reveals itself, so a click records its
     /// index first and skips the snap.
     last_active_ix: Rc<Cell<Option<usize>>>,
-    /// Width kept free before the first tab; see [`CenterDock::dock_area`].
-    tab_inset: Rc<Cell<Pixels>>,
 }
 
 impl TabGroupRenderer for CenterTabs {
@@ -213,19 +204,11 @@ impl TabGroupRenderer for CenterTabs {
             .collect();
         working.update(cx, |working, cx| working.keep_ticking(cx));
 
-        let inset = self.tab_inset.get();
         TabBar::new("tab-bar")
             .track_scroll(&self.scroll_handle)
-            .map(|bar| {
-                if inset > px(0.) {
-                    bar.prefix(div().w(inset).flex_none())
-                } else {
-                    // gpui-component keeps the first tab's left border even without a prefix,
-                    // doubling the divider on the bar's left. Tucking the bar under that divider
-                    // hides the border; the workspace title bar repaints the divider on top.
-                    bar.ml(-FIRST_TAB_BORDER)
-                }
-            })
+            .h(super::TAB_BAR_HEIGHT)
+            .px_3()
+            .items_center()
             .children(tabs)
             .last_empty_space(render_empty_space(group, droppable))
             .suffix(render_suffix(group, window, cx))
@@ -522,24 +505,15 @@ fn render_suffix(group: &TabGroupContext, window: &mut Window, cx: &mut App) -> 
         .items_center()
         .top_0()
         .right_0()
-        .border_l_1()
-        .border_b_1()
-        .h_full()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().tokens.tab_bar)
-        .px_2()
+        .pl_2()
         .gap_1()
         .children(suffix)
         .child(
-            h_flex()
-                .gap_1()
-                // The strip above the center drags the window; the buttons must win.
-                .occlude()
-                .children(
-                    buttons
-                        .into_iter()
-                        .map(|button| button.xsmall().ghost().tab_stop(false)),
-                ),
+            h_flex().gap_1().occlude().children(
+                buttons
+                    .into_iter()
+                    .map(|button| button.xsmall().ghost().tab_stop(false)),
+            ),
         )
 }
 

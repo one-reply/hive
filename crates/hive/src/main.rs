@@ -145,6 +145,7 @@ fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Hive".into()),
+            traffic_light_position: Some(ui::workspace::TRAFFIC_LIGHTS),
             ..TitleBar::title_bar_options()
         }),
         display_id,

@@ -1,6 +1,6 @@
 //! Each pending ticket owns a real PTY; views attach to an existing session on demand.
 use super::*;
-use crate::state::agents::Agents;
+use crate::state::agents::{Agents, visible_status};
 use crate::state::terminal_session::{SessionEvent, SessionStatus};
 use hive_core::agent::AgentStatus;
 use hive_core::agent::launch::{Launch, PipelineLaunch, PipelineRole};
@@ -34,13 +34,26 @@ fn request_label(status: AgentStatus) -> Option<&'static str> {
     }
 }
 
+/// Quiet output cannot confirm idleness or identify the dialog blocking a launch.
+fn observed_status(status: Option<AgentStatus>, exact: bool) -> Option<AgentStatus> {
+    status
+        .filter(|status| exact || *status != AgentStatus::Idle)
+        .map(|status| visible_status(status, exact))
+}
+
 impl Pipelines {
-    fn agent_status(&self, ticket: &Ticket, agents: &Agents, cx: &App) -> Option<AgentStatus> {
+    pub(crate) fn agent_status(
+        &self,
+        ticket: &Ticket,
+        agents: &Agents,
+        cx: &App,
+    ) -> Option<AgentStatus> {
         let session = &self.live.get(ticket)?.session;
         if session.read(cx).exited {
             return None;
         }
-        agents.recipient(session.entity_id()).status
+        let recipient = agents.recipient(session.entity_id());
+        observed_status(recipient.status, recipient.exact)
     }
 
     /// A step whose agent works again after a failed turn no longer needs a retry.
@@ -285,7 +298,22 @@ impl Pipelines {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentStatus, TurnOutcome, request_label, turn_outcome};
+    use super::{AgentStatus, TurnOutcome, observed_status, request_label, turn_outcome};
+
+    #[test]
+    fn agent_feedback_distinguishes_silent_tools_from_confirmed_waits() {
+        use AgentStatus::*;
+        assert_eq!(observed_status(None, false), None);
+        assert_eq!(observed_status(Some(Idle), false), None);
+        assert_eq!(
+            observed_status(Some(WaitingApproval), false),
+            Some(WaitingInput)
+        );
+        for status in [Idle, Working, WaitingInput, WaitingApproval, Done, Failed] {
+            assert_eq!(observed_status(Some(status), true), Some(status));
+        }
+        assert_eq!(observed_status(Some(Working), false), Some(Working));
+    }
 
     #[test]
     fn a_finished_turn_waits_for_the_user_instead_of_failing_the_step() {

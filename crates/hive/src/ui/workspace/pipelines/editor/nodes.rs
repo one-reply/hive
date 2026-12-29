@@ -8,7 +8,6 @@ use hive_core::agent::AgentKind;
 /// What a stage card shows. The canvas and the card under the pointer draw it the same way.
 #[derive(Clone)]
 pub(super) struct Face {
-    pub(super) role: RoleKind,
     pub(super) glyph: Lucide,
     pub(super) title: SharedString,
     pub(super) detail: Detail,
@@ -23,14 +22,34 @@ pub(super) enum Detail {
     Note(SharedString),
 }
 
+/// When the only lane overrides the shared agent, show the agent that will actually work.
+/// While editing either profile, keep the card and the inspector on the same one.
+fn development_card(template: &Template, selected: Item) -> Item {
+    if let [lane] = template.lanes.as_slice()
+        && (selected == Item::Lane(0)
+            || (selected != Item::Development && lane.profile != template.development.profile))
+    {
+        return Item::Lane(0);
+    }
+    Item::Development
+}
+
 impl Face {
     /// The role tile and the two lines of text, for a row the caller sizes and frames.
-    pub(super) fn content(&self, cx: &App) -> [AnyElement; 2] {
-        let color = self.role.color(cx);
+    pub(super) fn content(&self, selected: bool, cx: &App) -> [AnyElement; 2] {
+        let color = if selected {
+            cx.theme().warning
+        } else {
+            cx.theme().muted_foreground
+        };
         let detail = match &self.detail {
             Detail::Agent(agent, line) => h_flex()
-                .gap_1()
-                .child(agent_logo::icon(*agent, cx).size_3())
+                .gap_1p5()
+                .child(
+                    agent_logo::icon(*agent, cx)
+                        .size_3p5()
+                        .text_color(cx.theme().muted_foreground),
+                )
                 .child(
                     div()
                         .truncate()
@@ -44,19 +63,18 @@ impl Face {
             div()
                 .size_6()
                 .flex_none()
-                .rounded_md()
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(color.alpha(0.14))
-                .child(Icon::new(self.glyph).size_4().text_color(color))
+                .child(Icon::new(self.glyph).size_5().text_color(color))
                 .into_any_element(),
             v_flex()
                 .flex_1()
                 .min_w_0()
+                .gap_0p5()
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_sm()
                         .truncate()
                         .child(self.title.clone()),
@@ -96,21 +114,17 @@ impl TemplateEditor {
             (name.clone(), profile.agent, profile.model.clone())
         };
         let role = self.role(item);
-        let detail = if item == Item::Development {
+        let fork = item == Item::Development && self.template.lanes.len() > 1;
+        let detail = if fork {
             let n = self.template.lanes.len();
-            Detail::Note(format!("{n} parallel {}", if n == 1 { "lane" } else { "lanes" }).into())
+            Detail::Note(count(n, "lane", "parallel lanes").into())
         } else if model.is_empty() {
             Detail::Agent(agent, agent.name().into())
         } else {
             Detail::Agent(agent, format!("{} · {}", agent.name(), model).into())
         };
         Face {
-            role,
-            glyph: if item == Item::Development {
-                Lucide::GitFork
-            } else {
-                role.icon()
-            },
+            glyph: if fork { Lucide::GitFork } else { role.icon() },
             title: title.into(),
             detail,
         }
@@ -142,7 +156,7 @@ impl TemplateEditor {
         let movable = self.is_movable(item);
         let conditional = matches!(item, Item::Review(i) if self.is_conditional(i, cx));
         let at = layout.placement(item);
-        let color = face.role.color(cx);
+        let focus = cx.theme().ring;
         let id = SharedString::from(format!("pipeline-{kind}-{ix}"));
         let hover = Hover::new(id.clone(), w, cx);
         let selected = item == self.selected;
@@ -153,18 +167,34 @@ impl TemplateEditor {
             .top(units(at.y))
             .w(units(at.w))
             .h(units(at.h))
-            .px_2()
-            .gap_2()
-            .rounded_lg()
+            .px_3()
+            .gap_2p5()
+            .rounded_xl()
             .role(Role::Button)
-            .aria_label(card_label(&face.title, conditional))
+            .aria_label(format!(
+                "{}, {}",
+                card_label(&face.title, conditional),
+                self.role(item).label()
+            ))
             .tab_index(0)
             .cursor_pointer()
             .border_1()
-            .border_color(if selected { color } else { cx.theme().border })
-            .when(selected, |e| e.border_2())
-            .focus_visible(move |s| s.border_color(color))
-            .children(face.content(cx))
+            .border_color(if selected {
+                map::wire_ink(
+                    cx.theme().tab_active,
+                    cx.theme().warning,
+                    cx.theme().foreground,
+                )
+            } else {
+                cx.theme().border
+            })
+            .aria_toggled(if selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .focus_visible(move |s| s.border_2().border_color(focus))
+            .children(face.content(selected, cx))
             .when(conditional, |e| {
                 e.child(
                     Icon::new(Lucide::Funnel)
@@ -190,7 +220,11 @@ impl TemplateEditor {
         }
         let card = react(node, reaction(self.dragging, item), cx).hover_bg(
             &hover,
-            cx.theme().sidebar,
+            if selected {
+                cx.theme().tab_active
+            } else {
+                cx.theme().list_hover
+            },
             cx.theme().accent,
         );
         // A right click offers what the ⋯ menu offers the selected stage.
@@ -205,23 +239,24 @@ impl TemplateEditor {
         let (icon, color) = if self.template.auto_approves_plan() {
             (Lucide::FastForward, cx.theme().muted_foreground)
         } else {
-            (Lucide::UserRoundCheck, RoleKind::Human.color(cx))
+            (Lucide::UserRoundCheck, cx.theme().secondary_foreground)
         };
         let id = SharedString::from("pipeline-plan-gate");
         let hover = Hover::new(id.clone(), w, cx);
+        let focus = cx.theme().ring;
         let gate = marker(at, icon, words.label, color, cx)
             .id(id)
             .role(Role::Button)
             .aria_label(format!("Plan approval: {}", words.hint))
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(color))
+            .focus_visible(move |s| s.border_color(focus))
             .when(!self.template.shared_contract, |gate| gate.cursor_pointer())
             .tooltip(move |window, cx| Tooltip::new(words.hint).build(window, cx));
         on_activate(gate, cx, |s, _, cx| {
             s.template.toggle_plan_approval();
             cx.notify();
         })
-        .hover_bg(&hover, cx.theme().background, cx.theme().accent)
+        .hover_bg(&hover, cx.theme().tab_active, cx.theme().button_hover)
         .into_any_element()
     }
 
@@ -237,41 +272,49 @@ impl TemplateEditor {
             )
             .on_drop(cx.listener(|s, dragged: &Dragged, w, cx| s.dropped(dragged, w, cx)))
             .child(map::wires(l.clone(), self.selected, &self.template, cx))
-            .child(marker(
-                l.start,
-                Lucide::Play,
-                "Start",
-                cx.theme().muted_foreground,
-                cx,
-            ))
             .child(self.plan_gate(l.approve, w, cx))
             .child(marker(
                 l.end,
-                Lucide::Flag,
+                Lucide::CircleCheck,
                 if l.development {
-                    "Final acceptance"
+                    "Accept changes"
                 } else {
                     "Results"
                 },
-                RoleKind::Human.color(cx),
+                cx.theme().secondary_foreground,
                 cx,
             ));
-        let development = l.development.then_some(Item::Development);
-        if l.development {
+        if let Some(join) = l.join {
+            let parallel = l.rows.first().is_some_and(|group| group.len() > 1);
             graph = graph.child(marker(
-                l.join,
-                Lucide::GitMerge,
-                "Join lanes",
-                RoleKind::Build.color(cx),
+                join,
+                if parallel {
+                    Lucide::GitFork
+                } else {
+                    Lucide::GitMerge
+                },
+                if parallel {
+                    "Parallel reviews"
+                } else {
+                    "Join lanes"
+                },
+                cx.theme().secondary_foreground,
                 cx,
             ));
         }
-        for item in std::iter::once(Item::Planner)
-            .chain(development)
-            .chain((0..l.lanes.len()).map(Item::Lane))
-            .chain((0..l.reviews.len()).map(Item::Review))
-        {
-            graph = graph.child(self.node(item, &l, w, cx));
+        graph = graph.child(self.node(Item::Planner, &l, w, cx));
+        if let Some(routes) = self.route_zones(&l, cx) {
+            graph = graph.children(routes);
+        } else if l.development {
+            graph =
+                graph.child(self.node(development_card(&self.template, self.selected), &l, w, cx));
+            if l.lanes.len() > 1 {
+                graph =
+                    graph.children((0..l.lanes.len()).map(|i| self.node(Item::Lane(i), &l, w, cx)));
+            }
+        }
+        for review in 0..l.reviews.len() {
+            graph = graph.child(self.node(Item::Review(review), &l, w, cx));
         }
         // A tester sends its findings nowhere, so it has no port to route them.
         if l.development {
@@ -284,7 +327,9 @@ impl TemplateEditor {
             .h_full()
             .flex_1()
             .min_w_0()
-            .child(self.palette(w, cx))
+            .when(self.show_palette, |canvas| {
+                canvas.child(self.palette(w, cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -313,8 +358,6 @@ impl TemplateEditor {
                         .px_3()
                         .py_1p5()
                         .gap_2()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
                         .child(
                             Icon::new(Lucide::CornerUpLeft)
                                 .size_3()
@@ -325,6 +368,7 @@ impl TemplateEditor {
             })
     }
 }
+
 /// What a screen reader says of a stage card; the funnel icon of a review limited to some
 /// paths is put into words.
 fn card_label(title: &str, conditional: bool) -> String {
@@ -370,18 +414,37 @@ fn marker(at: BoxAt, icon: Lucide, label: &'static str, color: Hsla, cx: &App) -
         .w(units(at.w))
         .h(units(at.h))
         .justify_center()
-        .gap_1()
-        .bg(cx.theme().background)
+        .gap_1p5()
+        .bg(cx.theme().tab_active)
         .rounded_full()
+        .text_color(cx.theme().secondary_foreground)
         .border_1()
-        .border_color(color.alpha(0.42))
+        .border_color(transparent_black())
         .child(Icon::new(icon).size_3().text_color(color))
         .child(div().text_xs().child(label))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Template, card_label, plan_gate_words};
+    use super::{Item, Template, card_label, development_card, plan_gate_words};
+
+    #[test]
+    fn development_shows_the_only_lanes_override_unless_editing_the_default() {
+        let mut recipe = Template::default();
+        assert_eq!(
+            development_card(&recipe, Item::Review(0)),
+            Item::Development
+        );
+        assert_eq!(development_card(&recipe, Item::Lane(0)), Item::Lane(0));
+        recipe.lanes[0].profile.model = "override".into();
+        assert_eq!(development_card(&recipe, Item::Review(0)), Item::Lane(0));
+        assert_eq!(
+            development_card(&recipe, Item::Development),
+            Item::Development
+        );
+        recipe.insert_lane(1, "API");
+        assert_eq!(development_card(&recipe, Item::Lane(0)), Item::Development);
+    }
 
     #[test]
     fn a_conditional_reviews_card_says_so_to_a_screen_reader() {

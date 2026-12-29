@@ -1,15 +1,13 @@
-//! Project tree (Orca-style): colored project headers → worktree cards. Sessions will hang
-//! under worktrees.
+//! Projects, their worktrees and expandable session lists.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::ui::text_field::TextField;
-use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY};
+use crate::ui::theme::SELECTED_BACKGROUND_OPACITY;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::motion::{Transition, transition};
-use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -40,8 +38,8 @@ mod header_tests;
 use crate::app::AppState;
 use crate::state::projects::Projects;
 use crate::state::store::Store;
-use crate::ui::agent_status::{self, ACTIVE_COLOR};
-use crate::ui::disclosure::{lingering, reveal};
+use crate::ui::agent_status;
+use crate::ui::disclosure::reveal;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _, mix_colors};
 use crate::ui::list_motion::{moved_item, placed};
 use crate::ui::stepped_spinner::SteppedSpinner;
@@ -49,9 +47,9 @@ use crate::ui::{project_badge, settings};
 
 /// Detached-HEAD badge (Tailwind amber-500, git's "modified" decoration).
 const DETACHED_COLOR: u32 = 0xf59e0b;
-const HEADER_HEIGHT: Pixels = px(28.);
+const HEADER_HEIGHT: Pixels = px(34.);
 const HEADER_INSET: Pixels = px(10.);
-const TITLE_TEXT: Pixels = px(13.);
+const TITLE_TEXT: Rems = rems(13.5 / 16.);
 const META_TEXT: Pixels = px(11.);
 const BADGE_TEXT: Pixels = px(10.);
 const BADGE_HEIGHT: Pixels = px(16.);
@@ -62,7 +60,7 @@ const BADGE_LINE_HEIGHT: Pixels = px(14.);
 /// label centered in its line box both read high/low by about a pixel: the box drops by this
 /// much to center on the title's lowercase, and the label rises by the same amount inside it.
 const PRIMARY_BADGE_OPTICAL_SHIFT: Pixels = px(1.);
-const STATUS_DOT: Pixels = px(8.);
+const BRANCH_ICON: Pixels = px(14.);
 const PROJECT_BADGE: Pixels = px(14.);
 /// Rows under a project header have fixed heights, so the collapse animation knows the
 /// height of the list without measuring it.
@@ -81,7 +79,7 @@ const TREE_LINE_X: Pixels = px(17.);
 /// The branch stops short of the card's border.
 const TREE_BRANCH_GAP: Pixels = px(2.);
 const TREE_LINE_WIDTH: Pixels = px(1.);
-const TREE_LINE_OPACITY: f32 = 0.2;
+const TREE_LINE_OPACITY: f32 = 0.05;
 
 pub struct Sidebar {
     projects: Entity<Projects>,
@@ -115,7 +113,6 @@ impl Sidebar {
         };
         let observers = vec![
             cx.observe(&AppState::get(cx).pipelines.clone(), |_, _, cx| cx.notify()),
-            cx.observe(&AppState::get(cx).attention.clone(), |_, _, cx| cx.notify()),
             cx.observe(&pull_requests, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&agents, |_, _, cx| cx.notify()),
@@ -231,7 +228,7 @@ impl Sidebar {
                         .left_0()
                         .w(ACTIVE_PROJECT_LINE_WIDTH)
                         .rounded_full()
-                        .bg(accent.opacity(active)),
+                        .bg(accent.opacity(active * SELECTED_BACKGROUND_OPACITY)),
                 )
             })
             .child(header)
@@ -379,7 +376,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .text_size(TITLE_TEXT)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .truncate()
                     .child(project.name.clone()),
             )
@@ -510,14 +507,29 @@ impl Sidebar {
             window,
             cx,
         );
-        let dot = mix_colors(muted_fg.opacity(0.4), rgb(ACTIVE_COLOR).into(), lit);
+        let icon = mix_colors(muted_fg, cx.theme().foreground, lit);
         let title_row = h_flex()
             .gap_2()
-            .child(div().size(STATUS_DOT).flex_none().rounded_full().bg(dot))
+            .child(
+                Icon::new(if worktree.is_some() {
+                    Lucide::GitBranch
+                } else {
+                    Lucide::Folder
+                })
+                .size(BRANCH_ICON)
+                .flex_none()
+                .text_color(icon),
+            )
             .child(
                 div()
                     .min_w_0()
+                    .flex_1()
                     .text_size(TITLE_TEXT)
+                    .when(card.is_selected, |title| {
+                        title
+                            .text_color(cx.theme().foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
                     .truncate()
                     .child(card.title.clone()),
             )
@@ -525,8 +537,7 @@ impl Sidebar {
         let meta_row = (host.is_some() || card.meta.is_some()).then(|| {
             h_flex()
                 .gap_1p5()
-                // Under the title, past the status dot and its gap.
-                .pl(STATUS_DOT + px(8.))
+                .pl(BRANCH_ICON + px(8.))
                 .text_size(META_TEXT)
                 .text_color(muted_fg)
                 .when_some(host, |row, host| {
@@ -539,8 +550,8 @@ impl Sidebar {
         } else {
             CARD_HEIGHT
         };
-        let pr =
-            worktree.map(|worktree| self.pr_card(project, worktree, card.is_selected, window, cx));
+        let pr = worktree
+            .and_then(|worktree| self.pr_card(project, worktree, card.is_selected, window, cx));
         let height = header_height
             + card.agents.height
             + if pr.is_some() {
@@ -582,23 +593,20 @@ impl Sidebar {
             .pl_2()
             .pr_1p5()
             .rounded_lg()
-            .border_1()
             .hover_bg(
                 &card_hover,
                 card.agents
                     .tinted(fg.opacity(SELECTED_BACKGROUND_OPACITY * selection)),
                 card.agents.tinted(fg.opacity(hover)),
             )
-            .border_color(fg.opacity(SELECTED_BORDER_OPACITY * selection))
             .cursor_pointer()
             .child(
                 v_flex()
-                    // The card's own border takes a pixel at the top and the bottom.
-                    .h(header_height - px(2.))
+                    .h(header_height)
                     .flex_none()
                     .justify_center()
                     .gap_1p5()
-                    .child(title_row)
+                    .child(title_row.children(card.agents.toggle))
                     .children(meta_row),
             )
             .children(pr)
@@ -651,82 +659,41 @@ impl Render for Sidebar {
         // Every Working indicator is built by now: folded projects and rows build none.
         self.working.keep_ticking(cx);
         let add_hover = Hover::new("add-project", window, cx);
-        let attention_hover = Hover::new("needs-attention", window, cx);
-        let attention = AppState::get(cx).attention.read(cx).count();
-        // Holds the last count while the badge fades out; a count already there at launch is
-        // drawn at rest.
-        let badge = lingering(
-            "attention-count",
-            (attention > 0).then_some(attention),
-            window,
-            cx,
-        );
         let theme = cx.theme();
         let (fg, muted_fg) = (theme.sidebar_foreground, theme.muted_foreground);
 
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
+            .bg(theme.title_bar)
             .text_color(fg)
             .child(
                 h_flex()
                     .justify_between()
                     .pl_4()
-                    // Matches the title bar's inset so the add button lines up under the toggle.
-                    .pr_2()
-                    .pt_3()
-                    .pb_2()
+                    .pr_3()
+                    .h_12()
+                    .flex_none()
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(muted_fg)
                             .child("Projects"),
                     )
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                // Without a count the bell stays quiet. The badge is an empty
-                                // `Badge` pinned to the bell's corner, so its count hangs off it
-                                // as it would around the bell, and it can fade.
-                                div()
-                                    .relative()
-                                    .child(
-                                        Button::new("needs-attention")
-                                            .cursor_pointer()
-                                            .small()
-                                            .icon(Lucide::Bell)
-                                            .tooltip(format!("Needs attention · {attention}"))
-                                            .on_click(|_, window, cx| {
-                                                crate::ui::workspace::switcher::open(
-                                                    true, window, cx,
-                                                )
-                                            })
-                                            .smooth_hover(ButtonLook::Ghost, &attention_hover, cx),
-                                    )
-                                    .when_some(badge, |bell, (count, shown)| {
-                                        bell.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .right_0()
-                                                .opacity(shown)
-                                                .child(Badge::new().count(count)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new("add-project")
-                                    .cursor_pointer()
-                                    .small()
-                                    .icon(Lucide::FolderPlus)
-                                    .tooltip("Add project")
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                        h_flex().gap_1().child(
+                            Button::new("add-project")
+                                .cursor_pointer()
+                                .small()
+                                .icon(Lucide::FolderPlus)
+                                .tooltip("Add project")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.add_projects(window, cx)
-                                    }))
-                                    .smooth_hover(ButtonLook::Ghost, &add_hover, cx),
-                            ),
+                                    }),
+                                )
+                                .smooth_hover(ButtonLook::Ghost, &add_hover, cx),
+                        ),
                     ),
             )
             .child(
@@ -748,6 +715,17 @@ impl Render for Sidebar {
                             .children(rows)
                             .child(self.project_drop_target(None).flex_1().min_h(HEADER_HEIGHT)),
                     ),
+            )
+            .child(
+                div().px_3().pb_3().child(
+                    Button::new("sidebar-new-agent")
+                        .cursor_pointer()
+                        .small()
+                        .w_full()
+                        .icon(Lucide::Plus)
+                        .label("New agent")
+                        .dropdown_menu(crate::ui::workspace::new_agent_menu),
+                ),
             )
     }
 }

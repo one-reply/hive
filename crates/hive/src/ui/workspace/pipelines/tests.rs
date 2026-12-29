@@ -5,6 +5,19 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, FocusHandle, KeyBinding, TestAppContext, Window, div};
 use hive_core::pipeline::{Assignment, Lane, Report, Run, Template};
 
+#[gpui::test]
+fn save_workflow_is_bound_only_in_the_recipe_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(super::task_key_bindings()));
+    cx.add_empty_window().update(|window, _| {
+        let label =
+            |context| crate::ui::key_hint::tooltip("Save", &super::SaveWorkflow, context, window);
+        assert_eq!(label(super::WORKFLOW_CONTEXT), "Save (⌘S)");
+        for context in ["Workspace", "Terminal", "TaskEditor"] {
+            assert_eq!(label(context), "Save");
+        }
+    });
+}
+
 #[test]
 fn the_phase_names_every_review_still_at_work() {
     // Code review, QA and Security & performance, all three together.
@@ -110,21 +123,22 @@ fn shortcut_and_project_switch_preserve_independent_drawer_and_document_focus(
         )]);
     });
     let (view, cx) = cx.add_window_view(|w, cx| {
-        let slots = ["/api", "/web"].map(|p| PanelSlot {
-            view: cx.new(|cx| PipelinePanel {
-                host: Default::default(),
-                project: p.into(),
-                focus: cx.focus_handle(),
-                screen: Screen::Library,
-                draft: None,
-                selected_template: None,
-                history: PipelinePanel::history_list(),
-                entries: std::rc::Rc::from([]),
-                age_tick: None,
-                _subscriptions: vec![],
-            }),
-            open: false,
-            previous: None,
+        let slots = ["/api", "/web"].map(|p| {
+            PanelSlot::new(
+                cx.new(|cx| PipelinePanel {
+                    host: Default::default(),
+                    project: p.into(),
+                    focus: cx.focus_handle(),
+                    screen: Screen::Library,
+                    draft: None,
+                    selected_template: None,
+                    history: PipelinePanel::history_list(),
+                    entries: std::rc::Rc::from([]),
+                    age_tick: None,
+                    _subscriptions: vec![],
+                }),
+                cx,
+            )
         });
         let documents = [cx.focus_handle(), cx.focus_handle()];
         documents[0].focus(w, cx);

@@ -11,9 +11,6 @@ use hive_core::agent::AgentStatus;
 
 use crate::ui::entrance::entering_with;
 
-/// The green of what is alive: a worktree with an open terminal, an agent at work (Tailwind
-/// emerald-500, as in Orca).
-pub(crate) const ACTIVE_COLOR: u32 = 0x10b981;
 /// A new status icon grows from this scale to its own size while it fades in, never past it.
 const ARRIVAL_SCALE: f32 = 0.85;
 const ARRIVAL_DURATION: Duration = Duration::from_millis(220);
@@ -39,7 +36,7 @@ pub(crate) fn foremost(statuses: impl IntoIterator<Item = AgentStatus>) -> Agent
 pub(crate) fn color(status: AgentStatus, cx: &App) -> Hsla {
     let theme = cx.theme();
     match status {
-        AgentStatus::Working => rgb(ACTIVE_COLOR).into(),
+        AgentStatus::Working => theme.muted_foreground,
         AgentStatus::WaitingInput | AgentStatus::WaitingApproval => theme.warning,
         AgentStatus::Done => theme.success,
         AgentStatus::Failed => theme.danger,
@@ -65,7 +62,8 @@ pub(crate) fn icon(
     let glyph = match status {
         // The spinner turns already; a scale would replace its rotation.
         AgentStatus::Working => None,
-        AgentStatus::WaitingInput | AgentStatus::WaitingApproval => Some(Lucide::CircleAlert),
+        AgentStatus::WaitingInput => Some(Lucide::CircleAlert),
+        AgentStatus::WaitingApproval => Some(Lucide::CirclePause),
         AgentStatus::Done => Some(Lucide::CircleCheck),
         AgentStatus::Failed => Some(Lucide::CircleX),
         AgentStatus::Idle => Some(Lucide::Circle),

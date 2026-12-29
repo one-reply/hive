@@ -64,9 +64,9 @@ pub(super) fn of_panel(view: AnyView, cx: &App) -> Option<AnyElement> {
 
 fn panel_glyph(panel: TypeId, theme: &ThemeColor) -> Option<(Lucide, Hsla)> {
     if panel == TypeId::of::<TerminalPanel>() {
-        Some((Lucide::SquareSplitHorizontal, theme.green))
+        Some((Lucide::Terminal, theme.muted_foreground))
     } else if panel == TypeId::of::<DiffPanel>() || panel == TypeId::of::<ConflictPanel>() {
-        Some((Lucide::GitBranch, theme.red))
+        Some((Lucide::GitBranch, theme.muted_foreground))
     } else {
         None
     }
@@ -77,16 +77,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_and_git_panels_use_the_shell_and_git_colors_in_both_themes() {
+    fn terminal_and_git_tabs_keep_distinct_shapes_in_both_modes() {
         for theme in [ThemeColor::light(), ThemeColor::dark()] {
             assert_eq!(
                 panel_glyph(TypeId::of::<TerminalPanel>(), &theme),
-                Some((Lucide::SquareSplitHorizontal, theme.green))
+                Some((Lucide::Terminal, theme.muted_foreground))
             );
             for panel in [TypeId::of::<DiffPanel>(), TypeId::of::<ConflictPanel>()] {
                 assert_eq!(
                     panel_glyph(panel, &theme),
-                    Some((Lucide::GitBranch, theme.red))
+                    Some((Lucide::GitBranch, theme.muted_foreground))
                 );
             }
             assert_eq!(panel_glyph(TypeId::of::<EditorPanel>(), &theme), None);

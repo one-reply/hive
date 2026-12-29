@@ -138,6 +138,7 @@ pub(super) fn render(row: &Row, id: SharedString, cx: &App) -> ListItem {
             task,
             project,
             status,
+            reason,
         } => tooltip(
             item.child(
                 line(agent_logo::icon(*kind, cx).size_4(), task.clone())
@@ -149,7 +150,7 @@ pub(super) fn render(row: &Row, id: SharedString, cx: &App) -> ListItem {
                             .text_color(muted)
                             .child(project.clone()),
                     )
-                    .child(status_line(Some(*status), status.label().into(), cx)),
+                    .child(status_line(Some(*status), (*reason).into(), cx)),
             ),
         ),
         Look::PipelineGate { project, status } => item.child(

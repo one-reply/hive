@@ -16,6 +16,41 @@ pub(super) const SELECTED_BORDER_OPACITY: f32 = 0.14;
 /// Tint behind matched text. Strong enough to scan a long result list at a glance.
 const MATCH_HIGHLIGHT_OPACITY: f32 = 0.4;
 
+/// Keep the theme's hue and saturation, moving lightness only as far as needed on this surface.
+/// Pass the actual opaque background after compositing any selection or hover tint.
+pub(crate) fn readable(ink: Hsla, background: Hsla) -> Hsla {
+    const MIN_CONTRAST: f32 = 4.5;
+    if catalog::contrast(background.blend(ink), background) >= MIN_CONTRAST {
+        return ink;
+    }
+    let opaque = Hsla { a: 1., ..ink };
+    if ink.a < 1. && catalog::contrast(opaque, background) >= MIN_CONTRAST {
+        return opaque;
+    }
+    let mut visible = Hsla {
+        l: if catalog::contrast(black(), background) >= MIN_CONTRAST {
+            0.
+        } else {
+            1.
+        },
+        ..opaque
+    };
+    let mut faint = ink.l;
+    // Eight bisections give one step of 8-bit lightness.
+    for _ in 0..8 {
+        let candidate = Hsla {
+            l: (faint + visible.l) / 2.,
+            ..visible
+        };
+        if catalog::contrast(candidate, background) >= MIN_CONTRAST {
+            visible = candidate;
+        } else {
+            faint = candidate.l;
+        }
+    }
+    visible
+}
+
 /// How matched text is drawn in file names, content results and search excerpts: the
 /// editors' yellow find-match marker, because a primary-colored tint is barely visible where
 /// primary is close to the foreground (dark themes).
@@ -57,6 +92,16 @@ impl From<&Settings> for Appearance {
     }
 }
 
+impl Appearance {
+    fn palette(&self, system: ThemeMode) -> &'static catalog::Definition {
+        if resolved_mode(self.theme, system).is_dark() {
+            catalog::dark(self.dark_theme)
+        } else {
+            catalog::light(self.light_theme)
+        }
+    }
+}
+
 /// Applies the stored appearance now and again whenever it changes.
 pub fn init(cx: &mut App) {
     let store = AppState::get(cx).store.clone();
@@ -85,12 +130,7 @@ fn apply(appearance: &Appearance, window: Option<&mut Window>, cx: &mut App) {
         .as_ref()
         .map(|window| window.appearance())
         .unwrap_or_else(|| cx.window_appearance());
-    let mode = resolved_mode(appearance.theme, system.into());
-    let definition = if mode.is_dark() {
-        catalog::dark(appearance.dark_theme)
-    } else {
-        catalog::light(appearance.light_theme)
-    };
+    let definition = appearance.palette(system.into());
     let config = Rc::new(definition.config.clone());
     Theme::update(cx, |theme| theme.apply_config(&config));
     hive_core::terminal::set_palette(reported_palette(&definition.terminal()));
@@ -175,9 +215,46 @@ pub(crate) fn terminal_palette(cx: &App) -> catalog::TerminalPalette {
 
 #[cfg(test)]
 mod tests {
-    use super::{Appearance, catalog, reported_palette, resolved_mode};
+    use super::{Appearance, catalog, readable, reported_palette, resolved_mode};
     use gpui_kit::component::theme::ThemeMode;
     use hive_core::settings::{DarkTheme, LightTheme, Settings, ThemeChoice};
+
+    #[test]
+    fn session_text_keeps_its_hue_and_contrast_in_every_palette() {
+        for (name, theme) in catalog::resolved() {
+            for surface in [
+                theme.title_bar,
+                theme.title_bar.blend(theme.list_active),
+                theme.tab_active,
+                theme.tab_active.blend(theme.button_active),
+                theme.secondary,
+                theme.sidebar,
+                theme.background,
+            ] {
+                for ink in [
+                    theme.tab_active_foreground,
+                    theme.secondary_foreground,
+                    theme.muted_foreground,
+                    theme.ring,
+                    theme.warning,
+                    theme.danger,
+                    theme.foreground.opacity(0.2),
+                ] {
+                    let text = readable(ink, surface);
+                    assert_eq!((text.h, text.s), (ink.h, ink.s));
+                    assert!(
+                        catalog::contrast(surface.blend(text), surface) >= 4.5,
+                        "{name}"
+                    );
+                    if catalog::contrast(surface.blend(ink), surface) >= 4.5 {
+                        assert_eq!(text, ink, "{name}");
+                    } else if catalog::contrast(ink, surface) >= 4.5 {
+                        assert_eq!(text.l, ink.l, "{name}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_system_follows_the_os_appearance() {
@@ -186,6 +263,27 @@ mod tests {
             assert_eq!(resolved_mode(ThemeChoice::Light, system), ThemeMode::Light);
             assert_eq!(resolved_mode(ThemeChoice::Dark, system), ThemeMode::Dark);
         }
+    }
+
+    #[test]
+    fn system_switches_the_editor_and_terminal_together_without_changing_user_choices() {
+        let mut settings = Settings::default();
+        settings.set_light_theme(LightTheme::One);
+        let appearance = Appearance::from(&settings);
+        let mut theme = gpui_kit::component::theme::Theme::default();
+        for (mode, name) in [
+            (ThemeMode::Light, "One Light"),
+            (ThemeMode::Dark, "Carbon"),
+            (ThemeMode::Light, "One Light"),
+        ] {
+            let palette = appearance.palette(mode);
+            theme.apply_config(&std::rc::Rc::new(palette.config.clone()));
+            assert_eq!(palette.config.name, name);
+            assert_eq!(theme.background, palette.terminal().background);
+            assert_eq!(theme.foreground, palette.terminal().foreground);
+        }
+        assert_eq!(appearance.theme, ThemeChoice::System);
+        assert!(appearance == Appearance::from(&settings));
     }
 
     #[test]

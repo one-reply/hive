@@ -5,7 +5,8 @@ use crate::ui::editor_panel::OpenFileSearch;
 use crate::ui::key_hint;
 use crate::ui::settings::OpenSettings;
 
-const HIVE_MARK: &[u8] = include_bytes!("../../../assets/icons/Hive.icon/Assets/mark.svg");
+pub(super) const HIVE_MARK: &[u8] =
+    include_bytes!("../../../assets/icons/Hive.icon/Assets/mark.svg");
 const WELCOME_LOGO_SIZE: Pixels = px(68.);
 const WELCOME_CONTENT_WIDTH: Pixels = px(336.);
 const MARK_UNLIT_OPACITY: f32 = 0.24;
@@ -18,9 +19,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        // The center column starts at the window's top edge, so its top band is where the
-        // macOS title bar would be: let it drag and double-click-zoom the window like `TitleBar`
-        // does. Tabs stop mouse-down propagation, so dragging a tab still reorders it.
         let center = v_flex()
             .id("center")
             .relative()
@@ -28,53 +26,12 @@ impl Workspace {
             .h_full()
             .min_w_0()
             .min_h_0();
-        let center = self.window_drag_band(center, |position| position.y < TAB_BAR_HEIGHT, cx);
-        // With tabs open the dock's tab bar carries the right-sidebar toggle (see
-        // `TerminalPanel::toolbar_buttons`); the welcome screen has no tab bar, so draw it here.
         match self.shown_center().filter(|center| !center.is_empty()) {
             Some(shown) => center.child(div().size_full().child(shown.dock().clone())),
-            None => center
-                .child(self.render_welcome(window, cx))
-                .child(self.render_welcome_band(cx))
-                .when(!self.git_open, |el| {
-                    el.child(self.render_welcome_toggle(window, cx))
-                }),
+            None => center.child(self.render_welcome(window, cx)),
         }
     }
 
-    /// The welcome screen's top band, ruled off like the title bar so its bottom line runs
-    /// across the window instead of stopping at the title bar's edge.
-    fn render_welcome_band(&self, cx: &App) -> impl IntoElement {
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(TAB_BAR_HEIGHT)
-            .border_b_1()
-            .border_color(cx.theme().title_bar_border)
-    }
-
-    /// The right-sidebar toggle in the welcome screen's top-right corner. Stops mouse-down so
-    /// a click does not start a window drag through the title band.
-    fn render_welcome_toggle(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let hover = Hover::new("toggle-right-sidebar", window, cx);
-        h_flex()
-            .absolute()
-            .top_0()
-            .right_0()
-            .h(TAB_BAR_HEIGHT)
-            .px_2()
-            .items_center()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                right_sidebar_toggle()
-                    .small()
-                    .smooth_hover(ButtonLook::Ghost, &hover, cx),
-            )
-    }
-
-    /// The first action matches what can be opened in this workspace right now.
     fn render_welcome(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let projects = self.projects.read(cx);
         let selection = projects.selection();
@@ -137,7 +94,7 @@ impl Workspace {
                         welcome_command(*icon, *action, ix == 0, window, cx)
                     }),
             );
-        v_flex().size_full().pt(TAB_BAR_HEIGHT).child(
+        v_flex().size_full().child(
             div()
                 .id("welcome-scroll")
                 .flex_1()

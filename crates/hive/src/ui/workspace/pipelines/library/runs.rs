@@ -59,7 +59,7 @@ pub(super) struct RowFace {
     pub(super) pill: &'static str,
 }
 
-/// The bordered, focusable row a run or the draft is listed as; the caller adds the click.
+/// The focusable row a run or the draft is listed as; the caller adds the click.
 pub(super) fn row_frame(
     id: ElementId,
     face: RowFace,
@@ -77,16 +77,14 @@ pub(super) fn row_frame(
         .py_2p5()
         .rounded_lg()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(transparent_black())
         .cursor_pointer()
         .focus_visible(move |s| s.border_color(focus))
         .child(
             h_flex()
-                .size_8()
+                .size_5()
                 .flex_none()
                 .justify_center()
-                .rounded_md()
-                .bg(face.color.opacity(STATUS_TINT_OPACITY))
                 .child(Icon::new(face.icon).size_4().text_color(face.color)),
         )
         .child(
@@ -119,7 +117,7 @@ pub(super) fn run_row(
 ) -> AnyElement {
     // Keyed by the run, not by its place: the list draws only the rows in view.
     let hover = Hover::with_duration(("recent-run", row.id), WIDE_HOVER_DURATION, window, cx);
-    let color = status_color(row.status, cx);
+    let color = status_color(row.status, cx.theme().background, cx);
     let id = row.id;
     let panel = cx.entity();
     let (finished, task) = (row.finished, row.task.clone());
@@ -148,7 +146,7 @@ pub(super) fn run_row(
         cx,
     );
     on_activate(row_element, cx, move |p, w, cx| p.show_run(id, None, w, cx))
-        .hover_bg(&hover, cx.theme().background, cx.theme().muted)
+        .hover_bg(&hover, cx.theme().background, cx.theme().list_hover)
         .context_menu(menu)
         .into_any_element()
 }
