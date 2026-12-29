@@ -121,7 +121,7 @@ pub struct Workspace {
     _observers: Vec<Subscription>,
 }
 
-pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(44.);
+pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(40.);
 const TRAFFIC_LIGHT_LEFT: Pixels = px(17.);
 const TRAFFIC_LIGHT_SIZE: Pixels = px(14.);
 const WORKSPACE_MARGIN: Pixels = px(8.);

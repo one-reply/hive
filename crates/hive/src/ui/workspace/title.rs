@@ -162,7 +162,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_title, point, px, traffic_light_position};
+    use super::{TITLE_BAR_HEIGHT, compact_title, point, px, traffic_light_position};
     use gpui_kit as gpui;
     use gpui_kit::prelude::*;
     use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div};
@@ -217,7 +217,10 @@ mod tests {
 
     #[test]
     fn centers_window_buttons_in_both_title_bars() {
-        assert_eq!(traffic_light_position(px(44.)), point(px(17.), px(15.)));
+        assert_eq!(
+            traffic_light_position(TITLE_BAR_HEIGHT),
+            point(px(17.), px(13.))
+        );
         assert_eq!(traffic_light_position(px(48.)), point(px(17.), px(17.)));
     }
 
