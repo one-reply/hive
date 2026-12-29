@@ -82,16 +82,16 @@ pub(super) fn row(label: Div, control: impl IntoElement) -> Div {
         .justify_between()
         .items_center()
         .gap_x_6()
-        .gap_y_3()
+        .gap_y_2()
         .px_4()
-        .py_3()
+        .py_2p5()
         .child(label.flex_1().min_w(ROW_TITLE_MIN_WIDTH))
         .child(div().flex_none().max_w_full().child(control))
 }
 
 /// A setting whose content needs the card's whole width, under its label.
 pub(super) fn stacked(label: Div, content: impl IntoElement) -> Div {
-    v_flex().gap_3().px_4().py_3().child(label).child(content)
+    v_flex().gap_1p5().px_4().py_2().child(label).child(content)
 }
 
 /// The title and description at the top of a page, with the page's own actions beside them.
@@ -112,7 +112,7 @@ pub(super) fn page_header(
                 .child(
                     div()
                         .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .child(title.into()),
                 )
                 .child(
@@ -195,12 +195,7 @@ impl RenderOnce for Section {
                         .gap_0p5()
                         .min_w_0()
                         .when_some(self.title, |title, text| {
-                            title.child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(text),
-                            )
+                            title.child(div().text_sm().font_weight(FontWeight::MEDIUM).child(text))
                         })
                         .when_some(self.description, |title, text| {
                             title.child(div().text_xs().text_color(muted).child(text))

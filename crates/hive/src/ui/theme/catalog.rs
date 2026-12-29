@@ -26,6 +26,15 @@ pub(crate) struct Definition {
 }
 
 impl Definition {
+    pub(crate) fn syntax_color(&self, role: &str) -> Hsla {
+        self.config
+            .highlight
+            .as_ref()
+            .and_then(|highlight| highlight.syntax.style(role))
+            .and_then(|style| style.color)
+            .unwrap_or(self.terminal.foreground)
+    }
+
     pub(crate) fn terminal(&self) -> TerminalPalette {
         self.terminal
     }

@@ -12,7 +12,7 @@ use gpui_kit::*;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 
 /// Room for the widest value, two digits.
-const VALUE_WIDTH: Pixels = px(32.);
+const VALUE_WIDTH: Rems = rems(3.5);
 /// Sizes change by whole pixels.
 const STEP: f32 = 1.;
 
@@ -50,14 +50,14 @@ pub(super) fn stepper(
         .rounded_md()
         .border_1()
         .border_color(theme.input)
-        .bg(theme.background)
+        .bg(theme.accent)
         .child(step(-STEP, 0, Lucide::Minus, at_min, &decrease_hover))
         .child(
             div()
                 .w(VALUE_WIDTH)
                 .text_center()
                 .text_sm()
-                .child(format!("{value:.0}")),
+                .child(format!("{value:.0} px")),
         )
         .child(step(STEP, 1, Lucide::Plus, at_max, &increase_hover));
     h_flex()

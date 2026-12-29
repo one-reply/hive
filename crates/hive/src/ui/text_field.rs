@@ -116,7 +116,7 @@ impl RenderOnce for TextField {
         div()
             .relative()
             .w_full()
-            .bg(theme.input_background())
+            .bg(theme.secondary)
             .rounded(radius)
             .child(self.field)
             // The frame is an overlay so the field keeps the exact box it has without one.

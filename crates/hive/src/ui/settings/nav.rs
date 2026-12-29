@@ -2,10 +2,10 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TITLE_BAR_HEIGHT, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
-use super::{Page, SettingsWindow, View};
+use super::{Page, SettingsWindow, TITLE_BAR_HEIGHT, View};
 use crate::app::AppState;
 use crate::ui::hover::{Hover, SmoothHoverBg as _};
 use crate::ui::project_badge;
@@ -39,8 +39,6 @@ impl SettingsWindow {
             .h_full()
             .flex_none()
             .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
             // The window's traffic lights and the draggable title bar sit over this strip.
             .child(div().h(TITLE_BAR_HEIGHT).flex_none())
             .child(
@@ -173,11 +171,14 @@ fn nav_item(id: impl Into<ElementId>, selected: bool, hover: &Hover, cx: &App) -
         .rounded_md()
         .cursor_pointer()
         .text_sm()
-        .text_color(if selected { fg } else { theme.muted_foreground })
+        .text_color(crate::ui::theme::readable(
+            if selected { theme.foreground } else { fg },
+            theme.sidebar,
+        ))
         .hover_bg(
             hover,
             fg.opacity(if selected { NAV_SELECTED_OPACITY } else { 0. }),
             fg.opacity(NAV_HOVER_OPACITY),
         )
-        .focus_visible(move |style| style.bg(fg.opacity(NAV_SELECTED_OPACITY)))
+        .focus_visible(move |style| style.bg(fg.opacity(NAV_SELECTED_OPACITY)).underline())
 }
