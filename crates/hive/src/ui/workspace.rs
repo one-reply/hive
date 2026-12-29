@@ -120,10 +120,9 @@ pub struct Workspace {
     _observers: Vec<Subscription>,
 }
 
-pub(crate) const TRAFFIC_LIGHTS: Point<Pixels> = Point {
-    x: px(17.),
-    y: px(17.),
-};
+pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(44.);
+const TRAFFIC_LIGHT_LEFT: Pixels = px(17.);
+const TRAFFIC_LIGHT_SIZE: Pixels = px(14.);
 const WORKSPACE_MARGIN: Pixels = px(8.);
 const TAB_BAR_HEIGHT: Pixels = px(44.);
 /// Grab area straddling the sidebar's right border.
@@ -133,6 +132,10 @@ const TRAFFIC_LIGHTS_INSET: Pixels = px(80.);
 /// Left padding `TitleBar` adds on its own in fullscreen, where the traffic lights are hidden.
 const FULLSCREEN_INSET: Pixels = px(12.);
 const TITLE_INSET_DURATION: Duration = Duration::from_millis(200);
+
+pub(crate) fn traffic_light_position(title_height: Pixels) -> Point<Pixels> {
+    point(TRAFFIC_LIGHT_LEFT, (title_height - TRAFFIC_LIGHT_SIZE) / 2.)
+}
 
 /// The id of agent `session`'s attention notification: a newer report replaces the older one.
 fn attention_notice_key(session: EntityId) -> (&'static str, u64) {

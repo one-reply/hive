@@ -5,8 +5,7 @@ use crate::ui::editor_panel::OpenFileSearch;
 use crate::ui::key_hint;
 use crate::ui::settings::OpenSettings;
 
-pub(super) const HIVE_MARK: &[u8] =
-    include_bytes!("../../../assets/icons/Hive.icon/Assets/mark.svg");
+const HIVE_MARK: &[u8] = include_bytes!("../../../assets/icons/Hive.icon/Assets/mark.svg");
 const WELCOME_LOGO_SIZE: Pixels = px(68.);
 const WELCOME_CONTENT_WIDTH: Pixels = px(336.);
 const MARK_UNLIT_OPACITY: f32 = 0.24;

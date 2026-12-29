@@ -2,9 +2,7 @@
 use super::*;
 use crate::ui::key_hint;
 
-const HEIGHT: Pixels = px(48.);
 const FULL_TITLE_WIDTH: Rems = rems(68.);
-const MARK_SIZE: Pixels = px(18.);
 
 fn compact_title(width: Pixels, rem: Pixels) -> bool {
     width < FULL_TITLE_WIDTH.to_pixels(rem)
@@ -27,12 +25,7 @@ impl Workspace {
             .pl_2()
             .flex_1()
             .min_w_0()
-            .gap_2()
             .overflow_hidden()
-            .child(Icon::default().data(center::HIVE_MARK).size(MARK_SIZE))
-            .when(!compact, |row| {
-                row.child(div().font_weight(FontWeight::SEMIBOLD).child("Hive"))
-            })
             .when_some(project, |row, (project, worktree)| {
                 let name = if pipelines {
                     "Pipelines".to_owned()
@@ -157,7 +150,7 @@ impl Workspace {
             ));
         self.animate_title_inset(
             TitleBar::new()
-                .h(HEIGHT)
+                .h(TITLE_BAR_HEIGHT)
                 .border_b_0()
                 .bg(theme.title_bar)
                 .child(leading)
@@ -169,7 +162,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{compact_title, px};
+    use super::{compact_title, point, px, traffic_light_position};
     use gpui_kit as gpui;
     use gpui_kit::prelude::*;
     use gpui_kit::{Context, FocusHandle, TestAppContext, Window, div};
@@ -220,6 +213,12 @@ mod tests {
                 }
             });
         });
+    }
+
+    #[test]
+    fn centers_window_buttons_in_both_title_bars() {
+        assert_eq!(traffic_light_position(px(44.)), point(px(17.), px(15.)));
+        assert_eq!(traffic_light_position(px(48.)), point(px(17.), px(17.)));
     }
 
     #[test]

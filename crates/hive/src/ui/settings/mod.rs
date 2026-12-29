@@ -30,6 +30,7 @@ use gpui_kit::*;
 use crate::app::AppState;
 use crate::state::skill_stub::SkillStub;
 use crate::ui::entrance::entering;
+use crate::ui::workspace::traffic_light_position;
 use ai::AiPage;
 use appearance::AppearancePage;
 use page::Page;
@@ -124,7 +125,7 @@ fn open_at(target: Target, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Settings".into()),
-            traffic_light_position: Some(crate::ui::workspace::TRAFFIC_LIGHTS),
+            traffic_light_position: Some(traffic_light_position(TITLE_BAR_HEIGHT)),
             ..TitleBar::title_bar_options()
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
