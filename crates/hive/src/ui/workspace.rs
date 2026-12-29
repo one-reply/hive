@@ -40,6 +40,7 @@ mod center_dock;
 mod commands;
 pub(crate) mod exit_guard;
 mod files;
+mod frame;
 mod git;
 pub(crate) mod history;
 mod jobs;
@@ -759,16 +760,10 @@ impl Render for Workspace {
         let overlay = self.pipeline_overlay(window, cx);
         let covered = overlay.as_ref().is_some_and(|(covered, _)| *covered);
         let mut content = h_flex()
-            .relative()
             .min_h_0()
             .w_full()
-            .rounded_xl()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
             .when(!covered, |el| el.child(center_el))
             .when(!covered && right > 0., |el| {
                 el.child(self.render_right_sidebar(right, window, cx))
@@ -792,7 +787,7 @@ impl Render for Workspace {
                     .pr(WORKSPACE_MARGIN)
                     .when(!open, |el| el.pl(WORKSPACE_MARGIN))
                     .child(self.session_strip.clone())
-                    .child(content),
+                    .child(frame::workspace_frame(content, window, cx)),
             )
             .when(open && left >= 1., |el| {
                 el.child(self.render_sidebar_resize_handle(cx))

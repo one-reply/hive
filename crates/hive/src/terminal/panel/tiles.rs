@@ -1,11 +1,15 @@
 //! Resizable terminal tiles and their close controls.
 use super::*;
+use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use std::time::Duration;
 
 /// Keep the outline inside the grid padding, clear of the divider and the file-drop border.
 const FOCUS_INSET: Pixels = px(2.);
 const OUTLINE_OPACITY: f32 = 0.32;
+const FOCUS_DURATION: Duration = Duration::from_millis(160);
+const MARKER_START_WIDTH: Pixels = px(12.);
 const MARKER_WIDTH: Pixels = px(40.);
 const MARKER_HEIGHT: Pixels = px(2.);
 
@@ -91,7 +95,14 @@ impl TerminalPanel {
         }
         let hover = Hover::new(pane_id.clone(), window, cx);
         let close_hover = Hover::new((ElementId::from(pane_id.clone()), "close"), window, cx);
-        let focused = !self.zoomed && view.read(cx).focus_handle().contains_focused(window, cx);
+        let focused = view.read(cx).focus_handle().contains_focused(window, cx);
+        let focus_progress = transition(
+            (pane_id.clone(), "focus"),
+            if focused { 1. } else { 0. },
+            Transition::new(FOCUS_DURATION).ease(ease_in_out),
+            window,
+            cx,
+        );
         // The find bar takes this corner while it is open.
         let (label, searching) = {
             let view = view.read(cx);
@@ -125,7 +136,9 @@ impl TerminalPanel {
             }))
             .smooth_hover(ButtonLook::Ghost, &close_hover, cx);
         pane.on_hover(hover.listener())
-            .when(focused, |pane| pane.child(focus_outline(cx)))
+            .when(!self.zoomed && (focused || focus_progress > 0.), |pane| {
+                pane.child(focus_outline(focused, focus_progress, cx))
+            })
             .child(
                 h_flex()
                     .absolute()
@@ -180,7 +193,7 @@ impl TerminalPanel {
 }
 
 /// Paint above the opaque terminal without moving its cells or intercepting clicks.
-fn focus_outline(cx: &App) -> Div {
+fn focus_outline(focused: bool, progress: f32, cx: &App) -> Div {
     let theme = cx.theme();
     let accent = crate::ui::theme::readable(theme.ring, theme.background);
     div()
@@ -194,13 +207,16 @@ fn focus_outline(cx: &App) -> Div {
                 .inset_0()
                 .rounded_lg()
                 .border_1()
-                .border_color(accent.opacity(OUTLINE_OPACITY)),
+                .border_color(accent.opacity(OUTLINE_OPACITY * progress)),
         )
-        .child(
-            div()
-                .w(MARKER_WIDTH)
-                .h(MARKER_HEIGHT)
-                .rounded_full()
-                .bg(accent),
-        )
+        // Only the pane receiving input has a marker, even while the old outline fades.
+        .when(focused, |outline| {
+            outline.child(
+                div()
+                    .w(MARKER_START_WIDTH + (MARKER_WIDTH - MARKER_START_WIDTH) * progress)
+                    .h(MARKER_HEIGHT)
+                    .rounded_full()
+                    .bg(accent),
+            )
+        })
 }
