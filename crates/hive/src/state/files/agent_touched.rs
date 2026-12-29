@@ -21,13 +21,26 @@ pub(super) struct AgentActivity {
     touched: HashMap<PathBuf, TouchSource>,
     follow: bool,
     working: bool,
-    /// Git's badges when a turn of an agent that cannot name its files began.
+    /// An agent without file paths is working. Its baseline may still be loading.
+    unnamed: bool,
+    /// Kept through Git's first answer after the turn ends.
     baseline: Option<BTreeMap<PathBuf, Decoration>>,
-    /// That turn is over; Git's next answer settles which files it changed.
-    ending: bool,
 }
 
 impl AgentActivity {
+    pub(super) fn for_sessions(
+        sessions: &[AgentSession],
+        known: Option<&BTreeMap<PathBuf, Decoration>>,
+    ) -> Self {
+        let (working, unnamed) = activity(sessions);
+        Self {
+            working,
+            unnamed,
+            baseline: known.filter(|_| unnamed).cloned(),
+            ..Self::default()
+        }
+    }
+
     /// Notes where the worktree's agents stand. A new turn starts a new set of marks.
     fn agents(
         &mut self,
@@ -40,22 +53,16 @@ impl AgentActivity {
         if started {
             self.touched.clear();
         }
-        match (unnamed, self.baseline.is_some() && !self.ending) {
-            (true, false) => {
-                self.baseline = Some(decorations.clone());
-                self.ending = false;
-                if started {
-                    Transition::Started
-                } else {
-                    Transition::None
-                }
-            }
-            (false, true) => {
-                self.ending = true;
-                Transition::Ended
-            }
-            _ if started => Transition::Started,
-            _ => Transition::None,
+        let was_unnamed = std::mem::replace(&mut self.unnamed, unnamed);
+        if unnamed && !was_unnamed {
+            self.baseline = Some(decorations.clone());
+        }
+        if was_unnamed && !unnamed {
+            Transition::Ended
+        } else if started {
+            Transition::Started
+        } else {
+            Transition::None
         }
     }
 
@@ -63,6 +70,10 @@ impl AgentActivity {
     /// marks. The first answer after the turn closes it.
     fn git_answered(&mut self, decorations: &BTreeMap<PathBuf, Decoration>) -> Vec<PathBuf> {
         let Some(baseline) = &self.baseline else {
+            // A navigator opened mid-turn must not attribute earlier edits to this agent.
+            if self.unnamed {
+                self.baseline = Some(decorations.clone());
+            }
             return Vec::new();
         };
         let new: Vec<_> = changed_files(baseline, decorations)
@@ -76,9 +87,8 @@ impl AgentActivity {
                 }
             })
             .collect();
-        if self.ending {
+        if !self.unnamed {
             self.baseline = None;
-            self.ending = false;
         }
         new
     }

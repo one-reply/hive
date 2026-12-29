@@ -113,7 +113,7 @@ impl TerminalPanel {
                 agent_status::icon(slot, status, spinner, window, cx).size(PANE_STATUS_ICON)
             });
         let theme = cx.theme();
-        let (background, border) = (theme.background, theme.border);
+        let (background, border) = (theme.secondary, theme.border);
         let muted = theme.muted_foreground;
         let glow_color = focus_glow_color(theme.foreground, glow);
         let close = Button::new(("close-pane", view.entity_id()))

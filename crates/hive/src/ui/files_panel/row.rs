@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::files::TouchSource;
 use crate::ui::hover::SmoothHoverBg as _;
-use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY};
+use crate::ui::theme::SELECTED_BACKGROUND_OPACITY;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::{Icon, list::ListItem, tree::TreeEntry};
 use hive_core::{files::decorations::Decoration, git::status::Change, settings::FilesSettings};

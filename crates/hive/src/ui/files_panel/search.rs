@@ -129,7 +129,7 @@ impl FilesPanel {
     pub(super) fn mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.files.read(cx).search_mode();
         let theme = cx.theme();
-        let (accent, idle) = (theme.blue, theme.muted_foreground);
+        let (accent, idle) = (theme.foreground, theme.muted_foreground);
         // The chosen mode reads at a glance: its icon takes the accent, the other mode recedes.
         let tab = |icon: Lucide, label: &'static str, shown: SearchMode| {
             let selected = mode == shown;
@@ -186,6 +186,8 @@ impl FilesPanel {
             SearchMode::Content => files.content_status() == ContentStatus::Searching,
         };
         let query = files.content_query().clone();
+        let show_shortcut =
+            mode == SearchMode::Names && !loading && files.search_query().is_empty();
         let options = (mode == SearchMode::Content).then(|| {
             h_flex()
                 .gap_0p5()
@@ -196,6 +198,14 @@ impl FilesPanel {
         let suffix = h_flex()
             .gap_1()
             .when(loading, |suffix| suffix.child(Spinner::new().small()))
+            .when(show_shortcut, |row| {
+                row.children(crate::ui::key_hint::for_action(
+                    &crate::ui::editor_panel::OpenFileSearch,
+                    crate::ui::keymap::CONTEXT,
+                    window,
+                    cx,
+                ))
+            })
             .children(options);
         let (input, _) = self.search_inputs(cx);
         div()

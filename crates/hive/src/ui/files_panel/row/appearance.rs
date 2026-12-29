@@ -37,7 +37,6 @@ impl Appearance {
         let scale = settings.font_size() / LABEL_SIZE;
         let row_height = settings.row_height() / 16.;
         let foreground = cx.theme().foreground;
-        let sidebar = cx.theme().sidebar;
         let background = self.background(cx);
         h_flex()
             .relative()
@@ -48,12 +47,6 @@ impl Appearance {
             .pl(rems((4. + self.depth as f32 * INDENT * scale) / 16.))
             .pr_2()
             .rounded_sm()
-            .border_1()
-            .border_color(if self.selected {
-                sidebar.blend(foreground.opacity(SELECTED_BORDER_OPACITY))
-            } else {
-                background
-            })
             .bg(background)
             .font_family(cx.theme().font_family.clone())
             .text_size(rems(settings.font_size() / 16.))

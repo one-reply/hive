@@ -24,6 +24,18 @@ pub(super) fn render(
     if breadcrumbs.is_none() && controls.is_none() {
         return None;
     }
+    let changes = status::change_choice(panel.changes).map(|choose| {
+        let hover = Hover::new("toolbar-show-changes", window, cx);
+        Button::new("toolbar-show-changes")
+            .cursor_pointer()
+            .small()
+            .icon(Lucide::GitCompareArrows)
+            .label("Show changes")
+            .on_click(
+                cx.listener(move |panel, _, window, cx| panel.show_changes(choose, window, cx)),
+            )
+            .smooth_hover(ButtonLook::Ghost, &hover, cx)
+    });
     Some(
         h_flex()
             .id("file-toolbar")
@@ -42,9 +54,8 @@ pub(super) fn render(
             // The breadcrumbs grow to push the controls to the end; without them the controls
             // stay there.
             .when(breadcrumbs.is_none(), |bar| bar.justify_end())
-            .border_b_1()
-            .border_color(cx.theme().border)
             .children(breadcrumbs)
+            .children(changes)
             .children(controls),
     )
 }

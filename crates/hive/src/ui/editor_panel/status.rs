@@ -44,7 +44,7 @@ fn shows_problems(status: &LanguageStatus) -> bool {
 
 /// How a file's Git changes are offered: not at all without any, and with a choice of side
 /// when it has both staged and unstaged ones.
-fn change_choice(changes: FileChanges) -> Option<bool> {
+pub(super) fn change_choice(changes: FileChanges) -> Option<bool> {
     match changes {
         FileChanges::Unknown | FileChanges::Clean => None,
         FileChanges::One => Some(false),
