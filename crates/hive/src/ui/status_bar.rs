@@ -295,9 +295,6 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
                         icon.text_color(cx.theme().muted_foreground.opacity(INACTIVE_ICON_OPACITY))
                     }),
             )
-            .when(detailed, |row| {
-                row.child(div().text_xs().child(provider.vendor.name()))
-            })
             .child(summary)
             .when_some(binding.filter(|_| detailed), |row, usage| {
                 row.child(div().text_xs().child(remaining_label(usage)))

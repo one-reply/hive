@@ -12,7 +12,7 @@ use hive_core::{
 };
 
 #[test]
-fn provider_names_and_caret_details_yield_to_controls_at_large_text_sizes() {
+fn percentages_and_caret_details_yield_to_controls_at_large_text_sizes() {
     assert!(super::show_details(px(1440.), px(16.)));
     assert!(!super::show_details(px(1440.), px(20.)));
     assert!(!super::show_details(px(800.), px(16.)));
@@ -194,6 +194,22 @@ impl Render for TestBar {
 fn draw(cx: &mut gpui::VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[gpui::test]
+fn a_wide_bar_adds_percentages_only_for_available_limits(cx: &mut gpui::TestAppContext) {
+    cx.update(gpui::init);
+    let (_, cx) = cx.add_window_view(|_, _| TestBar);
+    let mut widths = |width| {
+        cx.simulate_resize(size(px(width), px(420.)));
+        draw(cx);
+        ["usage-trigger-0", "usage-trigger-3"].map(|id| cx.debug_bounds(id).unwrap().size.width)
+    };
+    let [empty, available] = widths(1440.);
+    assert_eq!(empty, available);
+    let [empty_wide, available_wide] = widths(2160.);
+    assert_eq!(empty_wide, empty);
+    assert!(available_wide > available);
 }
 
 #[gpui::test]
