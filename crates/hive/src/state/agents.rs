@@ -39,6 +39,12 @@ pub(crate) use endpoint::{Endpoint, PaneEndpoint};
 /// table snapshot per tick stays negligible.
 const POLL_INTERVAL: Duration = Duration::from_millis(800);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReviewDraftError {
+    RecipientGone,
+    PendingDraft,
+}
+
 /// One agent in one terminal pane.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AgentSession {
@@ -52,6 +58,49 @@ pub(crate) struct AgentSession {
     pub(crate) title: Option<SharedString>,
     /// The name `hive agent start` gave its pane.
     pub(crate) name: Option<SharedString>,
+}
+
+/// An inferred trust dialog blocks delivery. Only the CLI can confirm an approval request.
+pub(super) fn visible_status(status: AgentStatus, exact: bool) -> AgentStatus {
+    if status == AgentStatus::WaitingApproval && !exact {
+        AgentStatus::WaitingInput
+    } else {
+        status
+    }
+}
+
+impl AgentSession {
+    pub(crate) fn display_status(&self) -> AgentStatus {
+        visible_status(self.status, self.reported)
+    }
+
+    pub(crate) fn status_label(&self) -> &'static str {
+        if self.display_status() != self.status {
+            "Needs attention"
+        } else {
+            self.status.label()
+        }
+    }
+
+    /// Keep pane numbers identical in the switchers and the review recipient picker.
+    pub(crate) fn display_name(&self, peers: &[Self]) -> String {
+        fn pane(s: &AgentSession) -> &str {
+            s.name.as_deref().map(str::trim).unwrap_or_default()
+        }
+        let mut label = self.kind.name().to_owned();
+        if !pane(self).is_empty() {
+            label.push_str(&format!(" / {}", pane(self)));
+        }
+        let matches = peers
+            .iter()
+            .filter(|s| s.kind == self.kind && pane(s) == pane(self));
+        if matches.clone().nth(1).is_some() {
+            // Terminal discovery can finish in a different order than the tabs were created.
+            let ordinal = 1 + matches.filter(|s| s.session < self.session).count();
+            label.push_str(&format!(" #{ordinal}"));
+        }
+        label
+    }
 }
 
 pub(crate) enum AgentsEvent {
@@ -107,7 +156,7 @@ struct Watched {
     probe: Probe,
     /// The terminal program's OSC 7501 reports, collected with the hook reports.
     program: ProgramStatus,
-    /// The agent's own last report, from hooks or OSC 7501; it beats the output estimate.
+    /// The agent's last report, or the startup prompt inferred before its first report.
     reported: Option<AgentStatus>,
     /// When the agent last reported a status.
     reported_at: Option<Instant>,
@@ -128,6 +177,12 @@ struct Watched {
     /// An agent with no status of its own rang, and nobody has looked or typed since.
     called: bool,
     helper: Option<Helper>,
+}
+
+impl Watched {
+    fn has_report(&self) -> bool {
+        self.reported.is_some() && self.reported_at.is_some()
+    }
 }
 
 /// An agent started by another one with `hive agent start`; its parent hears when it is
@@ -424,6 +479,11 @@ impl Agents {
             .or_else(|| sessions.last().map(|session| session.session))
     }
 
+    pub(crate) fn can_reveal_agent(&self, id: EntityId, kind: AgentKind, cx: &App) -> bool {
+        self.agent(id).is_some_and(|agent| agent.kind == kind)
+            && self.revealable_pane(id, cx).is_some()
+    }
+
     pub(crate) fn prepare_review_draft(
         &self,
         target: &hive_core::projects::Target,
@@ -431,21 +491,23 @@ impl Agents {
         kind: AgentKind,
         prompt: String,
         cx: &mut App,
-    ) -> bool {
+    ) -> Result<(), ReviewDraftError> {
         if !self
             .sessions(&target.host, &target.path)
             .iter()
             .any(|s| s.session == id && s.kind == kind)
         {
-            return false;
+            return Err(ReviewDraftError::RecipientGone);
         }
-        let Some(session) = self.live_session(id, cx) else {
-            return false;
-        };
-        session.update(cx, |session, cx| {
-            session.prepare_agent_draft(kind, prompt, false, cx)
-        });
-        true
+        let session = self
+            .live_session(id, cx)
+            .ok_or(ReviewDraftError::RecipientGone)?;
+        session
+            .update(cx, |session, cx| {
+                session.try_prepare_agent_draft(kind, prompt, false, cx)
+            })
+            .then_some(())
+            .ok_or(ReviewDraftError::PendingDraft)
     }
 
     pub(crate) fn preferred_session(
@@ -474,14 +536,22 @@ impl Agents {
             .map(|(_, terminal)| terminal)
     }
 
-    /// Asks the workspace to show the pane running `session`.
+    // A disconnected SSH session still has its tile and can be reattached there.
+    fn revealable_pane(&self, id: EntityId, cx: &App) -> Option<usize> {
+        let index = self.watched.iter().position(|watched| watched.id == id)?;
+        let terminal = self.watched[index].session.upgrade()?;
+        let session = terminal.read(cx);
+        (!session.exited || session.remote_pty.is_some()).then_some(index)
+    }
+
+    /// Asks the workspace to show the pane running `session`, if it is still open.
     pub(crate) fn reveal(&mut self, session: EntityId, cx: &mut Context<Self>) {
-        for watched in &mut self.watched {
-            if watched.id == session {
-                watched.unread = false;
-                watched.called = false;
-            }
-        }
+        let Some(index) = self.revealable_pane(session, cx) else {
+            return;
+        };
+        let watched = &mut self.watched[index];
+        watched.unread = false;
+        watched.called = false;
         for sessions in self.by_worktree.values_mut() {
             for agent in sessions {
                 if agent.session == session {
@@ -603,6 +673,16 @@ impl Agents {
 
     /// Applies a status the agent in terminal `id` reported itself; `None` withdraws it.
     fn report_status(&mut self, id: EntityId, status: Option<AgentStatus>, cx: &mut Context<Self>) {
+        self.record_status(id, status, Some(Instant::now()), cx);
+    }
+
+    fn record_status(
+        &mut self,
+        id: EntityId,
+        status: Option<AgentStatus>,
+        reported_at: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self
             .watched
             .iter()
@@ -631,7 +711,7 @@ impl Agents {
         let kind = watched.sighted.or(watched.probe.launched_agent);
         let status = recorded_status(step, kind, watched.reported, status);
         watched.called = false;
-        watched.reported_at = Some(Instant::now());
+        watched.reported_at = reported_at;
         watched.worked |= status == AgentStatus::Working;
         watched.turn_open = restart::turn_open(watched.turn_open, status);
         if watched.reported != Some(status) {
@@ -640,7 +720,10 @@ impl Agents {
         }
         let previous = watched.reported;
         if update_status(&mut watched.reported, &mut watched.unread, status) {
-            cx.emit(AgentsEvent::Attention(id, status));
+            cx.emit(AgentsEvent::Attention(
+                id,
+                visible_status(status, watched.has_report()),
+            ));
         }
         let helper = watched.helper.clone();
         self.note_status(id, status);
@@ -876,7 +959,7 @@ impl Agents {
                     } else {
                         sighting.status
                     }),
-                    reported: reported.is_some(),
+                    reported: watched.is_some_and(Watched::has_report),
                     unread: called || (reported.is_some() && watched.is_some_and(|w| w.unread)),
                     title,
                     name,
@@ -1290,6 +1373,34 @@ mod tests {
     const RING: &[u8] = b"\x1b]9;Agent needs your input\x07";
 
     #[gpui::test]
+    fn startup_estimate_blocks_delivery_but_does_not_claim_a_confirmed_approval(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use AgentStatus::WaitingApproval;
+        let claude = AgentKind::ClaudeCode;
+        let pane = Pane::new(claude, false, cx);
+        let id = pane.session.entity_id();
+        pane.agents.update(cx, |agents, cx| {
+            agents.record_status(id, Some(WaitingApproval), None, cx);
+        });
+        for confirmed in [false, true] {
+            if confirmed {
+                pane.report(Some(WaitingApproval), cx);
+            }
+            assert_eq!(
+                poll_hears(&pane, b"", Some(claude), cx),
+                Some((WaitingApproval, true))
+            );
+            pane.agents.read_with(cx, |agents, _| {
+                assert_eq!(agents.agent(id).unwrap().reported, confirmed);
+                assert_eq!(agents.recipient(id).exact, confirmed);
+                assert_eq!(agents.recipient(id).status, Some(WaitingApproval));
+            });
+        }
+        assert_eq!(*pane.attention.borrow(), [AgentStatus::WaitingInput]);
+    }
+
+    #[gpui::test]
     fn a_ring_from_an_agent_without_its_own_status_waits_for_the_user_once(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1449,6 +1560,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reveal_ignores_a_closed_tile_before_the_next_poll(cx: &mut gpui::TestAppContext) {
+        let pane = Pane::new(AgentKind::Codex, false, cx);
+        let id = pane.session.entity_id();
+        let revealed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sink = revealed.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&pane.agents, move |_, event, _| {
+                if let AgentsEvent::Reveal(id) = event {
+                    sink.borrow_mut().push(*id);
+                }
+            })
+        });
+        pane.agents.update(cx, |agents, cx| agents.reveal(id, cx));
+        pane.session.update(cx, |s, _| s.exited = true);
+        pane.agents.update(cx, |agents, cx| agents.reveal(id, cx));
+        drop(pane.session);
+        pane.agents.update(cx, |agents, cx| agents.reveal(id, cx));
+        assert_eq!(*revealed.borrow(), [id]);
+    }
+
+    #[gpui::test]
+    fn another_draft_cannot_replace_text_still_waiting_for_the_agent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::state::terminal_session::DraftStatus;
+        let kind = AgentKind::Codex;
+        let pane = Pane::new(kind, false, cx);
+        pane.session.update(cx, |session, cx| {
+            assert!(session.try_prepare_agent_draft(kind, "first".into(), true, cx));
+            assert!(!session.try_prepare_agent_draft(kind, "second".into(), false, cx));
+            assert_eq!(session.agent_draft.as_ref().unwrap().text, "first");
+            session.agent_draft.as_mut().unwrap().status = DraftStatus::Waiting("busy".into());
+            assert!(session.try_prepare_agent_draft(kind, "first".into(), false, cx));
+            assert!(matches!(
+                session.agent_draft.as_ref().unwrap().status,
+                DraftStatus::Waiting(_)
+            ));
+            assert!(!session.try_prepare_agent_draft(kind, "second".into(), false, cx));
+            assert_eq!(session.agent_draft.as_ref().unwrap().text, "first");
+            session.agent_draft.as_mut().unwrap().status = DraftStatus::Inserted;
+            assert!(session.try_prepare_agent_draft(kind, "second".into(), false, cx));
+            assert_eq!(session.agent_draft.as_ref().unwrap().text, "second");
+            session.dismiss_agent_draft(cx);
+            assert!(session.try_prepare_agent_draft(kind, "third".into(), false, cx));
+        });
+    }
+
+    #[gpui::test]
     fn review_uses_the_chosen_session_and_refuses_a_stale_choice(cx: &mut gpui::TestAppContext) {
         use super::{AgentSession, Host, Terminal, TerminalSession};
         use gpui_kit::AppContext as _;
@@ -1497,18 +1656,31 @@ mod tests {
                 agents.active_session(&target.host, &target.path, cx),
                 Some(chosen)
             );
-            assert!(agents.prepare_review_draft(&target, chosen, kind, "edited review".into(), cx));
+            assert!(agents.can_reveal_agent(chosen, kind, cx));
+            assert!(!agents.can_reveal_agent(chosen, AgentKind::ClaudeCode, cx));
+            assert_eq!(
+                agents.prepare_review_draft(&target, chosen, kind, "edited review".into(), cx),
+                Ok(())
+            );
+            assert_eq!(
+                agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx),
+                Err(super::ReviewDraftError::PendingDraft)
+            );
             assert_eq!(
                 pane.session.read(cx).agent_draft.as_ref().unwrap().text,
                 "edited review"
             );
             assert!(other.read(cx).agent_draft.is_none());
             pane.session.update(cx, |s, _| s.exited = true);
+            assert!(!agents.can_reveal_agent(chosen, kind, cx));
             assert_eq!(
                 agents.active_session(&target.host, &target.path, cx),
                 Some(other.entity_id())
             );
-            assert!(!agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx));
+            assert_eq!(
+                agents.prepare_review_draft(&target, chosen, kind, "second edit".into(), cx),
+                Err(super::ReviewDraftError::RecipientGone)
+            );
             assert!(other.read(cx).agent_draft.is_none());
         });
     }
@@ -1551,6 +1723,7 @@ mod tests {
                 assert_eq!(probes.len(), 1);
                 agents.apply(look(&probes), Instant::now(), cx);
                 let row = &agents.sessions(&host, Path::new("/"))[0];
+                assert!(agents.can_reveal_agent(row.session, row.kind, cx));
                 assert_eq!((row.status, row.reported), (expected, reported.is_some()));
             });
         }

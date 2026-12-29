@@ -127,13 +127,21 @@ pub fn connect(
 pub fn serve(
     socket: &Path,
     answers: impl BufRead + Send + 'static,
-    mut calls: impl Write,
+    calls: impl Write,
 ) -> io::Result<()> {
     match std::fs::remove_file(socket) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let incoming = listen(socket)?;
+    forward(socket, listen(socket)?, answers, calls)
+}
+
+fn forward(
+    socket: &Path,
+    incoming: async_channel::Receiver<Incoming>,
+    answers: impl BufRead + Send + 'static,
+    mut calls: impl Write,
+) -> io::Result<()> {
     let pending: Arc<Mutex<HashMap<u64, Incoming>>> = Arc::default();
     let answered = pending.clone();
     let closing = incoming.clone();
@@ -215,16 +223,22 @@ mod tests {
     }
 
     /// A relay on a fresh socket; the test plays the Mac on the returned streams.
-    fn relay(name: &str) -> (std::path::PathBuf, BufReader<UnixStream>, UnixStream) {
+    fn relay(name: &str) -> io::Result<(std::path::PathBuf, BufReader<UnixStream>, UnixStream)> {
         let socket = scratch(name).join("api-test");
-        let (to_relay, relay_input) = UnixStream::pair().unwrap();
-        let (relay_output, from_relay) = UnixStream::pair().unwrap();
+        let (to_relay, relay_input) = UnixStream::pair()?;
+        let (relay_output, from_relay) = UnixStream::pair()?;
+        let incoming = listen(&socket)?;
         let path = socket.clone();
-        std::thread::spawn(move || serve(&path, BufReader::new(relay_input), relay_output));
-        while !socket.exists() {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        (socket, BufReader::new(from_relay), to_relay)
+        std::thread::spawn(move || {
+            forward(&path, incoming, BufReader::new(relay_input), relay_output).unwrap()
+        });
+        Ok((socket, BufReader::new(from_relay), to_relay))
+    }
+
+    #[test]
+    fn relay_startup_reports_an_overlong_socket_path() {
+        let error = relay(&"x".repeat(120)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     fn pane_call(socket: &Path, pane: &str) -> std::thread::JoinHandle<io::Result<Outcome>> {
@@ -257,7 +271,7 @@ mod tests {
 
     #[test]
     fn calls_reach_the_mac_with_their_pane_and_answers_find_their_caller_in_any_order() {
-        let (socket, mut calls, mut mac) = relay("order");
+        let (socket, mut calls, mut mac) = relay("order").unwrap();
         let first = pane_call(&socket, "aa");
         let one = forwarded(&mut calls);
         let second = pane_call(&socket, "bb");
@@ -276,7 +290,7 @@ mod tests {
 
     #[test]
     fn the_mac_hanging_up_answers_waiting_calls_and_ends_the_relay() {
-        let (socket, mut calls, mac) = relay("hangup");
+        let (socket, mut calls, mac) = relay("hangup").unwrap();
         let waiting = pane_call(&socket, "aa");
         forwarded(&mut calls);
         drop(mac);
@@ -286,7 +300,7 @@ mod tests {
 
     #[test]
     fn a_seventeenth_waiting_call_is_refused_and_junk_answers_are_ignored() {
-        let (socket, mut calls, mut mac) = relay("limit");
+        let (socket, mut calls, mut mac) = relay("limit").unwrap();
         let waiting: Vec<_> = (0..MAX_PENDING)
             .map(|_| {
                 let call = pane_call(&socket, "aa");

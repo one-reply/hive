@@ -1,6 +1,7 @@
 //! The dictation prompt: read as a preview of its first lines, edited in its field on demand.
 //! The prompt is long and rarely changed, so the card stays short until the user asks to edit.
 use super::*;
+use crate::ui::hover::SmoothHoverBg as _;
 
 /// Lines of the prompt the preview shows before it trails off.
 const PREVIEW_LINES: usize = 6;
@@ -75,7 +76,8 @@ impl TranscriptionCard {
             )
             .into_any_element()
         } else {
-            self.prompt_preview(saved.prompt(), cx).into_any_element()
+            self.prompt_preview(saved.prompt(), window, cx)
+                .into_any_element()
         };
         let muted = cx.theme().muted_foreground;
         v_flex()
@@ -105,19 +107,34 @@ impl TranscriptionCard {
     }
 
     /// The first lines of the prompt as text; a click opens it for editing too.
-    fn prompt_preview(&self, prompt: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn prompt_preview(
+        &self,
+        prompt: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = "dictation-prompt-preview";
+        let hover = Hover::new(id, window, cx);
         let theme = cx.theme();
+        let focus = theme.ring;
         div()
-            .id("dictation-prompt-preview")
+            .id(id)
+            .role(Role::Button)
+            .aria_label("Edit dictation prompt")
+            .tab_index(0)
             .cursor_pointer()
             .px_3()
             .py_2()
-            .rounded(theme.radius)
+            .rounded(theme.radius_lg)
             .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary)
+            .border_color(theme.transparent)
+            .focus_visible(move |style| style.border_color(focus))
+            .hover_bg(&hover, theme.button, theme.button_hover)
             .text_sm()
-            .text_color(theme.muted_foreground)
+            .text_color(crate::ui::theme::readable(
+                theme.muted_foreground,
+                theme.group_box.blend(theme.button_hover),
+            ))
             .whitespace_normal()
             .line_clamp(PREVIEW_LINES)
             .text_ellipsis()

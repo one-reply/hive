@@ -11,7 +11,9 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
 use gpui_kit::component::input::{Editor, EditorState, GutterDecorationCollection, RopeExt as _};
 use gpui_kit::component::popover::popup_motion;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, ThemeStyled as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 

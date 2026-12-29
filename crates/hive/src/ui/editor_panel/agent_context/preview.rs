@@ -100,7 +100,6 @@ fn header(path: &Path, unsaved: bool, extent: String, cx: &App) -> Div {
         .gap_2()
         .px_3()
         .py_1p5()
-        .bg(theme.muted)
         .border_b_1()
         .border_color(theme.border)
         .text_sm()
@@ -152,9 +151,8 @@ fn frame(header: Div, body: impl IntoElement, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .overflow_hidden()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
+        .rounded(theme.radius_lg)
+        .bg(theme.button)
         .child(header)
         .child(body)
 }

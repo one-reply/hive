@@ -63,11 +63,14 @@ pub(super) fn open(window: &mut Window, cx: &mut App) {
                 .keywords([shortcut.name().to_owned(), initials, label.replace(':', "")])
                 .child(move |_, cx| {
                     let keys = binding.iter().flat_map(|binding| binding.keystrokes());
-                    h_flex().w_full().justify_between().child(label).child(
-                        h_flex().gap_1().children(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_2()
+                        .child(div().min_w_0().flex_1().truncate().child(label))
+                        .child(h_flex().flex_none().gap_1().children(
                             keys.map(|stroke| key_hint::render(stroke.as_keystroke(), cx)),
-                        ),
-                    )
+                        ))
                 })
         });
         let actions = entries.iter().map(|(s, _)| *s).collect::<Vec<_>>();

@@ -1,5 +1,20 @@
 # Release verification
 
+## Carbon screenshots
+
+On December 29, 2026, we captured the redesigned workspace from a native development build at `fbc5992`. Hive used Carbon, a separate home and data directory, and disposable Git repositories without remotes. Local stand-ins supplied agent status in real terminal panes. No prompts or audio went to a provider.
+
+| Image | Visible in the capture | Size (px) |
+| --- | --- | --- |
+| [Editor](images/hive-editor.png) | The selected match in `route.rs`, eight results across four files and three agent tabs. | 2720 × 1632 |
+| [New worktree](images/hive-create-worktree.png) | A task for Codex to plot a trail’s elevation profile, based on `main`. | 960 × 1110 |
+| [Git review](images/hive-review.png) | Two staged files, an unstaged README, an untracked example and a draft commit message. | 2720 × 1672 |
+| [Pipelines](images/hive-pipelines.png) | The Release QA workflow with the Test plan stage selected. | 2720 × 1632 |
+| [Dictation](images/hive-dictation.png) | The Dictate anywhere shortcuts and paste setting. | 1472 × 670 |
+| [Recording](images/hive-recording.png) | The recording bar in an isolated build with simulated sound levels at four seconds. | 816 × 160 |
+
+All six PNGs use the native 2× display resolution. The worktree and dictation captures show only the dialog and settings section. The website shares the first four images with the README.
+
 ## Hive Dark screenshots
 
 On December 9, 2026, the README images were captured from native windows of development builds with the Fn and clipboard changes following 1.0.77. In **Settings → Appearance**, the demo used **Dark** mode with **Hive Dark** selected. The app ran with a separate identity, home directory and Hive data directory. Trail Atlas and Field Guide were disposable local repositories with no remotes.

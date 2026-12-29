@@ -14,17 +14,30 @@ use std::path::Path;
 mod editor;
 mod inspector;
 mod launch;
-pub(crate) use launch::task_key_bindings;
 mod library;
 mod map;
 mod run;
 
 mod drawer;
+mod sidebar;
 pub(super) use drawer::PanelSlot;
 mod navigation;
 use navigation::{Destination, Unsaved};
 mod overview;
 pub(crate) use overview::PipelinesOverview;
+
+actions!(pipelines, [SaveWorkflow]);
+const WORKFLOW_CONTEXT: &str = "PipelineEditor";
+
+pub(crate) fn task_key_bindings() -> impl Iterator<Item = KeyBinding> {
+    launch::task_key_bindings()
+        .into_iter()
+        .chain([KeyBinding::new(
+            "cmd-s",
+            SaveWorkflow,
+            Some(WORKFLOW_CONTEXT),
+        )])
+}
 
 enum Screen {
     Library,
@@ -105,6 +118,7 @@ impl PipelinePanel {
     }
     fn edit(&mut self, original: Option<Template>, window: &mut Window, cx: &mut Context<Self>) {
         let parent = cx.weak_entity();
+        self.focus.focus(window, cx);
         self.screen = Screen::Editor(cx.new(|cx| {
             editor::TemplateEditor::new(self.host.clone(), original, parent, window, cx)
         }));
@@ -121,17 +135,13 @@ impl PipelinePanel {
     }
     /// The recipe of the draft this project would resume: an open form the user has changed,
     /// or one saved earlier. A form left as it opened is not a draft.
-    fn draft_template(&self, cx: &App) -> Option<Template> {
+    fn draft_template<'a>(&self, cx: &'a App) -> Option<&'a Template> {
         if let Some(form) = self.draft.as_ref().map(|form| form.read(cx))
             && form.is_modified(cx)
         {
-            return Some(form.template().clone());
+            return Some(form.template());
         }
-        let drafts = &AppState::get(cx).store.read(cx).state.pipelines.drafts;
-        drafts
-            .iter()
-            .find(|d| d.host == self.host && d.owner == self.project)
-            .map(|d| d.template.clone())
+        self.saved_draft(cx).map(|draft| &draft.template)
     }
     /// Start from the task, recipe and repositories saved in this run.
     fn launch_again(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,7 +293,7 @@ impl Render for PipelinePanel {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.navigate(Destination::Library, window, cx)
                     }))
-                    .smooth_hover(ButtonLook::Outline, &home_hover, cx),
+                    .smooth_hover(ButtonLook::Ghost, &home_hover, cx),
             )
             .child(
                 Icon::new(Lucide::ChevronRight)
@@ -295,7 +305,17 @@ impl Render for PipelinePanel {
             .size_full()
             .overflow_hidden()
             .track_focus(&self.focus)
-            .child(bar)
+            .map(|panel| match &self.screen {
+                Screen::Editor(editor) => {
+                    let editor = editor.clone();
+                    panel
+                        .key_context(WORKFLOW_CONTEXT)
+                        .on_action(move |_: &SaveWorkflow, w, cx| {
+                            editor.update(cx, |editor, cx| editor.save(w, cx));
+                        })
+                }
+                _ => panel.child(bar),
+            })
             .child(
                 div()
                     .flex_1()
@@ -376,14 +396,15 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 /// Status tints are washed out so the colored label on top stays readable.
 const STATUS_TINT_OPACITY: f32 = 0.12;
-fn status_color(status: RunStatus, cx: &App) -> Hsla {
-    match status {
-        RunStatus::Running => cx.theme().info,
-        RunStatus::NeedsYou => cx.theme().warning,
-        RunStatus::Failed => cx.theme().danger,
-        RunStatus::Completed => cx.theme().success,
-        RunStatus::Cancelled => cx.theme().muted_foreground,
-    }
+fn status_color(status: RunStatus, background: Hsla, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    let ink = match status {
+        RunStatus::Running => theme.ring,
+        RunStatus::NeedsYou => theme.warning,
+        RunStatus::Failed => theme.danger,
+        RunStatus::Completed | RunStatus::Cancelled => theme.muted_foreground,
+    };
+    theme::readable(ink, background)
 }
 fn status_icon(status: RunStatus) -> Lucide {
     match status {
@@ -394,15 +415,11 @@ fn status_icon(status: RunStatus) -> Lucide {
         RunStatus::Cancelled => Lucide::CircleX,
     }
 }
-/// A tinted pill with a dot, so a status reads by color before its label is read.
+/// A status stays legible even when the palette uses the same tint for several states.
 fn status_pill(label: impl Into<SharedString>, color: Hsla) -> Div {
     h_flex()
         .flex_none()
         .gap_1p5()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .bg(color.opacity(STATUS_TINT_OPACITY))
         .child(div().size_1p5().rounded_full().bg(color))
         .child(div().text_xs().text_color(color).child(label.into()))
 }
@@ -433,10 +450,8 @@ fn card(cx: &App) -> Div {
         .flex_none()
         .p_3()
         .gap_2()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded_md()
-        .bg(cx.theme().sidebar)
+        .rounded_lg()
+        .bg(cx.theme().secondary)
 }
 fn scroll(id: &'static str, body: impl IntoElement) -> AnyElement {
     div()
@@ -566,15 +581,23 @@ fn area(
 }
 fn field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
     v_flex()
-        .gap_1()
+        .gap_1p5()
         .child(subtle(label, cx))
         .child(TextField::input(Input::new(input), input, cx))
 }
 fn paragraph(label: &'static str, input: &Entity<TextareaState>, cx: &App) -> Div {
     v_flex()
-        .gap_1()
+        .gap_1p5()
         .child(subtle(label, cx))
         .child(TextField::textarea(Textarea::new(input), input, cx))
+}
+
+/// Menu-backed fields share the default height of Input and searchable Select.
+fn choice_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .cursor_pointer()
+        .dropdown_caret(true)
+        .label(label)
 }
 
 fn choice<V: 'static, T: Clone + PartialEq + 'static>(
@@ -602,14 +625,7 @@ fn icon_choice<V: 'static, T: Clone + PartialEq + 'static>(
         .find(|(v, _)| v == current)
         .map(|(_, s)| s.clone())
         .unwrap_or_else(|| "Select…".into());
-    // Full width and outlined, so it lines up with the model picker as one form.
-    let trigger = Button::new(id)
-        .small()
-        .outline()
-        .w_full()
-        .cursor_pointer()
-        .dropdown_caret(true)
-        .label(label);
+    let trigger = choice_trigger(id, label).w_full();
     let options = options
         .into_iter()
         .map(|(v, label)| (label, &v == current, v))

@@ -16,28 +16,24 @@ use gpui_kit::component::{
     Icon, WindowExt as _,
     dialog::DialogButtonProps,
     input::{Enter, Textarea, TextareaState},
-    searchable_list::SearchableVec,
-    select::{Select, SelectState},
+    select::Select,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use hive_core::{
     git::review_notes::{self, Note},
     projects::Target,
     settings::FileIcons,
 };
 use notes::{range_label, render_notes_card};
-use recipients::{Recipient, recipients, selected_index, wording};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use picker::Picker;
+use std::{cell::RefCell, rc::Rc};
 
+mod composer;
 mod notes;
+mod picker;
+pub(super) use composer::Composer;
 mod recipients;
 
 const WIDTH: Pixels = px(640.);
-const NOTE_MIN_ROWS: usize = 4;
-const NOTE_MAX_ROWS: usize = 10;
 const FEEDBACK_MIN_ROWS: usize = 6;
 const FEEDBACK_MAX_ROWS: usize = 12;
 
@@ -63,91 +59,10 @@ impl DraftPrompt {
 enum SendOutcome {
     Sent(Option<EntityId>),
     Empty,
-    RecipientGone,
+    Blocked,
 }
 
 impl DiffPanel {
-    pub(super) fn add_note(&self, range: DiffLineRange, window: &mut Window, cx: &mut App) {
-        let Some(block) = self.review.read(cx).blocks.get(range.path()) else {
-            return;
-        };
-        let request = block.entry.request.clone();
-        let input = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .auto_grow(NOTE_MIN_ROWS, NOTE_MAX_ROWS)
-                .placeholder("What should the agent change?")
-        });
-        let git = self.git.clone();
-        let focus_input = initial_focus(input.focus_handle(cx));
-        let heading = format!(
-            "{} · {}",
-            request.path,
-            range_label(range.start(), range.end())
-        );
-        window.open_alert_dialog(cx, move |dialog, window, cx| {
-            focus_input(window, cx);
-            let input_field = input.clone();
-            let submit = Rc::new({
-                let (input, git, request, range) =
-                    (input.clone(), git.clone(), request.clone(), range.clone());
-                move |window: &mut Window, cx: &mut App| {
-                    let text = input.read(cx).value().to_string();
-                    if text.trim().is_empty() {
-                        input.focus_handle(cx).focus(window, cx);
-                        return false;
-                    }
-                    git.update(cx, |git, cx| {
-                        git.add_note(
-                            request.target.clone(),
-                            Note {
-                                path: request.path.clone(),
-                                source: request.source.clone(),
-                                start: line(range.side(), range.start()),
-                                end: line(range.end_side(), range.end()),
-                                text,
-                            },
-                            cx,
-                        )
-                    });
-                    true
-                }
-            });
-            let by_shortcut = submit.clone();
-            dialog
-                .icon(Icon::new(Lucide::MessageSquarePlus))
-                .title(heading.clone())
-                .description(
-                    "Saved to this worktree's local review draft until you send or clear it.",
-                )
-                .w(WIDTH)
-                .max_w(WIDTH)
-                .child(
-                    v_flex()
-                        .gap_1p5()
-                        .capture_action(move |enter: &Enter, window, cx| {
-                            if enter.secondary {
-                                cx.stop_propagation();
-                                if by_shortcut(window, cx) {
-                                    window.close_dialog(cx);
-                                }
-                            }
-                        })
-                        .child(TextField::textarea(
-                            Textarea::new(&input_field),
-                            &input_field,
-                            cx,
-                        ))
-                        .child(key_hints("Add to review", cx)),
-                )
-                .button_props(
-                    DialogButtonProps::default()
-                        .ok_text("Add to review")
-                        .show_cancel(true)
-                        .on_ok(move |_, window, cx| submit(window, cx)),
-                )
-        });
-    }
-
     pub(super) fn review_prompt(&self, window: &mut Window, cx: &mut App) {
         let target = self.review.read(cx).request.target.clone();
         let icon_mode = self.store.read(cx).state.settings.files.icons;
@@ -172,57 +87,32 @@ fn open_review_dialog(
             .default_value(prompt.clone())
     });
     let last_generated = Rc::new(RefCell::new(prompt));
-    let (choices, selected) = {
-        let agents = agents.read(cx);
-        let list = recipients(agents.sessions(&target.host, &target.path));
-        let active = agents.active_session(&target.host, &target.path, cx);
-        let selected = selected_index(&list, active);
-        (list, selected)
-    };
-    let listed = Rc::new(RefCell::new(choices.clone()));
-    let select = cx.new(|cx| SelectState::new(SearchableVec::new(choices), selected, window, cx));
-    let unavailable = Rc::new(Cell::new(false));
+    let picker = cx.new(|cx| Picker::new(&target, agents.clone(), window, cx));
     let focus_input = initial_focus(input.focus_handle(cx));
     let subscriptions = (
         window.observe(&git, cx, |_, window, _| window.refresh()),
         window.observe(&input, cx, |_, window, _| window.refresh()),
-        window.observe(&select, cx, |_, window, _| window.refresh()),
+        window.observe(&picker, cx, |_, window, _| window.refresh()),
     );
     window.open_alert_dialog(cx, move |dialog, window, cx| {
         let _keep_alive = &subscriptions;
         focus_input(window, cx);
-        let (input, select, agents) = (input.clone(), select.clone(), agents.clone());
-        let (git, target) = (git.clone(), target.clone());
-        let (unavailable, listed, last_generated) = (
-            unavailable.clone(),
-            listed.clone(),
-            last_generated.clone(),
-        );
-        let notes = git.read(cx).notes(&target).to_vec();
-        let generated = review_notes::prompt(&notes);
+        let input = input.clone();
+        let state = picker.read(cx);
+        let selected = state.select.read(cx).selected_value().is_some();
+        let (hint, ok) = state.wording(cx);
+        let recipient = state.field();
+        let warning = state.warning(cx);
+        let notes = git.read(cx).notes(&target);
+        let generated = review_notes::prompt(notes);
         let current = input.read(cx).value().to_string();
         let edited = !notes.is_empty() && current != generated;
-        let chosen_id = select.read(cx).selected_value().copied();
-        if chosen_id.is_some() {
-            unavailable.set(false);
-        }
-        let local = target.host.is_local();
-        let (hint, ok) = {
-            let borrowed = listed.borrow();
-            let recipient = chosen_id.and_then(|id| borrowed.iter().find(|r| r.id == id));
-            wording(recipient, !borrowed.is_empty(), local)
-        };
+        let has_notes = !notes.is_empty();
         let confirm = Rc::new({
-            let (input, select, listed, target, agents, unavailable) = (
-                input.clone(),
-                select.clone(),
-                listed.clone(),
-                target.clone(),
-                agents.clone(),
-                unavailable.clone(),
-            );
+            let (input, picker, agents) = (input.clone(), picker.clone(), agents.clone());
             move |window: &mut Window, cx: &mut App| {
-                match send(&input, &select, &listed, &target, &agents, window, cx) {
+                let text = input.read(cx).value().to_string();
+                match picker.update(cx, |picker, cx| picker.send(text, window, cx)) {
                     SendOutcome::Sent(reveal) => {
                         // Close before revealing so the dialog's focus teardown does not take
                         // focus back from the target agent pane.
@@ -237,28 +127,19 @@ fn open_review_dialog(
                     SendOutcome::Empty => {
                         input.focus_handle(cx).focus(window, cx);
                     }
-                    SendOutcome::RecipientGone => {
-                        unavailable.set(true);
-                    }
+                    SendOutcome::Blocked => {}
                 }
             }
         });
         let by_shortcut = confirm.clone();
         let draft = DraftPrompt {
-            input: input.clone(),
+            input,
             last_generated: last_generated.clone(),
         };
-        let notes_section = (!notes.is_empty())
-            .then(|| render_notes_card(&git, &target, &draft, icon_mode, window, cx));
-        let feedback_section = render_feedback_section(
-            &draft,
-            generated,
-            edited,
-            chosen_id.is_some(),
-            ok,
-            window,
-            cx,
-        );
+        let notes_section =
+            has_notes.then(|| render_notes_card(&git, &target, &draft, icon_mode, window, cx));
+        let feedback_section =
+            render_feedback_section(&draft, generated, edited, selected, ok, window, cx);
         dialog
             .icon(Icon::new(Lucide::MessageSquareText))
             .title("Review feedback")
@@ -279,29 +160,8 @@ fn open_review_dialog(
                     .child(
                         v_flex()
                             .gap_1p5()
-                            .child(field(
-                                "Send to",
-                                Select::new(&select)
-                                    .cleanable(true)
-                                    .placeholder("Copy to clipboard only")
-                                    .w_full(),
-                                cx,
-                            ))
-                            .when(unavailable.get() && chosen_id.is_none(), |section| {
-                                section.child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .text_xs()
-                                        .text_color(cx.theme().danger)
-                                        .child(
-                                            Icon::new(Lucide::CircleAlert).size_3p5().flex_none(),
-                                        )
-                                        .child(
-                                            "The selected agent is no longer available. Choose another agent or copy your draft.",
-                                        ),
-                                )
-                            }),
+                            .child(field("Send to", recipient, cx))
+                            .children(warning),
                     ),
             )
             .button_props(
@@ -408,50 +268,16 @@ fn key_hints(confirm_label: &'static str, cx: &App) -> Div {
         .child(hint("enter", "New line"))
 }
 
-/// A local agent gets the draft pasted, not submitted; an agent on an SSH host cannot be
-/// typed into from here, so the draft is copied and its pane shown.
-fn send(
-    input: &Entity<TextareaState>,
-    select: &Entity<SelectState<SearchableVec<Recipient>>>,
-    listed: &Rc<RefCell<Vec<Recipient>>>,
-    target: &Target,
-    agents: &Entity<Agents>,
-    window: &mut Window,
-    cx: &mut App,
-) -> SendOutcome {
-    let prompt = input.read(cx).value().to_string();
-    if prompt.trim().is_empty() {
-        return SendOutcome::Empty;
-    }
-    let chosen = select.read(cx).selected_value().copied();
-    if let Some((id, kind)) = chosen.filter(|_| target.host.is_local()) {
-        if !agents.update(cx, |agents, cx| {
-            agents.prepare_review_draft(target, id, kind, prompt, cx)
-        }) {
-            let choices = recipients(agents.read(cx).sessions(&target.host, &target.path));
-            *listed.borrow_mut() = choices.clone();
-            select.update(cx, |select, cx| {
-                select.set_items(SearchableVec::new(choices), window, cx);
-                select.set_selected_index(None, window, cx);
-            });
-            return SendOutcome::RecipientGone;
-        }
-    } else {
-        cx.write_to_clipboard(ClipboardItem::new_string(prompt));
-    }
-    SendOutcome::Sent(chosen.map(|(session, _)| session))
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
-        Agents, Recipient, SearchableVec, SelectState, SendOutcome, TextareaState,
-        open_review_dialog, send,
+        Agents, Picker, SendOutcome, TextareaState, open_review_dialog, recipients::Recipient,
     };
     use crate::state::{git::Git, projects::Projects, store::Store};
     use crate::ui::destructive::testing::{is_open, press, window};
     use gpui_kit as gpui;
     use gpui_kit::component::IndexPath;
+    use gpui_kit::component::searchable_list::SearchableVec;
     use gpui_kit::{AppContext as _, ClipboardItem, TestAppContext};
     use hive_core::{
         agent::{AgentKind, AgentStatus},
@@ -464,7 +290,6 @@ mod tests {
         settings::FileIcons,
         state::{Access, StateError},
     };
-    use std::{cell::RefCell, rc::Rc};
 
     #[gpui::test]
     fn a_closed_recipient_keeps_the_edited_feedback_available_to_copy(cx: &mut TestAppContext) {
@@ -483,14 +308,11 @@ mod tests {
                 detail: None,
                 status: AgentStatus::Idle,
             }];
-            let listed = Rc::new(RefCell::new(items.clone()));
-            let select = cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(items),
-                    Some(IndexPath::default()),
-                    window,
-                    cx,
-                )
+            let picker = cx.new(|cx| Picker::new(&target, agents, window, cx));
+            let select = picker.read(cx).select.clone();
+            select.update(cx, |select, cx| {
+                select.set_items(SearchableVec::new(items), window, cx);
+                select.set_selected_index(Some(IndexPath::default()), window, cx);
             });
             let input = cx.new(|cx| TextareaState::new(window, cx).default_value("original note"));
             let edited = "edited by the reviewer\nwith a second line";
@@ -499,8 +321,12 @@ mod tests {
             cx.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
 
             assert_eq!(
-                send(&input, &select, &listed, &target, &agents, window, cx),
-                SendOutcome::RecipientGone
+                picker.update(cx, |picker, cx| picker.send(
+                    input.read(cx).value().to_string(),
+                    window,
+                    cx
+                )),
+                SendOutcome::Blocked
             );
             assert!(select.read(cx).selected_value().is_none());
             assert_eq!(input.read(cx).value().as_ref(), edited);
@@ -510,7 +336,11 @@ mod tests {
             );
 
             assert_eq!(
-                send(&input, &select, &listed, &target, &agents, window, cx),
+                picker.update(cx, |picker, cx| picker.send(
+                    input.read(cx).value().to_string(),
+                    window,
+                    cx
+                )),
                 SendOutcome::Sent(None)
             );
             assert_eq!(
@@ -520,7 +350,11 @@ mod tests {
 
             input.update(cx, |input, cx| input.set_value("   \n  ", window, cx));
             assert_eq!(
-                send(&input, &select, &listed, &target, &agents, window, cx),
+                picker.update(cx, |picker, cx| picker.send(
+                    input.read(cx).value().to_string(),
+                    window,
+                    cx
+                )),
                 SendOutcome::Empty
             );
         });

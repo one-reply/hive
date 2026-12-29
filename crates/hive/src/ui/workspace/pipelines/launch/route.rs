@@ -80,18 +80,26 @@ impl LaunchForm {
             .collect::<Vec<_>>()
             .join(", ");
         let regression = self.regression && self.can_start_direct();
-        let mut route = h_flex().flex_wrap().items_center().gap_x_1p5().gap_y_1();
+        let mut route = h_flex()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap_x_1p5()
+            .gap_y_1();
         let stops = stops(&self.template, !self.is_direct(), regression, &checks);
         for (i, (performer, name)) in stops.into_iter().enumerate() {
             // The arrow travels with the stage it leads to, so a wrapped row never ends in one.
             let arrow = (i > 0).then(|| {
                 Icon::new(Lucide::ChevronRight)
                     .size_2p5()
+                    .flex_none()
                     .text_color(cx.theme().muted_foreground)
             });
             route = route.child(
                 h_flex()
                     .flex_none()
+                    .max_w_full()
+                    .min_w_0()
                     .gap_1p5()
                     .children(arrow)
                     .child(stage_chip(performer, name, cx)),
@@ -101,9 +109,7 @@ impl LaunchForm {
     }
 }
 
-/// Every stage carries its role's icon and color. Only the user's own decisions are framed,
-/// as tinted pills, so the places the run waits for them stand out from the agents' work;
-/// the rest stays plain text, which also keeps the stages from reading as buttons.
+/// Only user decisions have a tint so the places where the run waits stand out.
 fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     let (icon, color) = match performer {
         Performer::Role(role) => (role.icon(), role.color(cx)),
@@ -112,7 +118,8 @@ fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
     };
     let human = performer == Performer::Role(RoleKind::Human);
     h_flex()
-        .flex_none()
+        .min_w_0()
+        .max_w_full()
         .gap_1()
         .text_size(STAGE_TEXT)
         .map(|chip| {
@@ -120,21 +127,47 @@ fn stage_chip(performer: Performer, name: String, cx: &App) -> Div {
                 chip.px_1p5()
                     .py_px()
                     .rounded_full()
-                    .border_1()
-                    .border_color(color.opacity(TINT_OPACITY))
                     .bg(color.opacity(TINT_OPACITY))
                     .font_weight(FontWeight::MEDIUM)
             } else {
                 chip.text_color(cx.theme().foreground)
             }
         })
-        .child(Icon::new(icon).size_3().text_color(color))
-        .child(name)
+        .child(Icon::new(icon).size_3().flex_none().text_color(color))
+        .child(
+            div()
+                .debug_selector(|| "route-stage-name".into())
+                .min_w_0()
+                .child(name),
+        )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Performer, RoleKind, Template, stops};
+    use super::{Performer, RoleKind, Template, stage_chip, stops};
+    use gpui_kit as gpui;
+    use gpui_kit::prelude::*;
+    use gpui_kit::{Context, TestAppContext, Window, div, px};
+
+    #[gpui::test]
+    fn long_check_commands_wrap_within_the_launch_form(cx: &mut TestAppContext) {
+        struct NarrowRoute;
+        impl Render for NarrowRoute {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(200.)).child(stage_chip(
+                    Performer::Command,
+                    "Required checks · cargo test --workspace --all-targets".into(),
+                    cx,
+                ))
+            }
+        }
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|_, _| NarrowRoute);
+        cx.run_until_parked();
+        let label = cx.debug_bounds("route-stage-name").expect("command label");
+        assert!(label.right() <= px(200.), "{label:?}");
+        assert!(label.size.height > cx.update(|window, _| window.line_height()));
+    }
 
     fn names(stops: &[(Performer, String)]) -> Vec<&str> {
         stops.iter().map(|(_, name)| name.as_str()).collect()

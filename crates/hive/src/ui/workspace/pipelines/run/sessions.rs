@@ -29,10 +29,7 @@ impl LiveSession {
             .into_iter()
             .filter_map(|(ticket, phase)| {
                 let stage = Stage::from_phase(phase, ticket.lane)?;
-                let session = pipelines.session(&ticket)?;
-                let status = (!session.read(cx).exited)
-                    .then(|| agents.recipient(session.entity_id()))
-                    .and_then(|observed| observed_status(observed.status, observed.exact));
+                let status = pipelines.agent_status(&ticket, agents, cx);
                 Some(Self {
                     ticket,
                     stage,
@@ -52,26 +49,9 @@ impl LiveSession {
     }
 }
 
-fn observed_status(status: Option<AgentStatus>, exact: bool) -> Option<AgentStatus> {
-    // Quiet output alone cannot distinguish an agent thinking from one waiting for input.
-    status.filter(|s| exact || *s != AgentStatus::Idle)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{AgentStatus, LiveSession, Stage, Ticket, observed_status};
-
-    #[test]
-    fn agent_feedback_distinguishes_silent_tools_from_confirmed_waits() {
-        use AgentStatus::*;
-        assert_eq!(observed_status(None, false), None);
-        assert_eq!(observed_status(Some(Idle), false), None);
-        assert_eq!(observed_status(Some(Idle), true), Some(Idle));
-        for status in [Working, WaitingInput, WaitingApproval, Done, Failed] {
-            assert_eq!(observed_status(Some(status), true), Some(status));
-        }
-        assert_eq!(observed_status(Some(Working), false), Some(Working));
-    }
+    use super::{AgentStatus, LiveSession, Stage, Ticket};
 
     #[test]
     fn only_outstanding_requests_offer_a_response() {

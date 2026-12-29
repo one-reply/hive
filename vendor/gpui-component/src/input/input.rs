@@ -12,7 +12,7 @@ use crate::input::clear_button;
 use crate::native_menu::NativeMenu;
 use crate::spinner::Spinner;
 use crate::touch_selection::{EditMenuItem, TouchSelectionOverlay};
-use crate::{ActiveTheme, Colorize, v_flex};
+use crate::{ActiveTheme, v_flex};
 use crate::{IconName, Size};
 use crate::{RoleOverride, Selectable, StyledExt, h_flex};
 use crate::{Sizable, StyleSized};
@@ -122,14 +122,13 @@ fn exposes_accessibility_value(content_type: Option<InputContentType>) -> bool {
 
 /// Returns `(background, foreground)` colors for input-like components.
 pub(crate) fn input_style(disabled: bool, cx: &App) -> (Hsla, Hsla) {
-    if disabled {
-        (
-            cx.theme().input.mix_oklab(cx.theme().transparent, 0.8),
-            cx.theme().muted_foreground,
-        )
+    let theme = cx.theme();
+    let fg = if disabled {
+        theme.muted_foreground
     } else {
-        (cx.theme().input_background(), cx.theme().foreground)
-    }
+        theme.foreground
+    };
+    (theme.button, fg)
 }
 
 /// A text input element bind to an [`InputState`].
@@ -335,7 +334,7 @@ impl Input {
         self
     }
 
-    /// Set the bordered for the input, default: true
+    /// Reserve space for the focus border. Enabled by default.
     pub fn bordered(mut self, bordered: bool) -> Self {
         self.bordered = bordered;
         self
@@ -838,9 +837,13 @@ impl RenderOnce for Input {
             })
             .when(self.appearance, |this| {
                 this.bg(bg)
-                    .rounded(cx.theme().radius)
+                    .rounded(if self.bordered {
+                        cx.theme().radius_lg
+                    } else {
+                        cx.theme().radius
+                    })
                     .when(self.bordered, |this| {
-                        this.border_1().border_color(cx.theme().input)
+                        this.border_1().border_color(cx.theme().transparent)
                     })
             })
             .items_center()

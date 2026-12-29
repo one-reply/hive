@@ -66,7 +66,7 @@ impl Workspace {
         let tab = self
             .right_tabs
             .follow(previous.as_ref(), target.as_ref(), shown_tab);
-        self.set_right_tab(tab, cx);
+        self.set_right_tab(tab, window, cx);
         if tab != shown_tab {
             // The refresh `Git` started for this worktree counted on the other tab.
             self.refresh_right_tab(cx);
@@ -74,18 +74,24 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn choose_right_tab(&mut self, tab: RightTab, cx: &mut Context<Self>) {
+    pub(super) fn choose_right_tab(
+        &mut self,
+        tab: RightTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if tab == RightTab::Git && AppState::get(cx).git.read(cx).has_no_repository() {
             return;
         }
-        self.set_right_tab(tab, cx);
+        self.set_right_tab(tab, window, cx);
         self.refresh_right_tab(cx);
         cx.notify();
     }
 
     /// Makes `tab` the right sidebar's tab.
-    fn set_right_tab(&self, tab: RightTab, cx: &mut Context<Self>) {
+    fn set_right_tab(&self, tab: RightTab, window: &mut Window, cx: &mut Context<Self>) {
         if RightTab::selected(cx) != tab {
+            release_panel_focus(&self.inspector_focus, &self.focus, window, cx);
             let store = AppState::get(cx).store.clone();
             store.update(cx, |store, cx| store.set_files_selected(tab.is_files(), cx));
         }
@@ -125,8 +131,13 @@ impl Workspace {
     }
 
     /// Selects `tab` in the right sidebar, opening the sidebar if it is closed.
-    pub(super) fn show_right_tab(&mut self, tab: RightTab, cx: &mut Context<Self>) {
-        self.choose_right_tab(tab, cx);
+    pub(super) fn show_right_tab(
+        &mut self,
+        tab: RightTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.choose_right_tab(tab, window, cx);
         if !self.git_open {
             self.toggle_git(cx);
         }
@@ -140,7 +151,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.restore_dock(window, cx);
-        self.show_right_tab(RightTab::Files, cx);
+        self.show_right_tab(RightTab::Files, window, cx);
         let panel = self.files_panel.clone();
         window.defer(cx, move |window, cx| {
             panel.update(cx, |panel, cx| panel.open_search(mode, window, cx))

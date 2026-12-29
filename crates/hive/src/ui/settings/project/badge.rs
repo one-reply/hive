@@ -1,7 +1,6 @@
 //! The badge before a project's name: an initial or a portrait, an icon, or an emoji.
 
 use super::*;
-use crate::ui::hover::SmoothHoverBg as _;
 use crate::ui::segmented::segmented;
 use crate::ui::settings::section::stacked;
 use gpui_kit::component::{Icon, Selectable as _};
@@ -9,10 +8,7 @@ use hive_core::identity::{Portrait, ProjectIcon};
 
 pub(super) const ICON_TILE: Pixels = px(32.);
 pub(super) const ICON_SIZE: Pixels = px(18.);
-const ICONS_PER_ROW: usize = 10;
 const AVATAR_TILE: Pixels = px(32.);
-const TILE_HOVER_OPACITY: f32 = 0.06;
-const TILE_CHOSEN_OPACITY: f32 = 0.12;
 
 const BADGE: Item = Item::new("Badge", "Shown before the name in the sidebar.");
 
@@ -131,36 +127,26 @@ impl ProjectPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let rows = ProjectIcon::ALL
-            .chunks(ICONS_PER_ROW)
-            .enumerate()
-            .map(|(row, icons)| {
-                h_flex()
-                    .gap_2()
-                    .children(icons.iter().enumerate().map(|(col, &icon)| {
-                        let chosen = *snapshot.identity.badge() == Badge::Icon(icon);
-                        tile(
-                            ("project-icon", row * ICONS_PER_ROW + col),
-                            chosen,
-                            window,
-                            cx,
-                        )
-                        .child(Icon::new(project_badge::lucide(icon)).size(ICON_SIZE))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_identity(cx, |identity| {
-                                identity.set_badge(Badge::Icon(icon))
-                            });
-                        }))
-                    }))
-            });
-        v_flex().gap_2().children(rows)
+        let icons = ProjectIcon::ALL.into_iter().enumerate().map(|(ix, icon)| {
+            let id = ("project-icon", ix);
+            let hover = Hover::new(id, window, cx);
+            let chosen = *snapshot.identity.badge() == Badge::Icon(icon);
+            badge_button(id, format!("{icon:?}"), ICON_TILE, chosen)
+                .child(Icon::new(project_badge::lucide(icon)).size(ICON_SIZE))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.update_identity(cx, |identity| identity.set_badge(Badge::Icon(icon)));
+                }))
+                .smooth_hover(badge_look(chosen), &hover, cx)
+                .flex_none()
+        });
+        h_flex().flex_wrap().gap_1().children(icons)
     }
 }
 
 /// A square picker cell, highlighted when `chosen`.
 pub(super) fn badge_button(
-    id: &'static str,
-    name: &'static str,
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
     size: Pixels,
     chosen: bool,
 ) -> Button {
@@ -174,30 +160,5 @@ pub(super) fn badge_button(
 }
 
 pub(super) fn badge_look(chosen: bool) -> ButtonLook {
-    if chosen {
-        ButtonLook::Outline
-    } else {
-        ButtonLook::Ghost
-    }
-}
-
-fn tile(
-    id: impl Into<ElementId>,
-    chosen: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    let id: ElementId = id.into();
-    let hover = Hover::new(id.clone(), window, cx);
-    let fg = cx.theme().foreground;
-    let idle = fg.opacity(if chosen { TILE_CHOSEN_OPACITY } else { 0. });
-    div()
-        .id(id)
-        .size(ICON_TILE)
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .cursor_pointer()
-        .hover_bg(&hover, idle, fg.opacity(TILE_HOVER_OPACITY))
+    ButtonLook::Segment { selected: chosen }
 }

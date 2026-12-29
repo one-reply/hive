@@ -69,6 +69,8 @@ impl History {
             return div().into_any_element();
         }
         h_flex()
+            .size_full()
+            .justify_center()
             .p_4()
             .gap_2()
             .opacity(opacity)
@@ -157,8 +159,13 @@ impl ListDelegate for History {
     ) -> impl IntoElement {
         match self.load {
             Load::Reading => self.reading_placeholder(window, cx),
-            Load::Ready(_) | Load::Failed(_) => div()
+            Load::Ready(_) | Load::Failed(_) => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
                 .p_4()
+                .text_sm()
+                .text_center()
                 .text_color(cx.theme().muted_foreground)
                 .child(empty_message(&self.load, &self.query).to_owned())
                 .into_any_element(),

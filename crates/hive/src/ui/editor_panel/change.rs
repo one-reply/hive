@@ -137,11 +137,7 @@ impl EditorPanel {
             // Keeps a click in the card off the editor underneath, which would move the caret.
             .occlude()
             .w(WIDTH)
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .shadow_md()
+            .popover_style(cx)
             .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {

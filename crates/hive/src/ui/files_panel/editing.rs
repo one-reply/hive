@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::files::FileOperation;
+use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use hive_core::host::Host;
 use std::{cell::Cell, ops::Range, rc::Rc};
@@ -132,13 +133,10 @@ impl Edit {
             .max_w(field.size.width.max(px(TOOLTIP_MIN_WIDTH)))
             .px_2()
             .py_1()
-            .rounded(theme.radius)
+            .popover_style(cx)
             .border_1()
             .border_color(theme.danger)
-            .bg(theme.tokens.popover)
-            .text_color(theme.popover_foreground)
             .text_size(rems(META_SIZE / 16.))
-            .shadow_md()
             .child(error)
             .with_animation(
                 "fade-in",
@@ -183,7 +181,7 @@ impl Edit {
             )
             .child(
                 crate::ui::text_field::TextField::input(
-                    Input::new(&self.input).small().disabled(busy),
+                    Input::new(&self.input).disabled(busy),
                     &self.input,
                     cx,
                 )

@@ -100,8 +100,14 @@ fn counters(needs_you: usize, running: usize, cx: &App) -> Div {
         .gap_1p5()
         .items_center()
         .child(Icon::new(Lucide::Workflow).text_color(icon))
-        .children(counter(needs_you, theme.warning))
-        .children(counter(running, theme.info))
+        .children(counter(
+            needs_you,
+            theme::readable(theme.warning, theme.status_bar),
+        ))
+        .children(counter(
+            running,
+            theme::readable(theme.info, theme.status_bar),
+        ))
 }
 
 fn counter(count: usize, color: Hsla) -> Option<Div> {
@@ -182,7 +188,7 @@ fn line_row(line: Line, dismiss: &Dismiss, window: &mut Window, cx: &mut App) ->
     let (icon, color, pill) = match line.status {
         Some(status) => (
             status_icon(status),
-            status_color(status, cx),
+            status_color(status, cx.theme().popover, cx),
             status.label(),
         ),
         None => (Lucide::Pencil, cx.theme().muted_foreground, "Draft"),
@@ -217,8 +223,6 @@ fn line_row(line: Line, dismiss: &Dismiss, window: &mut Window, cx: &mut App) ->
                 .size_6()
                 .flex_none()
                 .justify_center()
-                .rounded_md()
-                .bg(color.opacity(STATUS_TINT_OPACITY))
                 .child(Icon::new(icon).size_3p5().text_color(color)),
         )
         .child(

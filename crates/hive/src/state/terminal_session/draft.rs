@@ -30,19 +30,23 @@ enum Delivery {
 }
 
 impl TerminalSession {
-    pub(crate) fn prepare_agent_draft(
+    /// Only an already inserted backup can be replaced. A retry of the same
+    /// request must not restart the delivery task or paste twice.
+    #[must_use]
+    pub(crate) fn try_prepare_agent_draft(
         &mut self,
         agent: AgentKind,
         text: String,
         starting: bool,
         cx: &mut Context<Self>,
-    ) {
-        if self
-            .agent_draft
-            .as_ref()
-            .is_some_and(|draft| draft.agent == agent && draft.text.as_ref() == text)
-        {
-            return;
+    ) -> bool {
+        if let Some(draft) = &self.agent_draft {
+            if draft.agent == agent && draft.text.as_ref() == text {
+                return true;
+            }
+            if !matches!(draft.status, DraftStatus::Inserted) {
+                return false;
+            }
         }
         self.agent_draft = Some(AgentDraft {
             agent,
@@ -57,6 +61,7 @@ impl TerminalSession {
             },
             cx,
         );
+        true
     }
 
     pub(crate) fn dismiss_agent_draft(&mut self, cx: &mut Context<Self>) {

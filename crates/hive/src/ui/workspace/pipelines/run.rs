@@ -33,6 +33,7 @@ use sessions::LiveSession;
 mod stage;
 mod summary;
 mod timeline;
+pub(super) use timeline::working_icon;
 mod unsaved;
 use stage::{Stage, StageIcon as _, StageStatus};
 

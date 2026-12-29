@@ -11,9 +11,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{DockArea, DockPlacement, PanelId, panel_handle};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, InteractiveElementExt as _, Sizable as _, TitleBar, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::host::Host;
@@ -40,6 +38,7 @@ mod center_dock;
 mod commands;
 pub(crate) mod exit_guard;
 mod files;
+mod frame;
 mod git;
 pub(crate) mod history;
 mod jobs;
@@ -49,6 +48,7 @@ mod project_center;
 mod right_tab;
 pub(crate) mod switcher;
 mod tab_keys;
+mod title;
 
 use crate::state::store::SaveError;
 pub(crate) use git::right_sidebar_toggle;
@@ -82,6 +82,8 @@ actions!(
 pub struct Workspace {
     focus: FocusHandle,
     sidebar: Entity<Sidebar>,
+    sidebar_focus: FocusHandle,
+    inspector_focus: FocusHandle,
     sidebar_open: bool,
     drawers_moving: bool,
     /// Live width while dragging; written to the `Store` once the drag ends.
@@ -112,23 +114,24 @@ pub struct Workspace {
     resizing_git: bool,
     last_selection: Option<(Host, PathBuf)>,
     _observers: Vec<Subscription>,
-    /// Left button went down on the tab-bar band; the next mouse move drags the window.
-    should_move: bool,
 }
 
-/// Height of the band at the top of the center column that behaves like a title bar. Equals the
-/// center tab bar, which is as tall as gpui-component's default `Tab`, so the bottom lines of
-/// the title bar, the tab bar and the right sidebar's header form one line.
-const TAB_BAR_HEIGHT: Pixels = px(32.);
+pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(40.);
+const TRAFFIC_LIGHT_LEFT: Pixels = px(17.);
+const TRAFFIC_LIGHT_SIZE: Pixels = px(14.);
+const WORKSPACE_MARGIN: Pixels = px(8.);
+const TAB_BAR_HEIGHT: Pixels = px(44.);
 /// Grab area straddling the sidebar's right border.
 const RESIZE_HANDLE_WIDTH: Pixels = px(6.);
 /// `TitleBar`'s left padding that clears the macOS traffic lights.
 const TRAFFIC_LIGHTS_INSET: Pixels = px(80.);
-/// Width of the sidebar toggle in the collapsed title bar, after the inset.
-const COLLAPSED_TITLE_CONTENT_WIDTH: Pixels = px(32.);
 /// Left padding `TitleBar` adds on its own in fullscreen, where the traffic lights are hidden.
 const FULLSCREEN_INSET: Pixels = px(12.);
 const TITLE_INSET_DURATION: Duration = Duration::from_millis(200);
+
+pub(crate) fn traffic_light_position(title_height: Pixels) -> Point<Pixels> {
+    point(TRAFFIC_LIGHT_LEFT, (title_height - TRAFFIC_LIGHT_SIZE) / 2.)
+}
 
 /// The id of agent `session`'s attention notification: a newer report replaces the older one.
 fn attention_notice_key(session: EntityId) -> (&'static str, u64) {
@@ -140,14 +143,29 @@ fn run_notice_key(run: u64) -> (&'static str, u64) {
     ("pipeline-run", run)
 }
 
+/// The project may have been removed since the notification or tab was drawn.
+/// Check again before `Agents::reveal` marks the request as read.
+fn reveal_agent(session: EntityId, cx: &mut App) {
+    let app = AppState::get(cx);
+    let pipelines = app.pipelines.read(cx);
+    if let Some(ticket) = pipelines.ticket_for_session(session)
+        && pipelines
+            .listed_run(ticket.run, app.projects.read(cx), cx)
+            .is_none()
+    {
+        return;
+    }
+    app.agents
+        .clone()
+        .update(cx, |agents, cx| agents.reveal(session, cx));
+}
+
 /// Shows whoever is next in the attention queue; with nobody waiting, the empty list says so.
 fn show_next_waiting(window: &mut Window, cx: &mut App) {
     let app = AppState::get(cx);
-    let (agents, pipelines) = (app.agents.clone(), app.pipelines.clone());
+    let pipelines = app.pipelines.clone();
     match app.attention.clone().update(cx, |queue, _| queue.advance()) {
-        Some(Waiter::Session(session)) => {
-            agents.update(cx, |agents, cx| agents.reveal(session, cx))
-        }
+        Some(Waiter::Session(session)) => reveal_agent(session, cx),
         Some(Waiter::Run(run)) => pipelines.update(cx, |pipelines, cx| pipelines.reveal(run, cx)),
         None => switcher::open(true, window, cx),
     }
@@ -192,6 +210,7 @@ impl Workspace {
         }
         let pipeline_runs = AppState::get(cx).pipelines.clone();
         let mut observers = vec![
+            cx.observe(&AppState::get(cx).attention.clone(), |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &pipeline_runs,
                 window,
@@ -333,16 +352,13 @@ impl Workspace {
                     if !settings.agent_notifications {
                         return;
                     }
-                    let agents = app.agents.clone();
                     let (title, body) = this.attention_text(session, *status, cx);
                     window.push_notification(
                         Notification::info(body)
                             .title(title)
                             .id1::<AgentsEvent>(attention_notice_key(session))
                             .system()
-                            .on_click(move |_, _, cx| {
-                                agents.update(cx, |agents, cx| agents.reveal(session, cx))
-                            }),
+                            .on_click(move |_, _, cx| reveal_agent(session, cx)),
                         cx,
                     );
                 }
@@ -376,6 +392,8 @@ impl Workspace {
         let mut this = Self {
             focus: cx.focus_handle(),
             sidebar: cx.new(Sidebar::new),
+            sidebar_focus: cx.focus_handle(),
+            inspector_focus: cx.focus_handle(),
             sidebar_open: true,
             drawers_moving: false,
             sidebar_width,
@@ -396,7 +414,6 @@ impl Workspace {
             resizing_git: false,
             last_selection: None,
             _observers: observers,
-            should_move: false,
         };
         this.watch_git(window, cx);
         this.watch_files(window, cx);
@@ -515,7 +532,12 @@ impl Workspace {
     fn attention_text(&self, session: EntityId, status: AgentStatus, cx: &App) -> (String, String) {
         match self.place_of(session, cx) {
             Some((project, worktree, agent)) => {
-                Attention::new(&project, worktree.as_ref(), &agent).notification(status)
+                let path = worktree.as_ref().map_or(&project.path, |tree| &tree.path);
+                let peers = AppState::get(cx)
+                    .agents
+                    .read(cx)
+                    .sessions(&project.host, path);
+                Attention::new(&project, worktree.as_ref(), &agent, peers).notification(status)
             }
             None => (
                 "Agent needs attention".to_owned(),
@@ -557,39 +579,6 @@ impl Workspace {
         })
     }
 
-    /// Lets `band` drag and double-click-zoom the window the way `TitleBar` does, for the
-    /// part of it where `in_band` holds: mouse-down only arms the move, the first mouse-move
-    /// starts it, so clicks on buttons inside the band still work. Elements that must not drag
-    /// the window (tabs) stop mouse-down propagation themselves.
-    fn window_drag_band(
-        &self,
-        band: Stateful<Div>,
-        in_band: impl Fn(Point<Pixels>) -> bool + Copy + 'static,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        band.on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                this.should_move = in_band(event.position)
-            }),
-        )
-        .on_mouse_up(
-            MouseButton::Left,
-            cx.listener(|this, _, _, _| this.should_move = false),
-        )
-        .on_mouse_move(cx.listener(|this, _, window, _| {
-            if this.should_move {
-                this.should_move = false;
-                window.start_window_move();
-            }
-        }))
-        .on_double_click(move |event, window, _| {
-            if in_band(event.position()) {
-                window.titlebar_double_click();
-            }
-        })
-    }
-
     fn shown_center(&self) -> Option<&ProjectCenter> {
         self.shown.as_ref().and_then(|path| self.centers.get(path))
     }
@@ -598,6 +587,7 @@ impl Workspace {
     fn sync_status_file(&self, cx: &mut Context<Self>) {
         let editor = self
             .shown_center()
+            .filter(|_| !self.pipelines_open())
             .and_then(|center| center.shown_editor(cx));
         self.status_bar
             .update(cx, |status_bar, cx| status_bar.set_editor(editor, cx));
@@ -632,20 +622,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open {
+            release_panel_focus(&self.sidebar_focus, &self.focus, window, cx);
+        }
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
-    }
-
-    /// Width of the title bar once the sidebar is collapsed: the traffic lights' inset (gone
-    /// in fullscreen, where `TitleBar` pads by `FULLSCREEN_INSET` instead) plus its content.
-    fn collapsed_title_width(&self) -> Pixels {
-        let inset = if self.fullscreen {
-            FULLSCREEN_INSET
-        } else {
-            TRAFFIC_LIGHTS_INSET
-        };
-        inset + COLLAPSED_TITLE_CONTENT_WIDTH
     }
 
     /// Slides the title from the traffic lights' inset to the left edge on entering fullscreen;
@@ -728,6 +710,18 @@ pub(crate) fn drawers_moving(window: &Window, cx: &App) -> bool {
     workspace_in(window, cx).is_some_and(|workspace| workspace.read(cx).drawers_moving)
 }
 
+// A hidden control can keep its focus handle alive outside the dispatch tree.
+fn release_panel_focus(
+    panel: &FocusHandle,
+    workspace: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if panel.contains_focused(window, cx) {
+        workspace.focus(window, cx);
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The welcome screen has no focused input or panel to route workspace actions through.
@@ -736,61 +730,24 @@ impl Render for Workspace {
         }
         // A switched project or a closed tab re-renders the workspace; the bar follows it.
         self.sync_status_file(cx);
-        let toggle_hover = Hover::new("toggle-sidebar", window, cx);
-        let bg = cx.theme().background;
+        let title_bar = self.render_title(window, cx);
         let open = self.sidebar_open;
-        // The toggle keeps a fixed slot in both states, so it does not jump when the sidebar
-        // collapses and the center's tab bar starts right after it.
-        let sidebar_border = cx.theme().sidebar_border;
-        // Open, the title bar draws the sidebar border over the tab bar's first column, where
-        // the center dock tucks the first tab's left border so the two don't double up.
-        let title_bar = TitleBar::new()
-            .h(TAB_BAR_HEIGHT)
-            .bg(bg)
-            .when(open, |bar| bar.border_r_1().border_color(sidebar_border))
-            .child(
-                h_flex()
-                    .pr_2()
-                    .w(COLLAPSED_TITLE_CONTENT_WIDTH)
-                    .flex_none()
-                    .child(
-                        Button::new("toggle-sidebar")
-                            .cursor_pointer()
-                            .small()
-                            .icon(Lucide::PanelLeft)
-                            .tooltip_with_action(
-                                "Toggle sidebar",
-                                &ToggleSidebar,
-                                Some(keymap::CONTEXT),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_sidebar(&ToggleSidebar, window, cx)
-                            }))
-                            .panel_toggle(open, &toggle_hover, cx),
-                    ),
-            );
-        let title_bar = self.animate_title_inset(title_bar);
+        let bg = cx.theme().title_bar;
         let left = super::disclosure::openness("workspace-left", open, window, cx);
         let right = super::disclosure::openness("workspace-right", self.git_open, window, cx);
         self.drawers_moving = (left > 0. && left < 1.) || (right > 0. && right < 1.);
         let width = self.sidebar_width;
-        let inset = self.collapsed_title_width() * (1. - left);
-        if let Some(center) = self.shown_center() {
-            center.set_tab_inset(inset);
-        }
-        let left_el = v_flex()
+        let left_el = div()
+            .track_focus(&self.sidebar_focus)
             .h_full()
             .w(width * left)
-            .flex_shrink_0()
+            .flex_none()
             .overflow_hidden()
             .when(left > 0., |el| {
-                el.border_r_1().border_color(sidebar_border).child(
-                    v_flex()
-                        .w(width)
-                        .h_full()
-                        .child(div().h(TAB_BAR_HEIGHT).flex_none())
-                        .child(div().flex_1().min_h_0().child(cached(&self.sidebar))),
-                )
+                let navigation = self
+                    .pipeline_sidebar()
+                    .unwrap_or_else(|| cached(&self.sidebar).into_any_element());
+                el.child(div().w(width).h_full().child(navigation))
             });
         let center_el = v_flex()
             .flex_1()
@@ -800,11 +757,11 @@ impl Render for Workspace {
         let overlay = self.pipeline_overlay(window, cx);
         let covered = overlay.as_ref().is_some_and(|(covered, _)| *covered);
         let mut content = h_flex()
-            .relative()
-            .h_full()
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
+            .h_full()
+            .mr(WORKSPACE_MARGIN)
+            .when(!open, |el| el.ml(WORKSPACE_MARGIN))
             .when(!covered, |el| el.child(center_el))
             .when(!covered && right > 0., |el| {
                 el.child(self.render_right_sidebar(right, window, cx))
@@ -820,15 +777,7 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .child(left_el)
-            .child(content)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(width * left + inset)
-                    .child(title_bar),
-            )
+            .child(frame::workspace_frame(content, window, cx))
             .when(open && left >= 1., |el| {
                 el.child(self.render_sidebar_resize_handle(cx))
             });
@@ -915,12 +864,18 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_pipelines))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(|this, _: &ToggleGitPanel, window, cx| {
+                let covered = this.pipelines_open();
                 this.restore_dock(window, cx);
-                this.toggle_git(cx)
+                if !covered || !this.git_open {
+                    if this.git_open {
+                        release_panel_focus(&this.inspector_focus, &this.focus, window, cx);
+                    }
+                    this.toggle_git(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowGitPanel, window, cx| {
                 this.restore_dock(window, cx);
-                this.show_right_tab(RightTab::Git, cx);
+                this.show_right_tab(RightTab::Git, window, cx);
                 this.git_panel
                     .update(cx, |panel, cx| panel.focus_changes(window, cx));
             }))
@@ -930,7 +885,7 @@ impl Render for Workspace {
                     cx.listener(
                         |this, command: &crate::ui::git_panel::Command, window, cx| {
                             this.restore_dock(window, cx);
-                            this.show_right_tab(RightTab::Git, cx);
+                            this.show_right_tab(RightTab::Git, window, cx);
                             let command = *command;
                             this.git_panel
                                 .update(cx, |panel, cx| panel.run_command(command, window, cx));
@@ -943,10 +898,11 @@ impl Render for Workspace {
                 // Show Files means the tree, as Explorer does: leave content search behind.
                 let files = this.files_panel.read(cx).files.clone();
                 files.update(cx, |files, cx| files.set_search_mode(SearchMode::Names, cx));
-                this.show_right_tab(RightTab::Files, cx)
+                this.show_right_tab(RightTab::Files, window, cx)
             }))
             .bg(bg)
             .text_color(cx.theme().foreground)
+            .child(title_bar)
             .child(body)
             .child(self.status_bar.clone())
     }

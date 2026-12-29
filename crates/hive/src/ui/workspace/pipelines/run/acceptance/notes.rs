@@ -45,12 +45,7 @@ impl RunView {
         };
         let title =
             section_title(Lucide::MessageSquareText, heading, cx).child(subtle(summary, cx));
-        let mut rows = v_flex()
-            .p_1()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded_md()
-            .bg(cx.theme().sidebar);
+        let mut rows = card(cx).p_1().gap_0();
         for (i, role, step, lane, note) in notes {
             let open = self.expanded_notes.contains(&i);
             let author = if named {
@@ -65,9 +60,9 @@ impl RunView {
                 .gap_2()
                 .px_2()
                 .py_1p5()
-                .rounded_sm()
+                .rounded_md()
                 .cursor_pointer()
-                .hover_bg(&hover, cx.theme().sidebar, cx.theme().muted)
+                .hover_bg(&hover, cx.theme().transparent, cx.theme().button_hover)
                 .child(
                     Icon::new(role.icon())
                         .flex_none()
@@ -76,7 +71,8 @@ impl RunView {
                 )
                 .child(
                     div()
-                        .flex_none()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
                         .child(author.clone()),

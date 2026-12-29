@@ -1,6 +1,6 @@
 use super::{
-    Item, Lucide, RecipeKind, ReviewRole, StageAction, Step, Template, selected_after_removal,
-    stage_actions,
+    Item, Lucide, RecipeKind, ReviewRole, StageAction, Step, Template, parallel_groups,
+    selected_after_removal, stage_actions,
 };
 
 /// The entries of `item`'s menu that can be used; `kept` says why the rest cannot.
@@ -259,5 +259,26 @@ fn removing_the_selected_stage_selects_one_the_canvas_shows() {
     assert_eq!(
         selected_after_removal(lane, lane, RecipeKind::Change),
         Item::Development
+    );
+}
+
+#[test]
+fn the_parallel_picker_excludes_the_stage_itself_and_lists_each_group_once() {
+    let mut recipe = Template::default();
+    recipe.join_review(2, 0, true).unwrap();
+    assert_eq!(
+        parallel_groups(&recipe, 0),
+        [
+            (None, "Run on its own".into()),
+            (Some(1), "Security & performance".into()),
+            (Some(2), "QA".into()),
+        ]
+    );
+    assert_eq!(
+        parallel_groups(&recipe, 2),
+        [
+            (None, "Run on its own".into()),
+            (Some(1), "Code review, Security & performance".into()),
+        ]
     );
 }

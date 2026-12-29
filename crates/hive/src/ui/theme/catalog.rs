@@ -26,6 +26,15 @@ pub(crate) struct Definition {
 }
 
 impl Definition {
+    pub(crate) fn syntax_color(&self, role: &str) -> Hsla {
+        self.config
+            .highlight
+            .as_ref()
+            .and_then(|highlight| highlight.syntax.style(role))
+            .and_then(|style| style.color)
+            .unwrap_or(self.terminal.foreground)
+    }
+
     pub(crate) fn terminal(&self) -> TerminalPalette {
         self.terminal
     }
@@ -48,7 +57,7 @@ const SOURCES: [(&str, ThemeMode, &str); 6] = [
         include_str!("../../../assets/themes/solarized-light.json"),
     ),
     (
-        "Hive Dark",
+        "Carbon",
         ThemeMode::Dark,
         include_str!("../../../assets/themes/hive-dark.json"),
     ),
@@ -134,7 +143,6 @@ pub(crate) fn resolved() -> impl Iterator<Item = (String, gpui_kit::component::t
 }
 
 /// WCAG contrast ratio of two opaque colors.
-#[cfg(test)]
 pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let luminance = |color: Hsla| {
         let rgb = color.to_rgb();

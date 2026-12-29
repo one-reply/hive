@@ -59,37 +59,28 @@ impl Mode {
 
     /// How the main half presents `entry`, the action this mode chose.
     fn face(self, entry: Entry) -> Face {
-        let (icon, label, tooltip, look) = match self {
+        let (icon, label, tooltip) = match self {
             Self::Stage => (
                 Lucide::Plus,
                 "Stage All",
                 "Stage all changes and untracked files",
-                ButtonLook::Outline,
             ),
             Self::Commit if entry == Entry::CommitAndPush => (
                 Lucide::ArrowUp,
                 "Commit & Push",
                 "Commit staged changes, then push",
-                ButtonLook::Primary,
             ),
             Self::Commit => (
                 Lucide::GitCommitHorizontal,
                 "Commit",
                 "Commit staged changes",
-                ButtonLook::Primary,
             ),
-            Self::Push => (
-                Lucide::ArrowUp,
-                "Push",
-                "Push committed changes",
-                ButtonLook::Primary,
-            ),
+            Self::Push => (Lucide::ArrowUp, "Push", "Push committed changes"),
         };
         Face {
             icon,
             label,
             tooltip,
-            look,
         }
     }
 }
@@ -117,12 +108,11 @@ impl StopFace {
     }
 }
 
-/// The icon, words and look of the main half of the split button.
+/// The icon and words on the main half of the split button.
 struct Face {
     icon: Lucide,
     label: &'static str,
     tooltip: &'static str,
-    look: ButtonLook,
 }
 
 impl GitPanel {
@@ -135,7 +125,7 @@ impl GitPanel {
     ) -> impl IntoElement {
         let mode = Mode::for_status(status);
         let key: SharedString = format!("commit-actions:{:?}", self.git.read(cx).target).into();
-        let mut slot = div().relative().w_full().h_6().flex_none();
+        let mut slot = div().relative().w_full().h_8().flex_none();
         for shown in [Mode::Stage, Mode::Commit, Mode::Push] {
             let presence = Presence::new((key.clone(), shown.id()), mode == shown)
                 .transition(Transition::new(TRANSITION_DURATION).ease(ease_in_out))
@@ -171,14 +161,14 @@ impl GitPanel {
         let face = mode.face(entry);
         let loading = {
             let git = self.git.read(cx);
-            git.is_running() || git.is_preparing()
+            running_git_action(git) || git.is_preparing()
         };
         let active = mode == Mode::for_status(status) && !busy;
         let hover = Hover::new(mode.id(), window, cx).enabled(active && blocker.is_none());
         let main = Button::new(mode.id())
             .cursor_pointer()
-            .small()
             .flex_1()
+            .justify_start()
             .rounded_r(px(0.))
             .icon(face.icon)
             .label(face.label)
@@ -187,7 +177,13 @@ impl GitPanel {
             .tab_stop(interactive)
             .tooltip(blocker.map_or(face.tooltip, Blocker::explanation))
             .when(entry == Entry::Commit && blocker.is_none(), |button| {
-                button.tooltip_with_action(face.tooltip, &CommitChanges, Some("SourceControl"))
+                let hint =
+                    crate::ui::key_hint::for_action(&CommitChanges, "SourceControl", window, cx);
+                button
+                    .tooltip_with_action(face.tooltip, &CommitChanges, Some("SourceControl"))
+                    .when_some(hint, |button, hint| {
+                        button.child(div().flex_1()).child(hint)
+                    })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !interactive || Mode::for_status(this.git.read(cx).status.as_ref()) != mode {
@@ -195,17 +191,14 @@ impl GitPanel {
                 }
                 this.perform(entry, window, cx);
             }))
-            .smooth_hover(face.look, &hover, cx)
+            .smooth_hover(ButtonLook::Primary, &hover, cx)
             .flex_1();
-        // The solid look has no border to share, so a hairline of the panel separates the halves.
         let split = h_flex()
             .flex_1()
             .min_w_0()
-            .when(matches!(face.look, ButtonLook::Primary), |split| {
-                split.gap_px()
-            })
+            .gap_px()
             .child(main)
-            .child(self.menu_toggle(mode, face.look, interactive && status.is_some(), cx));
+            .child(self.menu_toggle(mode, interactive && status.is_some(), cx));
         let mut row = h_flex().w_full().gap_2().items_center().child(split);
         if self.git.read(cx).can_stop() {
             let hover = Hover::new("stop-git-operation", window, cx);
@@ -213,7 +206,6 @@ impl GitPanel {
             row = row.child(
                 Button::new("stop-git-operation")
                     .cursor_pointer()
-                    .small()
                     .icon(Lucide::Square)
                     .accessibility_label(stop.label)
                     .tooltip(stop.tooltip)
@@ -229,17 +221,11 @@ impl GitPanel {
     /// The right half of the split button, which opens the menu of the other actions.
     ///
     /// It keeps the library's hover and "open" surface, as every button with a menu does.
-    fn menu_toggle(
-        &self,
-        mode: Mode,
-        look: ButtonLook,
-        interactive: bool,
-        cx: &mut Context<Self>,
-    ) -> Button {
+    fn menu_toggle(&self, mode: Mode, interactive: bool, cx: &mut Context<Self>) -> Button {
         let open = self.actions_menu.is_open();
-        let toggle = Button::new(mode.menu_id())
+        Button::new(mode.menu_id())
             .cursor_pointer()
-            .small()
+            .primary()
             .rounded_l(px(0.))
             .icon(Lucide::ChevronDown)
             .accessibility_label("More Git actions")
@@ -263,12 +249,7 @@ impl GitPanel {
                 if interactive && event.is_keyboard() {
                     this.toggle_actions_menu(window, cx);
                 }
-            }));
-        match look {
-            ButtonLook::Primary => toggle.primary(),
-            // The main half already draws the edge the two share.
-            _ => toggle.outline().border_l_0(),
-        }
+            }))
     }
 }
 

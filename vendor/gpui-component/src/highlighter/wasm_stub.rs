@@ -444,6 +444,10 @@ pub struct HighlightThemeStyle {
     pub editor_invisible: Option<gpui::Hsla>,
     #[serde(rename = "editor.gutter.background")]
     pub editor_gutter_background: Option<gpui::Hsla>,
+    #[serde(rename = "diff.added.background")]
+    pub diff_added_background: Option<gpui::Hsla>,
+    #[serde(rename = "diff.removed.background")]
+    pub diff_removed_background: Option<gpui::Hsla>,
     #[serde(flatten)]
     pub status: StatusColors,
     #[serde(rename = "syntax")]

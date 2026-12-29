@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::files::TouchSource;
 use crate::ui::hover::SmoothHoverBg as _;
-use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY};
+use crate::ui::theme::SELECTED_BACKGROUND_OPACITY;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::{Icon, list::ListItem, tree::TreeEntry};
 use hive_core::{files::decorations::Decoration, git::status::Change, settings::FilesSettings};
@@ -12,6 +12,20 @@ mod appearance;
 /// A quarter turn: the right-pointing chevron points down when its folder is open.
 pub(super) const CHEVRON_OPEN: f32 = std::f32::consts::FRAC_PI_2;
 pub(super) const CHEVRON_DURATION: Duration = Duration::from_millis(160);
+
+const HOVER_BACKGROUND_OPACITY: f32 = 0.06;
+
+/// The tree and content search use the same fill. Hover never obscures a selection.
+pub(super) fn row_fills(selected: bool, cx: &App) -> (Hsla, Hsla) {
+    let theme = cx.theme();
+    let tint = |opacity| theme.sidebar.blend(theme.foreground.opacity(opacity));
+    if selected {
+        let fill = tint(SELECTED_BACKGROUND_OPACITY);
+        (fill, fill)
+    } else {
+        (theme.sidebar, tint(HOVER_BACKGROUND_OPACITY))
+    }
+}
 
 pub(super) fn render(
     ix: usize,
@@ -71,7 +85,6 @@ pub(super) fn render(
         cx,
     );
     let row_height = settings.row_height() / 16.;
-    let foreground = cx.theme().foreground;
     let detail = description(
         &path,
         decoration.as_ref(),
@@ -98,7 +111,7 @@ pub(super) fn render(
         highlights,
         chevron_turn,
     };
-    let background = appearance.background(cx);
+    let (background, hovered) = row_fills(selected, cx);
     let mut content = appearance
         .render(rename_field, cx)
         .id(row_key)
@@ -107,15 +120,7 @@ pub(super) fn render(
         .when(!renaming, |row| {
             row.tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
         })
-        .hover_bg(
-            &hover,
-            background,
-            if selected {
-                background
-            } else {
-                background.blend(foreground.opacity(0.06))
-            },
-        );
+        .hover_bg(&hover, background, hovered);
     let local = target.as_ref().is_some_and(|target| target.host.is_local());
     if folder && !entry.is_disabled() {
         let drop_target = target.clone();
@@ -213,7 +218,7 @@ pub(super) fn render(
     ListItem::new(ix)
         .px_0()
         .py_0()
-        .rounded_sm()
+        .rounded_md()
         .when_some(motion, |item, motion| {
             item.top(rems(motion.offset * row_height))
                 .opacity(motion.opacity)
@@ -261,7 +266,7 @@ impl Render for DragPreview {
                     div()
                         .px_2()
                         .py_1()
-                        .rounded_sm()
+                        .rounded_md()
                         .bg(cx.theme().sidebar)
                         .text_color(cx.theme().foreground)
                         .font_family(cx.theme().font_family.clone())

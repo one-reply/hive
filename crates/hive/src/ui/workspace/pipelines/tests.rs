@@ -5,6 +5,76 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, FocusHandle, KeyBinding, TestAppContext, Window, div};
 use hive_core::pipeline::{Assignment, Lane, Report, Run, Template};
 
+#[gpui::test]
+fn idle_inspector_fields_share_a_fill_height_and_radius(cx: &mut TestAppContext) {
+    use gpui_kit::component::{
+        ActiveTheme as _, IndexPath,
+        input::InputState,
+        searchable_list::SearchableVec,
+        select::{Select, SelectState},
+        theme::Theme,
+        v_flex,
+    };
+    use gpui_kit::{Entity, px};
+
+    struct Fields {
+        name: Entity<InputState>,
+        model: Entity<SelectState<SearchableVec<String>>>,
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .w(px(288.))
+                .child(super::field("Name", &self.name, cx))
+                .child(super::choice_trigger("agent", "Codex").w_full())
+                .child(Select::new(&self.model).w_full())
+        }
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        let (_, carbon) = crate::ui::theme::catalog::resolved()
+            .find(|(name, _)| name == "Carbon")
+            .unwrap();
+        Theme::update(cx, |theme| *theme = carbon);
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| Fields {
+        name: super::input("QA", "", window, cx),
+        model: cx.new(|cx| {
+            let models = SearchableVec::new(vec!["CLI default".to_owned()]);
+            SelectState::new(models, Some(IndexPath::new(0)), window, cx).searchable(true)
+        }),
+    });
+    cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        let fields: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == cx.theme().button.into())
+            .collect();
+        assert_eq!(fields.len(), 3);
+        for field in &fields {
+            assert_eq!(field.bounds.size, fields[0].bounds.size);
+            assert_eq!(field.corner_radii, fields[0].corner_radii);
+            assert!(field.border_color.a == 0. || field.border_widths == Default::default());
+        }
+    });
+}
+
+#[gpui::test]
+fn save_workflow_is_bound_only_in_the_recipe_editor(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(super::task_key_bindings()));
+    cx.add_empty_window().update(|window, _| {
+        let label =
+            |context| crate::ui::key_hint::tooltip("Save", &super::SaveWorkflow, context, window);
+        assert_eq!(label(super::WORKFLOW_CONTEXT), "Save (⌘S)");
+        for context in ["Workspace", "Terminal", "TaskEditor"] {
+            assert_eq!(label(context), "Save");
+        }
+    });
+}
+
 #[test]
 fn the_phase_names_every_review_still_at_work() {
     // Code review, QA and Security & performance, all three together.
@@ -110,21 +180,22 @@ fn shortcut_and_project_switch_preserve_independent_drawer_and_document_focus(
         )]);
     });
     let (view, cx) = cx.add_window_view(|w, cx| {
-        let slots = ["/api", "/web"].map(|p| PanelSlot {
-            view: cx.new(|cx| PipelinePanel {
-                host: Default::default(),
-                project: p.into(),
-                focus: cx.focus_handle(),
-                screen: Screen::Library,
-                draft: None,
-                selected_template: None,
-                history: PipelinePanel::history_list(),
-                entries: std::rc::Rc::from([]),
-                age_tick: None,
-                _subscriptions: vec![],
-            }),
-            open: false,
-            previous: None,
+        let slots = ["/api", "/web"].map(|p| {
+            PanelSlot::new(
+                cx.new(|cx| PipelinePanel {
+                    host: Default::default(),
+                    project: p.into(),
+                    focus: cx.focus_handle(),
+                    screen: Screen::Library,
+                    draft: None,
+                    selected_template: None,
+                    history: PipelinePanel::history_list(),
+                    entries: std::rc::Rc::from([]),
+                    age_tick: None,
+                    _subscriptions: vec![],
+                }),
+                cx,
+            )
         });
         let documents = [cx.focus_handle(), cx.focus_handle()];
         documents[0].focus(w, cx);

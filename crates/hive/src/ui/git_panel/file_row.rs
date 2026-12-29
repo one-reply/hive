@@ -1,7 +1,10 @@
 //! File rows with a stable, animated trailing action slot.
 use super::*;
 use crate::ui::conflict_panel::sides;
-use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY};
+use crate::ui::{
+    files_panel::icons,
+    theme::{SELECTED_BACKGROUND_OPACITY, readable},
+};
 use gpui_kit::base::motion::{Transition, transition};
 use hive_core::git::conflicts::Side;
 use std::time::Duration;
@@ -41,25 +44,23 @@ impl ActiveGitFile {
 }
 
 /// Letter and color of a change, as Git's own short status.
-pub(in crate::ui) fn status_badge(change: Option<Change>, cx: &App) -> impl IntoElement {
+fn status_badge(change: Option<Change>, background: Hsla, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     let (code, color) = match change {
-        Some(Change::Added | Change::Untracked) => ("A", theme.green),
-        Some(Change::Deleted) => ("D", theme.red),
+        Some(Change::Added | Change::Untracked) => ("A", theme.success),
+        Some(Change::Deleted) => ("D", theme.danger),
         Some(Change::Renamed) => ("R", theme.blue),
         Some(Change::Copied) => ("C", theme.blue),
         Some(Change::TypeChanged) => ("T", theme.muted_foreground),
         Some(Change::Conflicted) => ("!", theme.danger),
-        _ => ("M", theme.yellow),
+        _ => ("M", theme.muted_foreground),
     };
     div()
         .size(BADGE_SIZE)
         .flex_none()
-        .rounded_sm()
-        .bg(color.opacity(0.15))
-        .text_color(color)
+        .text_color(readable(color, background))
         .text_size(META_TEXT)
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .font_family(theme.mono_font_family.clone())
         .flex()
         .items_center()
@@ -83,8 +84,30 @@ fn action_button(
         .tooltip(tooltip)
 }
 
+pub(in crate::ui) fn line_counts(added: usize, removed: usize, background: Hsla, cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .text_size(META_TEXT)
+        .font_family(cx.theme().mono_font_family.clone())
+        .when(added > 0 || removed == 0, |row| {
+            row.child(
+                div()
+                    .text_color(readable(cx.theme().success, background))
+                    .child(format!("+{added}")),
+            )
+        })
+        .when(removed > 0 || added == 0, |row| {
+            row.child(
+                div()
+                    .text_color(readable(cx.theme().danger, background))
+                    .child(format!("−{removed}")),
+            )
+        })
+}
+
 /// Directory in muted text, file name in full color.
-fn path_label(path: &str, cx: &App) -> impl IntoElement {
+pub(in crate::ui) fn path_label(path: &str, cx: &App) -> impl IntoElement {
     let (dir, name) = match path.rsplit_once('/') {
         Some((dir, name)) => (Some(format!("{dir}/")), name.to_string()),
         None => (None, path.to_string()),
@@ -93,7 +116,7 @@ fn path_label(path: &str, cx: &App) -> impl IntoElement {
         .min_w_0()
         .flex_1()
         .overflow_hidden()
-        .text_size(META_TEXT + px(1.))
+        .text_size(TITLE_TEXT)
         .when_some(dir, |row, dir| {
             row.child(
                 div()
@@ -323,6 +346,7 @@ impl GitPanel {
         } else {
             (fg.opacity(0.), fg.opacity(0.05))
         };
+        let background = cx.theme().sidebar.blend(idle);
         let (selected, open_source) = (file.clone(), source);
         h_flex()
             .id(row_id)
@@ -338,10 +362,23 @@ impl GitPanel {
             .pr_1()
             .rounded_md()
             .border_1()
-            .border_color(fg.opacity(if active { SELECTED_BORDER_OPACITY } else { 0. }))
+            .border_color(if keyboard_selected {
+                cx.theme().ring
+            } else {
+                fg.opacity(0.)
+            })
+            .when(active, |row| row.font_weight(FontWeight::MEDIUM))
             .cursor_pointer()
             .hover_bg(&row_hover, idle, hovered)
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(icons::render(
+                std::path::Path::new(&file.path),
+                false,
+                false,
+                self.icons,
+                FILE_ICON_SIZE,
+                cx,
+            ))
             .child(path_label(&file.path, cx))
             .child(
                 h_flex()
@@ -360,25 +397,9 @@ impl GitPanel {
                             .gap_2()
                             .opacity(1. - progress)
                             .when_some(stats, |row, stats| {
-                                row.child(
-                                    h_flex()
-                                        .flex_none()
-                                        .gap_1()
-                                        .text_size(META_TEXT)
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .child(
-                                            div()
-                                                .text_color(cx.theme().green)
-                                                .child(format!("+{}", stats.added)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(cx.theme().red)
-                                                .child(format!("−{}", stats.removed)),
-                                        ),
-                                )
+                                row.child(line_counts(stats.added, stats.removed, background, cx))
                             })
-                            .child(status_badge(change, cx)),
+                            .child(status_badge(change, background, cx)),
                     )
                     .child(
                         actions

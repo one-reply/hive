@@ -38,6 +38,82 @@ fn awaiting_acceptance(run: &Run, revision: &str) -> Run {
 }
 
 #[gpui::test]
+fn a_saved_run_waits_only_while_its_owner_is_listed_on_the_same_host(cx: &mut TestAppContext) {
+    use crate::state::{
+        attention_queue::{AttentionQueue, Waiter},
+        projects::Projects,
+    };
+    use hive_core::projects::Project;
+
+    let pipelines = recovering(cx);
+    let (agents, owner) = pipelines.read_with(cx, |p, cx| {
+        (p.agents.clone(), p.store.read(cx).state.projects[0].clone())
+    });
+    // Supply scan results directly, including a same-path SSH project, without contacting a host.
+    let store = cx.new(Store::with_held_recovery);
+    let projects = cx.new(|cx| Projects::new(&store, cx));
+    cx.run_until_parked();
+    let queue = cx.new(|cx| AttentionQueue::new(&agents, &pipelines, &projects, cx));
+    let mut remote = owner.clone();
+    remote.host = Host::Ssh {
+        target: "build".into(),
+    };
+    for (project, expected) in [
+        (Some(&owner), true),
+        (None, false),
+        (Some(&remote), false),
+        (Some(&owner), true),
+    ] {
+        projects.update(cx, |projects, cx| {
+            projects.items = project.into_iter().map(Project::from).collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        queue.update(cx, |queue, _| {
+            assert_eq!(queue.count(), usize::from(expected));
+            assert_eq!(queue.advance(), expected.then_some(Waiter::Run(42)));
+        });
+    }
+}
+
+#[gpui::test]
+fn a_live_step_loses_its_destination_until_the_owning_project_returns(cx: &mut TestAppContext) {
+    use crate::state::projects::Projects;
+    use hive_core::projects::Project;
+
+    let pipelines = recovering(cx);
+    let (owner, session) = pipelines.update(cx, |pipelines, cx| {
+        let owner = pipelines.store.read(cx).state.projects[0].clone();
+        let ticket = pipelines.run(42, cx).unwrap().pending()[0];
+        attach_session(pipelines, ticket, cx);
+        (owner, pipelines.session(&ticket).unwrap().entity_id())
+    });
+    let store = cx.new(Store::with_held_recovery);
+    let projects = cx.new(|cx| Projects::new(&store, cx));
+    cx.run_until_parked();
+
+    let mut remote = owner.clone();
+    remote.host = Host::Ssh {
+        target: "build".into(),
+    };
+    for (project, expected) in [
+        (Some(&owner), true),
+        (None, false),
+        (Some(&remote), false),
+        (Some(&owner), true),
+    ] {
+        projects.update(cx, |projects, _| {
+            projects.items = project.into_iter().map(Project::from).collect();
+        });
+        pipelines.read_with(cx, |pipelines, cx| {
+            let ticket = pipelines.ticket_for_session(session).unwrap();
+            let destination = pipelines.listed_run(ticket.run, projects.read(cx), cx);
+            assert_eq!(destination.is_some(), expected);
+        });
+    }
+}
+
+#[gpui::test]
 fn duplicates_the_entire_recipe_and_edits_only_the_chosen_copy(cx: &mut TestAppContext) {
     recovering(cx).update(cx, |p, cx| {
         let source = p

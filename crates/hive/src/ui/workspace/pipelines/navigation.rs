@@ -4,9 +4,11 @@ use hive_core::pipeline::Ticket;
 
 /// Where a request to leave the current screen leads. A breadcrumb click, a notification and
 /// an agent reveal all arrive here, whatever screen is open at that moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Destination {
     Library,
+    Workflow(Option<SharedString>),
+    Launch,
     /// A run, opened on the live session of `attempt` when one is named.
     Run {
         id: u64,
@@ -17,9 +19,10 @@ pub(super) enum Destination {
 }
 
 /// What of the screen in view decides whether a destination is already shown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Shown {
     Run(u64),
+    Workflow(SharedString),
     Launch,
     Other,
 }
@@ -55,7 +58,10 @@ enum Navigation {
 fn navigation(shown: Shown, unsaved: Option<Unsaved>, destination: Destination) -> Navigation {
     match (shown, destination) {
         (Shown::Run(shown), Destination::Run { id, .. }) if shown == id => Navigation::Stay,
-        (Shown::Launch, Destination::Draft) => Navigation::Stay,
+        (Shown::Launch, Destination::Draft | Destination::Launch) => Navigation::Stay,
+        (Shown::Workflow(shown), Destination::Workflow(Some(name))) if shown == name => {
+            Navigation::Stay
+        }
         _ => unsaved.map_or(Navigation::Go, Navigation::Ask),
     }
 }
@@ -72,9 +78,13 @@ impl PipelinePanel {
         let shown = match &self.screen {
             Screen::Run(view) => Shown::Run(view.read(cx).id()),
             Screen::Launch(_) => Shown::Launch,
-            Screen::Library | Screen::Editor(_) => Shown::Other,
+            Screen::Editor(editor) => Shown::Workflow(editor.read(cx).opened.name.clone().into()),
+            Screen::Library => Shown::Other,
         };
-        match navigation(shown, self.unsaved(cx), destination) {
+        match navigation(shown, self.unsaved(cx), destination.clone()) {
+            Navigation::Stay if matches!(destination, Destination::Workflow(_)) => {
+                self.focus.focus(window, cx)
+            }
             Navigation::Stay => self.show_attempt(destination, window, cx),
             Navigation::Go => self.go(destination, window, cx),
             Navigation::Ask(unsaved) => self.ask_to_leave(unsaved, destination, window, cx),
@@ -111,13 +121,45 @@ impl PipelinePanel {
                 self.screen = Screen::Run(cx.new(|cx| run::RunView::new(id, parent, window, cx)));
                 self.show_attempt(destination, window, cx);
             }
-            Destination::Draft | Destination::Library => {
+            Destination::Workflow(name) => {
+                let original = match name {
+                    Some(name) => {
+                        let library = &AppState::get(cx).store.read(cx).state.pipelines;
+                        let Some(template) =
+                            library.templates.iter().find(|t| t.name == name.as_ref())
+                        else {
+                            window.push_notification(
+                                Notification::info("This workflow no longer exists."),
+                                cx,
+                            );
+                            return;
+                        };
+                        self.selected_template = Some(template.name.clone());
+                        Some(template.clone())
+                    }
+                    None => None,
+                };
+                self.edit(original, window, cx);
+            }
+            Destination::Draft | Destination::Launch | Destination::Library => {
                 // A draft started or discarded since it was asked for leaves the library.
-                let draft = (destination == Destination::Draft)
-                    .then(|| self.draft_template(cx))
-                    .flatten();
-                match draft {
-                    Some(template) => self.launch(template, window, cx),
+                let template = match destination {
+                    Destination::Draft => self.draft_template(cx),
+                    Destination::Launch => self.draft_template(cx).or_else(|| {
+                        let templates = &AppState::get(cx).store.read(cx).state.pipelines.templates;
+                        let selected = match &self.screen {
+                            Screen::Editor(editor) => Some(&editor.read(cx).opened.name),
+                            _ => self.selected_template.as_ref(),
+                        };
+                        templates
+                            .iter()
+                            .find(|t| Some(&t.name) == selected)
+                            .or_else(|| templates.first())
+                    }),
+                    _ => None,
+                };
+                match template {
+                    Some(template) => self.launch(template.clone(), window, cx),
                     None => {
                         self.screen = Screen::Library;
                         self.focus.focus(window, cx);
@@ -152,12 +194,13 @@ impl PipelinePanel {
         let panel = cx.weak_entity();
         window.open_alert_dialog(cx, move |alert, _, _| {
             let panel = panel.clone();
+            let destination = destination.clone();
             let alert = alert
                 .confirm()
                 .title("Discard unsaved changes?")
                 .description(unsaved.description());
             crate::ui::destructive::confirmation(alert, "Discard", move |window, cx| {
-                let _ = panel.update(cx, |panel, cx| panel.go(destination, window, cx));
+                let _ = panel.update(cx, |panel, cx| panel.go(destination.clone(), window, cx));
                 true
             })
         });
@@ -179,6 +222,34 @@ mod tests {
             Navigation::Stay
         );
         assert_eq!(navigation(Shown::Run(7), None, run(7)), Navigation::Stay);
+    }
+
+    #[test]
+    fn sidebar_navigation_keeps_the_open_workflow_and_protects_unsaved_edits() {
+        let shown = Shown::Workflow("Feature".into());
+        let edits = Some(Unsaved::Template);
+        assert_eq!(
+            navigation(
+                shown.clone(),
+                edits,
+                Destination::Workflow(Some("Feature".into()))
+            ),
+            Navigation::Stay
+        );
+        for next in [
+            Destination::Workflow(Some("Fix".into())),
+            Destination::Workflow(None),
+            Destination::Launch,
+        ] {
+            assert_eq!(
+                navigation(shown.clone(), edits, next),
+                Navigation::Ask(Unsaved::Template)
+            );
+        }
+        assert_eq!(
+            navigation(Shown::Launch, None, Destination::Launch),
+            Navigation::Stay
+        );
     }
 
     #[test]

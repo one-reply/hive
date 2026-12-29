@@ -121,11 +121,12 @@ impl RunView {
             let state = CheckState::of(live.is_some(), result.map(|c| c.outcome()));
             let label = state.label();
             let color = match state {
-                CheckState::Running => cx.theme().info,
+                CheckState::Running => cx.theme().ring,
                 CheckState::Passed => cx.theme().success,
                 CheckState::Failed => cx.theme().danger,
                 CheckState::Skipped | CheckState::Pending => cx.theme().muted_foreground,
             };
+            let color = theme::readable(color, cx.theme().background);
             let still = |icon: Lucide| Icon::new(icon).size_4().text_color(color);
             let icon = match state {
                 CheckState::Running => {
@@ -144,7 +145,7 @@ impl RunView {
                 .px_2()
                 .py_2()
                 .gap_3()
-                .rounded_sm()
+                .rounded_md()
                 .child(icon)
                 .child(
                     v_flex()
@@ -174,7 +175,7 @@ impl RunView {
                 }
                 row = row
                     .cursor_pointer()
-                    .hover_bg(&hover, cx.theme().background, cx.theme().muted)
+                    .hover_bg(&hover, cx.theme().background, cx.theme().list_hover)
                     .child(
                         Icon::new(if open {
                             Lucide::ChevronDown
@@ -240,7 +241,7 @@ impl RunView {
             let mut color = match state {
                 StageStatus::Complete => cx.theme().success,
                 StageStatus::Failed | StageStatus::Interrupted => cx.theme().danger,
-                StageStatus::InProgress => cx.theme().info,
+                StageStatus::InProgress => cx.theme().ring,
                 _ => cx.theme().muted_foreground,
             };
             if !matches!(state, StageStatus::InProgress | StageStatus::Interrupted)
@@ -254,6 +255,7 @@ impl RunView {
                     cx.theme().warning
                 };
             }
+            let color = theme::readable(color, cx.theme().background);
             let expanded = self.expanded_reviews.contains(&i);
             let unfolded = openness(ElementId::from(("review-unfold", i)), expanded, w, cx);
             let hover = Hover::new(("review-check-hover", i), w, cx);
@@ -263,9 +265,9 @@ impl RunView {
                     .px_2()
                     .py_2()
                     .gap_3()
-                    .rounded_sm()
+                    .rounded_md()
                     .cursor_pointer()
-                    .hover_bg(&hover, cx.theme().background, cx.theme().muted)
+                    .hover_bg(&hover, cx.theme().background, cx.theme().list_hover)
                     .child(
                         Icon::new(super::super::map::RoleKind::review(r.template(), i).icon())
                             .size_4()
@@ -357,7 +359,7 @@ impl RunView {
                 row = row
                     .cursor_pointer()
                     .rounded_md()
-                    .hover_bg(&hover, cx.theme().background, cx.theme().muted)
+                    .hover_bg(&hover, cx.theme().background, cx.theme().list_hover)
                     .child(
                         Icon::new(if open {
                             Lucide::ChevronDown

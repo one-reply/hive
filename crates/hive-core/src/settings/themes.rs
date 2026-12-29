@@ -38,7 +38,7 @@ pub enum DarkTheme {
     One,
     /// The Dracula palette.
     Dracula,
-    /// Hive's original dark palette; also the fallback for an unknown name.
+    /// Carbon keeps the original `hive` key and is the fallback for unknown names.
     #[default]
     #[serde(other)]
     Hive,
@@ -51,7 +51,7 @@ impl DarkTheme {
     /// The name shown in the theme picker.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Hive => "Hive Dark",
+            Self::Hive => "Carbon",
             Self::One => "One Dark",
             Self::Dracula => "Dracula",
         }
@@ -74,6 +74,30 @@ where
 mod tests {
     use super::*;
     use crate::settings::{Settings, ThemeChoice};
+
+    #[test]
+    fn legacy_dark_profiles_keep_the_hive_key_and_typography() {
+        let profile: crate::state::State = serde_json::from_str(
+            r#"{
+            "settings":{"theme":"dark","dark_theme":"hive","light_theme":"solarized",
+            "ui_font_family":"Helvetica","code_font_family":"Menlo","ui_font_size":18,
+            "terminal_font_size":15,"sidebar_width":314}
+        }"#,
+        )
+        .unwrap();
+        let saved = serde_json::to_value(profile).unwrap();
+        assert_eq!(saved["settings"]["dark_theme"], "hive");
+        let restored: crate::state::State = serde_json::from_value(saved).unwrap();
+        let settings = restored.settings;
+        assert_eq!(settings.theme, ThemeChoice::Dark);
+        assert_eq!(settings.dark_theme().label(), "Carbon");
+        assert_eq!(settings.light_theme(), LightTheme::Solarized);
+        assert_eq!(settings.ui_font_family(), Some("Helvetica"));
+        assert_eq!(settings.code_font_family(), Some("Menlo"));
+        assert_eq!(settings.ui_font_size(), 18.);
+        assert_eq!(settings.terminal_font_size(), 15.);
+        assert_eq!(settings.sidebar_width(), 314.);
+    }
 
     #[test]
     fn old_settings_keep_the_mode_and_original_palettes() {

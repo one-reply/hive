@@ -12,7 +12,7 @@ use gpui_kit::*;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 
 /// Room for the widest value, two digits.
-const VALUE_WIDTH: Pixels = px(32.);
+const VALUE_WIDTH: Rems = rems(3.5);
 /// Sizes change by whole pixels.
 const STEP: f32 = 1.;
 
@@ -31,7 +31,7 @@ pub(super) fn stepper(
         let set = set.clone();
         Button::new((id, ix))
             .cursor_pointer()
-            .xsmall()
+            .small()
             .icon(icon)
             .tooltip(if delta < 0. {
                 "Decrease font size"
@@ -46,18 +46,16 @@ pub(super) fn stepper(
     let theme = cx.theme();
     let pill = h_flex()
         .items_center()
-        .p_0p5()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.input)
-        .bg(theme.background)
+        .p_1()
+        .rounded(theme.radius_lg)
+        .bg(theme.button)
         .child(step(-STEP, 0, Lucide::Minus, at_min, &decrease_hover))
         .child(
             div()
                 .w(VALUE_WIDTH)
                 .text_center()
                 .text_sm()
-                .child(format!("{value:.0}")),
+                .child(format!("{value:.0} px")),
         )
         .child(step(STEP, 1, Lucide::Plus, at_max, &increase_hover));
     h_flex()
@@ -83,9 +81,10 @@ mod tests {
     use crate::ui::theme::catalog::{contrast, resolved};
 
     #[test]
-    fn the_stepper_outline_stays_visible_on_a_card_in_every_palette() {
+    fn the_stepper_fill_stays_visible_on_a_card_in_every_palette() {
         for (name, theme) in resolved() {
-            assert!(contrast(theme.input, theme.group_box) >= 1.1, "{name}");
+            let fill = theme.group_box.blend(theme.button);
+            assert!(contrast(fill, theme.group_box) >= 1.1, "{name}");
         }
     }
 }

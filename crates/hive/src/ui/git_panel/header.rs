@@ -1,18 +1,14 @@
-//! The branch picker with its upstream and refresh, then the remote actions as one
-//! segmented control whose buttons count the commits they would move.
+//! Branch, upstream and remote actions with the commits they would move.
 use super::*;
 use crate::state::git::RemoteOperation;
 use crate::ui::disclosure::lingering;
-
-/// The border around the segmented control (`border_1`) and the hairline between its buttons.
-const SEGMENT_LINE: Pixels = px(1.);
 
 impl GitPanel {
     /// The branch the actions below operate on, then the actions themselves.
     pub(super) fn header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .px_3()
-            .pt_3()
+            .pt_1()
             .pb_3()
             .gap_2()
             .child(self.branch_row(window, cx))
@@ -32,7 +28,7 @@ impl GitPanel {
         // Reading what a confirmation will show spins it like the user's own refresh.
         let spinning = read_spins(state.loading, self.manual_refresh, loaded)
             || state.is_preparing()
-            || (state.is_running() && state.remote_operation().is_none());
+            || (running_git_action(state) && state.remote_operation().is_none());
         let synced: Option<SharedString> = state.synced().map(|s| s.to_string().into());
         let detached = status.is_some_and(|s| s.branch.is_none());
         let branch: SharedString = status
@@ -64,9 +60,8 @@ impl GitPanel {
                     .on_click(cx.listener(|this, _, window, cx| {
                         git_controls::branches(this.git.clone(), false, window, cx)
                     }))
-                    // Outlined like a select, so the branch reads as a control, not a label.
                     .smooth_hover(
-                        ButtonLook::Outline,
+                        ButtonLook::Ghost,
                         &branch_hover.enabled(loaded && !busy),
                         cx,
                     )
@@ -110,8 +105,7 @@ impl GitPanel {
             )
     }
 
-    /// Fetch, Pull and Push (or Publish) joined into one control, then the remote picker
-    /// when there is more than one remote to pick.
+    /// Fetch, Pull and Push (or Publish), plus a picker for repositories with multiple remotes.
     fn sync_row(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let push_entry = self.with_facts(cx, availability::push_entry);
         let entries = [Entry::Fetch, Entry::Pull, push_entry];
@@ -125,13 +119,8 @@ impl GitPanel {
         let remote = state.remote.clone();
         let remotes = state.remotes.clone();
 
-        let buttons = entries
-            .into_iter()
-            .zip(ids)
-            .zip(blockers)
-            .zip(hovers)
-            .zip([Segment::First, Segment::Middle, Segment::Last])
-            .map(|((((entry, id), blocker), hover), position)| {
+        let buttons = entries.into_iter().zip(ids).zip(blockers).zip(hovers).map(
+            |(((entry, id), blocker), hover)| {
                 let running = operation.filter(|&operation| runs(entry, operation));
                 // Another action running greys the button out; its own spins instead.
                 let enabled = !busy && blocker.is_none();
@@ -153,28 +142,17 @@ impl GitPanel {
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.perform(entry, window, cx)),
                     );
-                segment(button, position, &hover.enabled(enabled), cx)
-            });
-        let line = cx.theme().input;
-        let mut control = h_flex()
-            .flex_1()
-            .min_w_0()
-            .h_6()
-            .border_1()
-            .border_color(line)
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().input_background());
-        for (ix, button) in buttons.enumerate() {
-            if ix > 0 {
-                control = control.child(div().w(SEGMENT_LINE).h_full().bg(line));
-            }
-            control = control.child(button);
-        }
-
+                button
+                    .w_full()
+                    .smooth_hover(ButtonLook::Ghost, &hover.enabled(enabled), cx)
+                    .flex_1()
+                    .min_w_0()
+            },
+        );
         h_flex()
             .gap_1p5()
             .items_center()
-            .child(control)
+            .children(buttons)
             .when(remotes.len() > 1, |row| {
                 row.child(self.remote_picker(remotes, remote))
             })
@@ -203,36 +181,6 @@ impl GitPanel {
                 })
             })
     }
-}
-
-/// Where a button sits in the segmented control, which decides the corners it rounds.
-#[derive(Clone, Copy)]
-enum Segment {
-    First,
-    Middle,
-    Last,
-}
-
-/// One button of the segmented control: borderless, filling its share of the row.
-fn segment(button: Button, position: Segment, hover: &Hover, cx: &App) -> Stateful<Div> {
-    // The control draws one border around all of its buttons, so a button rounds only the
-    // outer corners it shares with that border, inset by its width.
-    let outer = (cx.theme().radius - SEGMENT_LINE).max(px(0.));
-    let (left, right) = match position {
-        Segment::First => (outer, px(0.)),
-        Segment::Middle => (px(0.), px(0.)),
-        Segment::Last => (px(0.), outer),
-    };
-    button
-        .w_full()
-        .h_full()
-        .rounded_tl(left)
-        .rounded_bl(left)
-        .rounded_tr(right)
-        .rounded_br(right)
-        .smooth_hover(ButtonLook::Ghost, hover, cx)
-        .flex_1()
-        .h_full()
 }
 
 /// Whether a status read spins the refresh button: the user's own Refresh, or the first read

@@ -1,13 +1,24 @@
 //! Project-local visibility, animated geometry and keyboard focus.
+use super::sidebar::PipelineSidebar;
 use super::*;
 
 pub(in crate::ui::workspace) struct PanelSlot {
     pub(super) view: Entity<PipelinePanel>,
+    sidebar: Entity<PipelineSidebar>,
     pub(super) open: bool,
     pub(super) previous: Option<(PathBuf, Option<FocusHandle>)>,
 }
 
 impl PanelSlot {
+    pub(super) fn new(view: Entity<PipelinePanel>, cx: &mut App) -> Self {
+        Self {
+            sidebar: cx.new(|cx| PipelineSidebar::new(view.clone(), cx)),
+            view,
+            open: false,
+            previous: None,
+        }
+    }
+
     fn show(&mut self, cwd: &Path, window: &mut Window, cx: &mut App) {
         if !self.open {
             self.previous = Some((cwd.to_owned(), window.focused(cx)));
@@ -54,6 +65,11 @@ impl Workspace {
         slot.open.then(|| slot.view.clone())
     }
 
+    pub(in crate::ui::workspace) fn pipeline_sidebar(&self) -> Option<AnyElement> {
+        let slot = self.pipeline_panels.get(self.shown.as_ref()?)?;
+        slot.open.then(|| cached(&slot.sidebar).into_any_element())
+    }
+
     fn pipeline_slot(
         &mut self,
         project: (Host, PathBuf),
@@ -61,10 +77,11 @@ impl Workspace {
     ) -> &mut PanelSlot {
         self.pipeline_panels
             .entry(project.clone())
-            .or_insert_with(|| PanelSlot {
-                view: cx.new(|cx| PipelinePanel::new(project.0, project.1, cx)),
-                open: false,
-                previous: None,
+            .or_insert_with(|| {
+                PanelSlot::new(
+                    cx.new(|cx| PipelinePanel::new(project.0, project.1, cx)),
+                    cx,
+                )
             })
     }
 
@@ -208,11 +225,6 @@ impl Workspace {
         if t <= 0. && !open {
             return None;
         }
-        let header_inset = if self.sidebar_open {
-            px(0.)
-        } else {
-            TAB_BAR_HEIGHT
-        };
         let overlay = div()
             .id("pipeline-drawer")
             .absolute()
@@ -221,37 +233,9 @@ impl Workspace {
             .size_full()
             .occlude()
             .bg(cx.theme().background)
-            .pt(header_inset)
             // Cached like the side panels: a frame another view asks for (a terminal, the
             // spinner of a working agent) reuses the panel instead of rebuilding it.
             .child(cached(&slot.view));
-        Some((
-            open && t >= 1.,
-            self.window_drag_band(
-                overlay,
-                move |position| in_pipeline_title_band(position.y, header_inset),
-                cx,
-            )
-            .into_any_element(),
-        ))
-    }
-}
-
-fn in_pipeline_title_band(y: Pixels, header_inset: Pixels) -> bool {
-    y < header_inset + TAB_BAR_HEIGHT
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{TAB_BAR_HEIGHT, in_pipeline_title_band, px};
-
-    #[test]
-    fn pipeline_title_band_reaches_the_breadcrumb_but_excludes_the_body() {
-        for header_inset in [px(0.), TAB_BAR_HEIGHT] {
-            assert!(in_pipeline_title_band(px(0.), header_inset));
-            let body_top = header_inset + TAB_BAR_HEIGHT;
-            assert!(in_pipeline_title_band(body_top - px(1.), header_inset));
-            assert!(!in_pipeline_title_band(body_top, header_inset));
-        }
+        Some((open && t >= 1., overlay.into_any_element()))
     }
 }

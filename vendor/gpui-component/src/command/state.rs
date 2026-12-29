@@ -934,10 +934,10 @@ impl Render for CommandState {
             .on_action(cx.listener(Self::on_action_cancel))
             .w_full()
             .overflow_hidden()
-            .bg(cx.theme().popover)
-            .text_color(cx.theme().popover_foreground)
             .when(self.options.bordered, |this| {
-                this.rounded(cx.theme().radius_lg)
+                this.bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
+                    .rounded(cx.theme().radius_lg)
                     .border_1()
                     .border_color(cx.theme().border)
             })
@@ -946,22 +946,11 @@ impl Render for CommandState {
                 this.child(header(self, window, cx))
             })
             .when(self.model.searchable, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            Input::new(&self.query_input)
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                                .appearance(false)
-                                .p_0(),
-                        ),
-                )
+                this.child(div().flex_none().p_1().child(
+                    Input::new(&self.query_input).prefix(
+                        Icon::new(IconName::Search).text_color(cx.theme().muted_foreground),
+                    ),
+                ))
             })
             .child(
                 v_flex()

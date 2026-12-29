@@ -187,7 +187,10 @@ impl CreateWorktree {
                         .child(list("Permissions", &self.mode)),
                 )
                 .children(failure.map(|failure| note(failure, cx)))
-                .children(bypass.then(|| note(BYPASS_WARNING, cx).text_color(cx.theme().warning))),
+                .children(bypass.then(|| {
+                    note(BYPASS_WARNING, cx)
+                        .text_color(readable(cx.theme().warning, cx.theme().background))
+                })),
         )
     }
 }

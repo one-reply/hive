@@ -147,7 +147,7 @@ impl LaunchForm {
                 .px(RING_ROOM)
                 .pt_3()
                 .pb(RING_ROOM)
-                .gap_1()
+                .gap_1p5()
                 .opacity(unfolded)
                 .child(
                     h_flex()

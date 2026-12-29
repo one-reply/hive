@@ -66,7 +66,6 @@ impl TemplateEditor {
                 load: Load::Add(stage),
                 ghost: Ghost::Stage(
                     Face {
-                        role,
                         glyph: role.icon(),
                         title: stage.label().into(),
                         detail: Detail::Note("New stage".into()),
@@ -79,7 +78,7 @@ impl TemplateEditor {
                     SharedString::from(format!("add-stage-{}", stage.label())),
                     stage.label(),
                     role.icon(),
-                    ButtonLook::Outline,
+                    ButtonLook::Ghost,
                     w,
                     cx,
                     move |s, w, cx| s.add(stage, None, w, cx),

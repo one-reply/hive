@@ -1,6 +1,7 @@
 //! Shared stage vocabulary and geometry for the recipe canvas and its library previews.
 use super::editor::Item;
 use super::*;
+use crate::ui::{hover::mix_colors, theme::catalog::contrast};
 mod layout;
 pub(super) use crate::ui::stage_role::RoleKind;
 pub(super) use layout::{BoxAt, Layout};
@@ -49,14 +50,27 @@ fn row_route(
     lanes.all(|lane| *lane == first).then_some(first).flatten()
 }
 
+/// Keep the hairline visible in light palettes where the unmodified accent can be too pale.
+pub(super) fn wire_ink(background: Hsla, accent: Hsla, foreground: Hsla) -> Hsla {
+    let softened = mix_colors(background, accent, 0.6);
+    if contrast(background, softened) >= 3. {
+        softened
+    } else if contrast(background, accent) >= 3. {
+        accent
+    } else {
+        foreground
+    }
+}
+
 pub(super) fn wires(
     layout: Layout,
     selected: Item,
     template: &Template,
     cx: &App,
 ) -> impl IntoElement {
-    let wire = cx.theme().muted_foreground.alpha(0.6);
-    let retry = cx.theme().warning.alpha(0.8);
+    let theme = cx.theme();
+    let wire = wire_ink(theme.background, theme.muted_foreground, theme.foreground);
+    let retry = wire_ink(theme.background, theme.warning, theme.foreground);
     let routed = match selected {
         Item::Review(i) => Some(i),
         _ => None,
@@ -89,20 +103,34 @@ pub(super) fn wires(
                     wire,
                     false,
                     scale,
-                )
+                );
+                let x = b.middle();
+                path(
+                    window,
+                    &[(x - 4., b.y - 6.), (x, b.y - 1.), (x + 4., b.y - 6.)],
+                    at,
+                    wire,
+                    false,
+                    scale,
+                );
             };
-            from_to(layout.start, layout.planner, window);
             from_to(layout.planner, layout.approve, window);
             if layout.development {
                 from_to(layout.approve, layout.build, window);
             }
-            for &lane in &layout.lanes {
-                from_to(layout.build, lane, window);
-                from_to(lane, layout.join, window);
+            if let Some(join) = layout.join {
+                if layout.lanes.len() > 1 {
+                    for &lane in &layout.lanes {
+                        from_to(layout.build, lane, window);
+                        from_to(lane, join, window);
+                    }
+                } else {
+                    from_to(layout.build, join, window);
+                }
             }
             // Reviews of a row run together: every one of them follows all of the row above
             // and leads to all of the row below.
-            let mut above = vec![layout.join];
+            let mut above = vec![layout.join.unwrap_or(layout.build)];
             for row in &layout.rows {
                 let reviews = &layout.reviews[row.clone()];
                 for &from in &above {
@@ -159,7 +187,7 @@ pub(super) fn wires(
 /// A blueprint grid is clipped and batched in one GPUI paint layer.
 pub(super) fn grid(cx: &App) -> impl IntoElement {
     const PITCH: f32 = 18.;
-    let ink = cx.theme().muted_foreground.alpha(0.18);
+    let ink = cx.theme().muted_foreground.alpha(0.11);
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -189,12 +217,11 @@ const PREVIEW_SHOWN: usize = 3;
 /// A recipe as its library preview draws it: one column per step of a run, and in a column
 /// the stages that work at the same time — the lanes, or the reviews of a group.
 fn preview_columns(t: &Template) -> Vec<Vec<RoleKind>> {
-    let lanes = t.lanes.len().clamp(1, PREVIEW_SHOWN);
-    let mut columns = vec![
-        vec![RoleKind::Plan],
-        vec![RoleKind::Human],
-        vec![RoleKind::Build; lanes],
-    ];
+    let mut columns = vec![vec![RoleKind::Plan], vec![RoleKind::Human]];
+    if t.kind == hive_core::pipeline::RecipeKind::Change {
+        let lanes = t.lanes.len().clamp(1, PREVIEW_SHOWN);
+        columns.push(vec![RoleKind::Build; lanes]);
+    }
     for group in t.review_groups().into_iter().take(PREVIEW_SHOWN) {
         let together = group.take(PREVIEW_SHOWN);
         columns.push(together.map(|i| RoleKind::review(t, i)).collect());
@@ -207,7 +234,7 @@ pub(super) fn miniature(t: &Template, cx: &App) -> impl IntoElement {
     let columns = preview_columns(t);
     let count = columns.len();
     let wire = cx.theme().muted_foreground.alpha(0.55);
-    let surface = cx.theme().sidebar;
+    let surface = cx.theme().secondary;
     let mut nodes = Vec::new();
     for (col, roles) in columns.into_iter().enumerate() {
         let x = (col as f32 + 0.5) / count as f32;
@@ -258,7 +285,7 @@ pub(super) fn miniature(t: &Template, cx: &App) -> impl IntoElement {
             .size_full(),
         );
     for (_, x, y, role) in nodes {
-        let color = role.color(cx);
+        let color = cx.theme().muted_foreground;
         preview = preview.child(
             div()
                 .absolute()
@@ -272,7 +299,7 @@ pub(super) fn miniature(t: &Template, cx: &App) -> impl IntoElement {
                 .items_center()
                 .rounded(px(5.))
                 .border_1()
-                .border_color(color.alpha(0.68))
+                .border_color(cx.theme().border)
                 .bg(surface)
                 .child(Icon::new(role.icon()).size_3().text_color(color)),
         );
@@ -282,7 +309,34 @@ pub(super) fn miniature(t: &Template, cx: &App) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{RoleKind, Template, preview_columns, row_route};
+    use super::{RoleKind, Template, contrast, preview_columns, row_route, wire_ink};
+    use crate::ui::theme::catalog::resolved;
+
+    #[test]
+    fn arrows_and_selection_stay_visible_in_every_palette() {
+        for (name, theme) in resolved() {
+            for (background, accent) in [
+                (theme.background, theme.muted_foreground),
+                (theme.background, theme.warning),
+                (theme.tab_active, theme.warning),
+                (theme.tab_active.blend(theme.button_hover), theme.warning),
+            ] {
+                let wire = wire_ink(background, accent, theme.foreground);
+                assert!(contrast(wire, background) >= 3., "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_workflows_hide_the_unused_development_lane_in_the_preview() {
+        let columns = preview_columns(&Template::release_qa());
+        assert!(
+            !columns
+                .iter()
+                .flatten()
+                .any(|role| *role == RoleKind::Build)
+        );
+    }
 
     #[test]
     fn the_preview_stacks_what_works_at_the_same_time() {

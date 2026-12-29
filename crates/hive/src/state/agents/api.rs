@@ -276,7 +276,7 @@ impl Agents {
         let reported = watched.and_then(|watched| watched.reported);
         Recipient {
             status: reported.or(sighted.map(|agent| agent.status)),
-            exact: reported.is_some(),
+            exact: watched.is_some_and(Watched::has_report),
             queues_input: claude,
             awaiting_report: claude
                 && reported.is_none()

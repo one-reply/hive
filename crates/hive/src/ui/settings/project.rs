@@ -173,12 +173,21 @@ impl ProjectPage {
 
     fn render_colors(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> Div {
         let selected = snapshot.identity.color();
-        let ring = cx.theme().foreground;
+        let (ring, focus) = (cx.theme().foreground, cx.theme().ring);
         let swatches = PALETTE.iter().enumerate().map(|(ix, &rgb)| {
             div()
                 .id(("project-color", ix))
+                .role(Role::Button)
+                .aria_label(format!("Project color #{rgb:06X}"))
+                .aria_toggled(if selected == Some(rgb) {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .tab_index(0)
                 .size(SWATCH)
                 .rounded_full()
+                .focus_visible(move |style| style.border_2().border_color(focus))
                 .cursor_pointer()
                 .bg(gpui_kit::rgb(rgb))
                 .when(selected == Some(rgb), |swatch| {

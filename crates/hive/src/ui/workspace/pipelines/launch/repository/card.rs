@@ -12,7 +12,7 @@ fn labeled(caption: impl IntoElement, control: impl IntoElement) -> Div {
     v_flex()
         .flex_1()
         .min_w(FIELD_MIN_WIDTH)
-        .gap_1()
+        .gap_1p5()
         .child(caption)
         .child(control)
 }

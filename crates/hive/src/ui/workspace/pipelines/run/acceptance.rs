@@ -67,6 +67,7 @@ fn bug_report(run: &Run, cx: &App) -> Option<Div> {
 
 fn section_title(icon: Lucide, title: &'static str, cx: &App) -> Div {
     h_flex()
+        .flex_wrap()
         .gap_2()
         .child(
             Icon::new(icon)
@@ -105,13 +106,14 @@ impl RunView {
         };
         let mut title = section_title(Lucide::ListChecks, heading, cx);
         if total > 0 {
+            let ink = if resolved == total {
+                cx.theme().success
+            } else {
+                cx.theme().warning
+            };
             title = title.child(status_pill(
                 format!("{resolved} of {total} resolved"),
-                if resolved == total {
-                    cx.theme().success
-                } else {
-                    cx.theme().warning
-                },
+                theme::readable(ink, cx.theme().background),
             ));
         }
         if total > CRITERIA_PREVIEW {

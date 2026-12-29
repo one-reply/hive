@@ -118,7 +118,7 @@ impl EditorPanel {
         let documentation = menu.items().nth(selected)?.documentation.clone();
         let theme = cx.theme();
         let (bg, muted, selected_bg, border) = (
-            theme.background,
+            theme.popover,
             theme.muted_foreground,
             theme.accent,
             theme.border,
@@ -177,11 +177,7 @@ impl EditorPanel {
             .occlude()
             .w(WIDTH)
             .max_w(window.viewport_size().width)
-            .bg(bg)
-            .border_1()
-            .border_color(border)
-            .shadow_md()
-            .rounded_md()
+            .popover_style(cx)
             .overflow_hidden()
             .child(list)
             .children(documentation.map(|docs| {

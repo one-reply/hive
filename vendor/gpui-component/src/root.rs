@@ -380,13 +380,11 @@ impl WindowState {
     ) where
         F: Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
     {
-        let mut previous_focused_handle = window.focused(cx).map(|h| h.downgrade());
-
-        // Use pending focus restore if available to maintain correct focus chain
-        // when a new dialog is opened immediately after closing another dialog.
-        if let Some(pending_handle) = self.pending_focus_restore.take() {
-            previous_focused_handle = Some(pending_handle);
-        }
+        // A follow-up dialog inherits the old target only until something else takes focus.
+        let previous_focused_handle = window
+            .focused(cx)
+            .map(|h| h.downgrade())
+            .or(self.pending_focus_restore.take());
 
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -424,9 +422,8 @@ impl WindowState {
             .clone()
             .and_then(|handle| handle.upgrade());
 
-        if self.active_dialogs[ix].exit_enabled.get() {
-            Self::begin_dialog_exit(&mut self.active_dialogs[ix], window, cx);
-        } else {
+        Self::begin_dialog_exit(&mut self.active_dialogs[ix], window, cx);
+        if !self.active_dialogs[ix].exit_enabled.get() {
             self.active_dialogs.remove(ix);
         }
 
@@ -468,17 +465,21 @@ impl WindowState {
 
             // Save for new dialogs opened during animation to maintain focus chain
             self.pending_focus_restore = Some(handle.downgrade());
+            let next_dialog_id = self.next_dialog_id;
 
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(*ANIMATION_DURATION).await;
                 let _ = this.update_in(cx, |this, window, cx| {
+                    if this.next_dialog_id != next_dialog_id {
+                        return;
+                    }
                     let current_open_dialogs = this
                         .active_dialogs
                         .iter()
                         .filter(|dialog| !dialog.closing)
                         .count();
-                    // Only restore focus if no new dialogs were opened during animation
-                    if current_open_dialogs == open_dialogs {
+                    // Confirm may have already focused its result, such as a file preview.
+                    if current_open_dialogs == open_dialogs && window.focused(cx).is_none() {
                         window.focus(&handle, cx);
                     }
                     this.pending_focus_restore = None;

@@ -13,8 +13,6 @@ use crate::ui::settings::page::Page;
 use crate::ui::settings::section::{Section, label, page_header};
 use crate::ui::settings::{SettingsWindow, Target};
 
-const HIT_HOVER_OPACITY: f32 = 0.05;
-
 /// Every findable setting, shortcut and project, page by page.
 fn findables(cx: &App) -> Vec<Findable> {
     let pages = Page::SECTIONS
@@ -145,18 +143,11 @@ impl SettingsWindow {
         let id = ("settings-search-hit", ix);
         let hover = Hover::new(id, window, cx);
         let theme = cx.theme();
-        let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
-        let keys = hit.keys.clone().map(|keys| {
-            div()
-                .flex_none()
-                .px_1p5()
-                .rounded_md()
-                .border_1()
-                .border_color(border)
-                .text_xs()
-                .text_color(muted)
-                .child(keys)
-        });
+        let (muted, focus) = (theme.muted_foreground, theme.button_hover);
+        let keys = hit
+            .keys
+            .clone()
+            .map(|keys| crate::ui::key_hint::chip(keys, cx));
         let destination = hit.destination.clone();
         h_flex()
             .id(id)
@@ -167,9 +158,10 @@ impl SettingsWindow {
             .items_center()
             .px_4()
             .py_3()
-            .rounded_lg()
+            .rounded(theme.radius_lg)
             .cursor_pointer()
-            .hover_bg(&hover, theme.transparent, fg.opacity(HIT_HOVER_OPACITY))
+            .hover_bg(&hover, theme.transparent, theme.button)
+            .focus_visible(move |style| style.bg(focus).underline())
             .child(label(hit.title.clone(), hit.detail.clone(), cx).flex_1())
             .children(keys)
             .child(

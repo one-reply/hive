@@ -15,7 +15,7 @@ pub(super) fn initial_focus(handle: FocusHandle) -> impl Fn(&mut Window, &mut Ap
 
 pub(super) fn field(label: &'static str, control: impl IntoElement, cx: &App) -> Div {
     v_flex()
-        .gap_1()
+        .gap_1p5()
         .child(
             div()
                 .text_xs()

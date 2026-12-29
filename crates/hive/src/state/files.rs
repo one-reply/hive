@@ -94,8 +94,18 @@ impl Files {
         let agents = app.agents.clone();
         let settings = store.read(cx).state.settings.files.clone();
         // A status already read for this worktree will not be announced again.
-        let known_decorations =
-            tracking::badges(&git.read(cx).tracking(target.as_ref())).unwrap_or_default();
+        let tracking = git.read(cx).tracking(target.as_ref());
+        let decorations = tracking::badges(&tracking).unwrap_or_default();
+        // The agent may already be working when we first visit this worktree.
+        let agent = match &target {
+            Some(target) if destination_for.is_none() => {
+                agent_touched::AgentActivity::for_sessions(
+                    agents.read(cx).sessions(&target.host, &target.path),
+                    matches!(tracking, super::git::Tracking::Status(_)).then_some(&decorations),
+                )
+            }
+            _ => Default::default(),
+        };
         let subscriptions = vec![
             // The store notifies on every layout and cursor change; clone only a real change.
             cx.observe(&store, |this, store, cx| {
@@ -228,7 +238,7 @@ impl Files {
             loading: false,
             busy: false,
             settings,
-            decorations: known_decorations,
+            decorations,
             ignored: HashSet::new(),
             dirty: HashSet::new(),
             missing: HashSet::new(),
@@ -245,7 +255,7 @@ impl Files {
             transfer: None,
             _read: None,
             _poll: None,
-            agent: Default::default(),
+            agent,
             _subscriptions: subscriptions,
         };
         if this.destination_for.is_none() {

@@ -24,12 +24,13 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::base::Root;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, TITLE_BAR_HEIGHT, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use gpui_kit::*;
 
 use crate::app::AppState;
 use crate::state::skill_stub::SkillStub;
 use crate::ui::entrance::entering;
+use crate::ui::workspace::traffic_light_position;
 use ai::AiPage;
 use appearance::AppearancePage;
 use page::Page;
@@ -38,13 +39,14 @@ use shortcuts::ShortcutsPage;
 
 actions!(hive, [OpenSettings]);
 
-const WINDOW_WIDTH: Pixels = px(960.);
-const WINDOW_HEIGHT: Pixels = px(680.);
+const TITLE_BAR_HEIGHT: Pixels = px(48.);
+const WINDOW_WIDTH: Pixels = px(1000.);
+const WINDOW_HEIGHT: Pixels = px(700.);
 const WINDOW_MIN_WIDTH: Pixels = px(640.);
 const WINDOW_MIN_HEIGHT: Pixels = px(420.);
 /// The page is a column of text, so its width follows the UI font size (rem); the
 /// navigation keeps a fixed width like the main window's panels.
-const PAGE_MAX_WIDTH: Rems = rems(44.);
+const PAGE_MAX_WIDTH: Rems = rems(48.);
 
 /// `cmd-,` (bound in `ui::keymap`) opens the settings from any window.
 pub fn init(cx: &mut App) {
@@ -123,6 +125,7 @@ fn open_at(target: Target, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Settings".into()),
+            traffic_light_position: Some(traffic_light_position(TITLE_BAR_HEIGHT)),
             ..TitleBar::title_bar_options()
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -364,6 +367,12 @@ impl SettingsWindow {
         }
         // A project's page draws its own header, with its badge and kind.
         let header = match &self.view {
+            View::Page(Page::Appearance) => Some(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(Page::Appearance.label()),
+            ),
             View::Page(page) => {
                 let actions = match page {
                     Page::Editor => editor::reset_action(window, cx),
@@ -401,7 +410,7 @@ impl SettingsWindow {
             },
             View::Project(project) => project.clone().into_any_element(),
         };
-        page_column(v_flex().gap_6().children(header).child(body), entered)
+        page_column(v_flex().gap_4().children(header).child(body), entered)
     }
 }
 
@@ -426,7 +435,7 @@ fn page_column(content: impl IntoElement, entered: f32) -> Div {
                         .max_w(PAGE_MAX_WIDTH)
                         .mx_auto()
                         .px_8()
-                        .pt_2()
+                        .pt_0()
                         .pb_10()
                         .opacity(entered)
                         .child(content),
@@ -450,8 +459,16 @@ impl Render for SettingsWindow {
             .child(
                 div().absolute().top_0().left_0().right_0().occlude().child(
                     TitleBar::new()
+                        .h(TITLE_BAR_HEIGHT)
                         .bg(theme.transparent)
-                        .border_color(theme.transparent),
+                        .border_color(theme.transparent)
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .ml_3()
+                                .child("Settings"),
+                        ),
                 ),
             )
     }

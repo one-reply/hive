@@ -691,24 +691,14 @@ where
             .overflow_hidden()
             .when_some(query_input, |this, input| {
                 this.child(
-                    div()
-                        .map(|this| match self.options.size {
-                            Size::Small => this.px_1p5(),
-                            _ => this.px_2(),
-                        })
-                        .border_b_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            Input::new(&input)
-                                .with_size(self.options.size)
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                                .cleanable(true)
-                                .p_0()
-                                .appearance(false),
-                        ),
+                    div().flex_none().p_1().child(
+                        Input::new(&input)
+                            .with_size(self.options.size)
+                            .prefix(
+                                Icon::new(IconName::Search).text_color(cx.theme().muted_foreground),
+                            )
+                            .cleanable(true),
+                    ),
                 )
             })
             .when(!loading, |this| {

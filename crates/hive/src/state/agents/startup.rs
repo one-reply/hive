@@ -29,14 +29,15 @@ impl Agents {
                     && at_startup_prompt(
                         watched.probe.launched_agent,
                         watched.sighted,
-                        watched.reported_at.is_some(),
+                        watched.reported_at.is_some() || watched.reported.is_some(),
                         watched.probe.activity.quiet_for(now),
                     )
             })
             .map(|watched| watched.id)
             .collect();
         for id in stuck {
-            self.report_status(id, Some(AgentStatus::WaitingApproval), cx);
+            // Still block delivery, but leave the timestamp for a real hook or OSC report.
+            self.record_status(id, Some(AgentStatus::WaitingApproval), None, cx);
         }
     }
 }

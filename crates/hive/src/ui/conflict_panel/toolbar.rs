@@ -11,7 +11,6 @@ const BADGE_PADDING_X: Pixels = px(6.);
 const DOT_SIZE: Pixels = px(7.);
 const HEADER_TINT_OPACITY: f32 = 0.08;
 const PILL_OPACITY: f32 = 0.14;
-const NAVIGATOR_OPACITY: f32 = 0.35;
 
 /// Resolved branch/commit display labels for the 3-pane header and merge strip.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,8 +100,6 @@ impl ConflictPanel {
             .gap_y_1p5()
             .items_center()
             .flex_wrap()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .when_some(resolving, |toolbar, resolving| toolbar.child(resolving))
             .child(file_actions)
     }
@@ -172,9 +169,7 @@ impl ConflictPanel {
             .py_1()
             .gap_2()
             .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.muted.opacity(0.25))
+            .bg(theme.button)
             .when_some(files_nav, |bar, nav| bar.child(nav))
             .child(
                 div()
@@ -486,8 +481,8 @@ fn navigator_pill(cx: &App) -> Div {
         .gap_0p5()
         .items_center()
         .px_1()
-        .rounded_sm()
-        .bg(cx.theme().muted.opacity(NAVIGATOR_OPACITY))
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().button)
 }
 
 fn navigator_label(label: String, cx: &App) -> Div {

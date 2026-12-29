@@ -482,6 +482,10 @@ pub struct HighlightThemeStyle {
     /// Falls back to [`Self::editor_background`] when unset.
     #[serde(rename = "editor.gutter.background")]
     pub editor_gutter_background: Option<Hsla>,
+    #[serde(rename = "diff.added.background")]
+    pub diff_added_background: Option<Hsla>,
+    #[serde(rename = "diff.removed.background")]
+    pub diff_removed_background: Option<Hsla>,
     #[serde(flatten)]
     pub status: StatusColors,
     #[serde(rename = "syntax")]
