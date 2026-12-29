@@ -51,7 +51,8 @@ impl RenderOnce for Recipient {
             .child(agent_logo::icon(self.id.1, cx).size_4().flex_none())
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .font_weight(FontWeight::MEDIUM)
                     .child(self.name),
             )
@@ -91,39 +92,15 @@ fn status_color(status: AgentStatus, cx: &App) -> Hsla {
 /// Formats running `sessions` for the picker, numbering only panes that share the same agent
 /// and pane name (`Codex #1`, `Codex #2`).
 pub(super) fn recipients(sessions: &[AgentSession]) -> Vec<Recipient> {
-    let bases: Vec<String> = sessions.iter().map(base_name).collect();
     sessions
         .iter()
-        .zip(&bases)
-        .enumerate()
-        .map(|(ix, (session, base))| {
-            let shared = bases.iter().filter(|other| *other == base).count() > 1;
-            let name = if shared {
-                let ordinal = bases[..=ix].iter().filter(|other| *other == base).count();
-                format!("{base} #{ordinal}")
-            } else {
-                base.clone()
-            };
-            Recipient {
-                id: (session.session, session.kind),
-                name: name.into(),
-                detail: task_detail(session),
-                status: session.status,
-            }
+        .map(|session| Recipient {
+            id: (session.session, session.kind),
+            name: session.display_name(sessions).into(),
+            detail: task_detail(session),
+            status: session.display_status(),
         })
         .collect()
-}
-
-fn base_name(session: &AgentSession) -> String {
-    match session
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-    {
-        Some(pane) => format!("{} / {pane}", session.kind.name()),
-        None => session.kind.name().to_owned(),
-    }
 }
 
 /// Keeps a terminal title only when it adds task context beyond the CLI or pane name.

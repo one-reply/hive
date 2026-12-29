@@ -30,10 +30,6 @@ const WIDTH: Pixels = px(520.);
 const FOLDERS_HEIGHT: Pixels = px(240.);
 const FOLDER_HEIGHT: Pixels = px(28.);
 const HOSTS_MAX_HEIGHT: Pixels = px(264.);
-const ICON_TILE: Pixels = px(32.);
-const ROW_BACKGROUND_OPACITY: f32 = 0.03;
-const ROW_HOVER_OPACITY: f32 = 0.07;
-const ROW_BORDER_OPACITY: f32 = 0.08;
 const UNFOLD_DURATION: Duration = Duration::from_millis(220);
 const QUARTER_TURN: f32 = std::f32::consts::FRAC_PI_2;
 
@@ -192,7 +188,7 @@ impl Chooser {
         } else {
             ButtonLook::Outline
         };
-        let fg = cx.theme().foreground;
+        let theme = cx.theme();
         let header = row_content(
             Icon::new(Lucide::Plus).rotate(radians(QUARTER_TURN / 2. * progress)),
             "Another SSH host…",
@@ -207,7 +203,7 @@ impl Chooser {
         .border_color(cx.theme().transparent)
         .px_3()
         .py_2()
-        .rounded_md();
+        .rounded(theme.radius_lg);
         let chooser = cx.entity();
         let header = choice(header, cx, move |window, cx| {
             chooser.update(cx, |this, cx| {
@@ -221,14 +217,8 @@ impl Chooser {
         let card = v_flex()
             .id("add-ssh-other-card")
             .w_full()
-            .rounded_lg()
-            .border_1()
-            .border_color(fg.opacity(ROW_BORDER_OPACITY))
-            .hover_bg(
-                &hover,
-                fg.opacity(ROW_BACKGROUND_OPACITY),
-                fg.opacity(ROW_HOVER_OPACITY),
-            )
+            .rounded(theme.radius_lg)
+            .hover_bg(&hover, theme.button, theme.button_hover)
             .child(header);
         if !self.adding_other && progress == 0. {
             return card;
@@ -317,7 +307,7 @@ fn choice(
         .on_click(move |_, window, cx| activate(window, cx))
 }
 
-/// A bordered, clickable choice around [`row_content`].
+/// Reserve space for the keyboard focus line.
 fn option_row(
     id: impl Into<ElementId>,
     content: Div,
@@ -326,23 +316,19 @@ fn option_row(
 ) -> Stateful<Div> {
     let id = id.into();
     let hover = Hover::new(id.clone(), window, cx);
-    let fg = cx.theme().foreground;
+    let theme = cx.theme();
     content
         .id(id)
         .w_full()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(theme.radius_lg)
         .border_1()
-        .border_color(fg.opacity(ROW_BORDER_OPACITY))
-        .hover_bg(
-            &hover,
-            fg.opacity(ROW_BACKGROUND_OPACITY),
-            fg.opacity(ROW_HOVER_OPACITY),
-        )
+        .border_color(theme.transparent)
+        .hover_bg(&hover, theme.button, theme.button_hover)
 }
 
-/// Icon tile, title, optional muted detail and a trailing icon.
+/// Icon, title, optional muted detail and a trailing icon.
 fn row_content(
     icon: Icon,
     title: impl Into<SharedString>,
@@ -351,20 +337,9 @@ fn row_content(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let fg = theme.foreground;
     h_flex()
         .gap_3()
-        .child(
-            div()
-                .size(ICON_TILE)
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .bg(fg.opacity(ROW_HOVER_OPACITY))
-                .child(icon.size_4().text_color(fg)),
-        )
+        .child(icon.size_4().text_color(theme.secondary_foreground))
         .child(
             v_flex()
                 .flex_1()

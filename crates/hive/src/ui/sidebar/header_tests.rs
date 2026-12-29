@@ -19,6 +19,34 @@ use std::collections::HashSet;
 
 struct Headers(Entity<Sidebar>);
 
+#[gpui::test]
+fn a_long_ssh_host_leaves_room_for_the_detached_badge(cx: &mut TestAppContext) {
+    struct Metadata;
+    impl Render for Metadata {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            gpui_kit::component::h_flex()
+                .w(px(180.))
+                .gap_1p5()
+                .child(super::host_badge(
+                    "name@very-long-host.example.org".into(),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .debug_selector(|| "detached".into())
+                        .child(super::Meta::Detached.render(cx)),
+                )
+        }
+    }
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| Metadata);
+    cx.run_until_parked();
+    let detached = cx.debug_bounds("detached").expect("detached badge");
+    assert!(detached.right() <= px(180.), "{detached:?}");
+    assert_eq!(detached.size.height, super::BADGE_HEIGHT);
+}
+
 impl Render for Headers {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.0.update(cx, |sidebar, cx| {

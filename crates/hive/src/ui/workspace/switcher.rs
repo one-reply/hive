@@ -11,8 +11,6 @@ mod destinations;
 mod row;
 use attention::Attention;
 use destinations::{Header, Row, Section, Target};
-use hive_core::projects::Worktree;
-use std::path::Path;
 
 pub(super) const WIDTH: Pixels = px(600.);
 pub(super) const HEIGHT: Pixels = px(420.);
@@ -53,13 +51,8 @@ fn workspace_sections(cx: &App) -> Vec<Section> {
                 position,
                 project,
                 |worktree| projects.is_selected(&project.host, &project.path, worktree),
-                |path| {
-                    agents
-                        .sessions(&project.host, path)
-                        .iter()
-                        .filter(|session| pipelines.ticket_for_session(session.session).is_none())
-                        .collect()
-                },
+                |path| agents.sessions(&project.host, path),
+                |id| pipelines.ticket_for_session(id).is_some(),
             )
         })
         .collect();
@@ -81,25 +74,17 @@ fn attention_sections(cx: &App) -> Vec<Section> {
     let pipelines = app.pipelines.read(cx);
     let projects = app.projects.read(cx);
     let mut rows = Vec::new();
-    for project in &projects.items {
-        let checkouts: Vec<(&Path, Option<&Worktree>)> = if project.worktrees.is_empty() {
-            vec![(&project.path, None)]
-        } else {
-            project
-                .worktrees
-                .iter()
-                .map(|worktree| (worktree.path.as_path(), Some(worktree)))
-                .collect()
-        };
-        for (path, worktree) in checkouts {
-            for session in agents.sessions(&project.host, path) {
-                if !session.unread || pipelines.ticket_for_session(session.session).is_some() {
-                    continue;
-                }
-                let attention = Attention::new(project, worktree, session);
-                rows.push(destinations::attention_row(attention, session.session));
-            }
+    // A checkout registered both as a project and as a worktree still has one queue entry.
+    for ((host, path), session) in agents.all() {
+        if !session.unread || pipelines.ticket_for_session(session.session).is_some() {
+            continue;
         }
+        let Some(project) = projects.owner(host, path) else {
+            continue;
+        };
+        let worktree = project.worktrees.iter().find(|tree| tree.path == *path);
+        let attention = Attention::new(project, worktree, session, agents.sessions(host, path));
+        rows.push(destinations::attention_row(attention, session.session));
     }
     rows.extend(pipeline_rows(true, cx));
     for (id, (host, path), status) in pipelines.attention(cx) {
@@ -107,7 +92,8 @@ fn attention_sections(cx: &App) -> Vec<Section> {
             rows.push(destinations::gate_row(
                 id,
                 &project.name,
-                &status.to_string(),
+                &status,
+                pipelines.error(id).is_some(),
             ));
         }
     }
@@ -120,7 +106,6 @@ fn attention_sections(cx: &App) -> Vec<Section> {
 fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
     let app = AppState::get(cx);
     let pipelines = app.pipelines.read(cx);
-    let library = &app.store.read(cx).state.pipelines;
     let projects = app.projects.read(cx);
     let mut rows = Vec::new();
     for (_, session) in app.agents.read(cx).all() {
@@ -130,10 +115,7 @@ fn pipeline_rows(unread_only: bool, cx: &App) -> Vec<Row> {
         let Some(ticket) = pipelines.ticket_for_session(session.session) else {
             continue;
         };
-        let Some(run) = library.runs.iter().find(|r| r.id() == ticket.run) else {
-            continue;
-        };
-        let Some(project) = projects.project(run.host(), run.owner()) else {
+        let Some((run, project)) = pipelines.listed_run(ticket.run, projects, cx) else {
             continue;
         };
         rows.push(destinations::pipeline_row(
@@ -160,7 +142,7 @@ impl ListDelegate for Destinations {
         cx: &mut Context<ListState<Self>>,
     ) -> Option<ListItem> {
         let id = SharedString::from(format!("destination:{}:{}", ix.section, ix.row));
-        Some(row::render(self.row(ix)?, id, cx))
+        Some(row::render(self.row(ix)?, id, self.attention, cx))
     }
     fn render_section_header(
         &mut self,
@@ -199,23 +181,33 @@ impl ListDelegate for Destinations {
         };
         window.close_dialog(cx);
         // Run after the dialog returns focus; otherwise it would steal focus from the pane.
-        window.defer(cx, move |_, cx| {
+        window.defer(cx, move |window, cx| {
             let app = AppState::get(cx);
             match target {
                 Target::Pipeline(id) => {
                     let pipelines = app.pipelines.clone();
                     pipelines.update(cx, |p, cx| p.reveal(id, cx));
                 }
-                Target::Session(session) => {
-                    let agents = app.agents.clone();
-                    agents.update(cx, |agents, cx| agents.reveal(session, cx));
-                }
+                Target::Session(session) => reveal_agent(session, cx),
                 Target::Workspace {
                     host,
                     project,
                     worktree,
                 } => {
                     let projects = app.projects.clone();
+                    // Selecting the current worktree emits no change, so uncover it explicitly.
+                    if let Some(workspace) = workspace_in(window, cx) {
+                        workspace.update(cx, |workspace, cx| {
+                            let destination = (host.clone(), project.clone());
+                            if workspace.shown.as_ref() == Some(&destination) {
+                                workspace.restore_dock(window, cx);
+                            } else if let Some(slot) =
+                                workspace.pipeline_panels.get_mut(&destination)
+                            {
+                                slot.hide_for_reveal();
+                            }
+                        });
+                    }
                     projects.update(cx, |projects, cx| {
                         projects.select(&host, &project, worktree.as_deref(), cx)
                     });
@@ -229,10 +221,21 @@ impl ListDelegate for Destinations {
     fn render_empty(
         &mut self,
         _: &mut Window,
-        _: &mut Context<ListState<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) -> impl IntoElement {
-        div()
+        v_flex()
+            .size_full()
+            .justify_center()
+            .items_center()
             .p_4()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(Icon::new(if self.attention && self.query.is_empty() {
+                Lucide::CircleCheck
+            } else {
+                Lucide::Search
+            }))
             .child(empty_message(self.attention, &self.query))
     }
 }
@@ -245,28 +248,31 @@ fn refresh_list(list: &WeakEntity<ListState<Destinations>>, window: &mut Window,
             .and_then(|ix| delegate.row(ix))
             .map(|row| row.target.clone());
         delegate.refresh(cx);
-        if delegate.attention {
-            let selected = attention_selection(&delegate.sections, target.as_ref());
-            if selected != list.selected_index() {
-                list.set_selected_index(selected, window, cx);
-                list.scroll_to_selected_item(window, cx);
-            }
+        let selected =
+            selection_after_refresh(&delegate.sections, target.as_ref(), delegate.attention);
+        if selected != list.selected_index() {
+            list.set_selected_index(selected, window, cx);
+            list.scroll_to_selected_item(window, cx);
         }
         cx.notify();
     });
 }
 
-/// Attention has a single, filtered section. Keep Enter on the same destination after a report.
-fn attention_selection(sections: &[Section], target: Option<&Target>) -> Option<IndexPath> {
-    let rows = &sections.first()?.rows;
-    if rows.is_empty() {
-        return None;
+/// A background change can move a destination across both rows and sections.
+/// Only the attention queue advances to the next waiter if the selected target left.
+fn selection_after_refresh(
+    sections: &[Section],
+    target: Option<&Target>,
+    attention: bool,
+) -> Option<IndexPath> {
+    if let Some(target) = target {
+        for (index, section) in sections.iter().enumerate() {
+            if let Some(row) = section.rows.iter().position(|row| row.target == *target) {
+                return Some(IndexPath::new(row).section(index));
+            }
+        }
     }
-    let row = rows
-        .iter()
-        .position(|row| Some(&row.target) == target)
-        .unwrap_or(0);
-    Some(IndexPath::new(row))
+    (attention && !sections.first()?.rows.is_empty()).then_some(IndexPath::default())
 }
 
 pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
@@ -285,6 +291,11 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
     let weak = list.downgrade();
     // The dialog closure retains the subscription exactly as long as the list is visible.
     let subscription = window.observe(&agents, cx, move |_, window, cx| {
+        refresh_list(&weak, window, cx);
+    });
+    let projects = AppState::get(cx).projects.clone();
+    let weak = list.downgrade();
+    let project_subscription = window.observe(&projects, cx, move |_, window, cx| {
         refresh_list(&weak, window, cx);
     });
     let pipelines = AppState::get(cx).pipelines.clone();
@@ -306,7 +317,12 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
                 list.update(cx, |list, cx| list.focus(window, cx))
             });
         }
-        let _keep_alive = (&subscription, &pipeline_subscription, &queue_subscription);
+        let _keep_alive = (
+            &subscription,
+            &project_subscription,
+            &pipeline_subscription,
+            &queue_subscription,
+        );
         dialog
             .title(if attention {
                 "Needs attention"
@@ -319,20 +335,12 @@ pub(crate) fn open(attention: bool, window: &mut Window, cx: &mut App) {
             } else {
                 "Search projects, worktrees, agents…"
             }))
-            .map(|dialog| match attention {
-                true => dialog.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Select a notification to open the run or terminal."),
-                ),
-                false => dialog.child(key_hints(cx)),
-            })
+            .child(key_hints(!list.read(cx).delegate().sections.is_empty(), cx))
     });
 }
 
 /// How to move through the list and open a row, under it; the dialog has its own close button.
-fn key_hints(cx: &App) -> impl IntoElement {
+fn key_hints(has_rows: bool, cx: &App) -> impl IntoElement {
     let hint = |keys: &'static [&'static str], text: &'static str| {
         h_flex()
             .gap_1()
@@ -347,8 +355,11 @@ fn key_hints(cx: &App) -> impl IntoElement {
         .gap_4()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(hint(&["up", "down"], "Move"))
-        .child(hint(&["enter"], "Open"))
+        .when(has_rows, |row| {
+            row.child(hint(&["up", "down"], "Move"))
+                .child(hint(&["enter"], "Open"))
+        })
+        .child(hint(&["escape"], "Close"))
 }
 
 fn empty_message(attention: bool, query: &str) -> &'static str {

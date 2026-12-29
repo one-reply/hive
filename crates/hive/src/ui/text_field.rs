@@ -1,7 +1,5 @@
-//! Text fields with an animated focus frame. gpui-component's `Input` snaps its border and
-//! ring on and off; here the field renders without its own chrome and the frame around it
-//! fades between the resting and the focused look. The resting border is pulled towards the
-//! foreground so it reads on both themes (lighter on dark, darker on light).
+//! Filled text fields share the select trigger's surface. Only focus and validation errors
+//! draw an edge. The frame fades in around the field without changing its layout.
 //!
 //! A multi-line field's scrollbar is drawn by the frame at its right edge rather than by the
 //! editor, which clips it to its own box: a caller that reserves room for a trailing overlay
@@ -14,14 +12,12 @@ use std::time::Duration;
 use gpui_kit::base::input::{EditorScrollbarContext, InputBaseState, InputModeKind};
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::base::{Scrollbar, ScrollbarHandle};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Colorize as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const FOCUS_DURATION: Duration = Duration::from_millis(160);
-/// How far the resting border moves from `theme.input` towards the foreground.
-const BORDER_CONTRAST: f32 = 0.12;
 /// Same geometry and opacity as gpui-component's own focus ring, so fields match other controls.
 const RING_WIDTH: Pixels = px(3.);
 const RING_OPACITY: f32 = 0.5;
@@ -35,7 +31,7 @@ pub(crate) struct TextField {
     field: AnyElement,
     /// Set for a multi-line field, whose scrollbar the frame draws.
     scrollbar: Option<FrameScrollbar>,
-    focus: FocusHandle,
+    focus: Option<FocusHandle>,
     /// Keys the focus transition; the state entity outlives re-renders, the element does not.
     key: EntityId,
     /// Draws the frame in the danger color, for a value the caller rejects.
@@ -47,7 +43,7 @@ impl TextField {
         Self {
             field: input.appearance(false).into_any_element(),
             scrollbar: None,
-            focus: state.focus_handle(cx),
+            focus: Some(state.focus_handle(cx)),
             key: state.entity_id(),
             invalid: false,
         }
@@ -73,7 +69,7 @@ impl TextField {
             scrollbar: Some(Box::new(move |key, window, cx| {
                 frame_scrollbar(&scrolled, key, window, cx)
             })),
-            focus: state.focus_handle(cx),
+            focus: Some(state.focus_handle(cx)),
             key: state.entity_id(),
             invalid: false,
         }
@@ -81,6 +77,12 @@ impl TextField {
 }
 
 impl TextField {
+    /// Let the caller draw a replacement frame without moving keyboard focus.
+    pub(crate) fn without_focus_ring(mut self) -> Self {
+        self.focus = None;
+        self
+    }
+
     /// Marks the value as rejected: the frame turns to the danger color, focused or not.
     pub(crate) fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
@@ -90,7 +92,7 @@ impl TextField {
 
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        let focused = self.focus.is_some_and(|handle| handle.is_focused(window));
         let t = transition(
             ElementId::from(("text-field-focus", self.key)),
             if focused { 1.0_f32 } else { 0. },
@@ -105,29 +107,27 @@ impl RenderOnce for TextField {
         } else {
             theme.ring
         };
-        let border = if self.invalid {
-            theme.danger
-        } else {
-            frame_border(theme.input, theme.foreground, accent, t)
-        };
+        let border = frame_border(accent, self.invalid, t);
         let ring = accent.alpha(RING_OPACITY * t);
-        let radius = theme.radius;
+        let radius = theme.radius_lg;
         let show_ring = theme.focus_ring && t > 0.;
         div()
             .relative()
             .w_full()
-            .bg(theme.input_background())
+            .bg(theme.button)
             .rounded(radius)
             .child(self.field)
             // The frame is an overlay so the field keeps the exact box it has without one.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .border_1()
-                    .border_color(border)
-                    .rounded(radius),
-            )
+            .when_some(border, |frame, color| {
+                frame.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(color)
+                        .rounded(radius),
+                )
+            })
             .children(scrollbar)
             .when(show_ring, |frame| {
                 frame.child(
@@ -142,12 +142,11 @@ impl RenderOnce for TextField {
     }
 }
 
-/// The frame's border at focus progress `t`: the resting border at 0, `accent` at 1. The
-/// resting border is `input` moved [`BORDER_CONTRAST`] of the way towards `foreground`.
-/// `mix_oklab` weighs its receiver, so each mix starts from the color the factor measures.
-fn frame_border(input: Hsla, foreground: Hsla, accent: Hsla, t: f32) -> Hsla {
-    let resting = foreground.mix_oklab(input, BORDER_CONTRAST);
-    accent.mix_oklab(resting, t)
+fn frame_border(accent: Hsla, invalid: bool, focus: f32) -> Option<Hsla> {
+    if invalid {
+        return Some(accent);
+    }
+    (focus > 0.).then(|| accent.opacity(focus))
 }
 
 /// The editor's scroll geometry from its latest prepaint. The editor reports it through its
@@ -213,24 +212,22 @@ fn frame_scrollbar<M: InputModeKind>(
 
 #[cfg(test)]
 mod tests {
-    use super::{BORDER_CONTRAST, frame_border};
-    use gpui_kit::{Hsla, hsla};
+    use super::frame_border;
+    use gpui_kit::hsla;
 
-    fn close(a: Hsla, b: Hsla) -> bool {
-        let near = |x: f32, y: f32| (x - y).abs() < 0.02;
-        near(a.l, b.l) && near(a.s, b.s) && near(a.a, b.a) && (a.s < 0.02 || near(a.h, b.h))
+    #[test]
+    fn focus_fades_in_the_edge_of_a_borderless_field() {
+        let ring = hsla(0.6, 0.8, 0.55, 1.);
+        assert_eq!(frame_border(ring, false, 0.), None);
+        assert_eq!(frame_border(ring, false, 0.5), Some(ring.alpha(0.5)));
+        assert_eq!(frame_border(ring, false, 1.), Some(ring));
     }
 
     #[test]
-    fn a_resting_field_keeps_a_border_near_input_and_focus_turns_it_to_the_accent() {
-        let input = hsla(0., 0., 0.25, 1.);
-        let foreground = hsla(0., 0., 0.95, 1.);
-        let ring = hsla(0.6, 0.8, 0.55, 1.);
-        let resting = frame_border(input, foreground, ring, 0.);
-        // A little lighter than the input, nowhere near the foreground, and not the accent.
-        assert!(resting.l > input.l, "{resting:?}");
-        assert!(resting.l < input.l + (foreground.l - input.l) * 2. * BORDER_CONTRAST);
-        assert!(resting.s < 0.02, "{resting:?}");
-        assert!(close(frame_border(input, foreground, ring, 1.), ring));
+    fn an_invalid_field_keeps_its_edge_while_focus_changes() {
+        let danger = hsla(0., 0.8, 0.5, 1.);
+        for focus in [0., 0.5, 1.] {
+            assert_eq!(frame_border(danger, true, focus), Some(danger));
+        }
     }
 }

@@ -11,7 +11,7 @@ use hive_core::pipeline::Prompt;
 /// Picker entry for instructions that belong to the stage alone.
 const CUSTOM: &str = "Custom instructions";
 /// Lines of instructions the inspector shows; longer text scrolls inside its box.
-const PREVIEW_LINES: f32 = 10.;
+const PREVIEW_LINES: f32 = 4.;
 /// Set on the preview so its height limit is a whole number of lines.
 const PREVIEW_LINE_HEIGHT: Rems = rems(1.4);
 
@@ -144,7 +144,6 @@ impl PromptPicker {
 
     fn render(&self) -> AnyElement {
         Select::new(&self.select)
-            .small()
             .w_full()
             .accessibility_label("Prompt")
             .search_placeholder("Search prompts")
@@ -275,24 +274,18 @@ impl TemplateEditor {
     fn library_prompt(&self, id: u64, w: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 3] {
         let text = self.inspector.instruction.read(cx).value();
         let preview = div()
-            .px_3()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().sidebar)
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(preview_text(self.selected, text));
         let note = subtle(
-            "From the prompt library. Editing it in Settings updates every stage that follows it.",
+            "Editing this prompt in Settings updates every linked stage.",
             cx,
         );
         let actions = h_flex().child(button_with_icon(
             "edit-library-prompt",
             "Edit in Settings",
             Lucide::Settings,
-            ButtonLook::Outline,
+            ButtonLook::Ghost,
             w,
             cx,
             move |_, _, cx| crate::ui::settings::open_prompt(id, cx),
@@ -308,6 +301,7 @@ impl TemplateEditor {
         let prompt = self.inspector.instruction.read(cx).value();
         let empty = prompt.is_empty();
         let hover = Hover::new("stage-prompt-preview", w, cx);
+        let focus = cx.theme().ring;
         // The text itself opens the editor: the pencil is easy to miss in a narrow panel.
         let preview = div()
             .id("stage-prompt-preview")
@@ -320,9 +314,10 @@ impl TemplateEditor {
             .tab_index(0)
             .px_3()
             .py_2()
-            .rounded_md()
+            .rounded(cx.theme().radius_lg)
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(transparent_black())
+            .focus_visible(move |s| s.border_color(focus))
             .cursor_pointer()
             .text_sm()
             .when(empty, |el| el.italic())
@@ -348,7 +343,7 @@ impl TemplateEditor {
                 .focus(w, cx);
             cx.notify()
         })
-        .hover_bg(&hover, cx.theme().transparent, cx.theme().muted)
+        .hover_bg(&hover, cx.theme().button, cx.theme().button_hover)
         .into_any_element()
     }
 }

@@ -136,7 +136,7 @@ impl PipelinePanel {
     }
 
     /// The project's draft as it was last saved; the row reads its task from here.
-    fn saved_draft<'a>(&self, cx: &'a App) -> Option<&'a LaunchDraft> {
+    pub(super) fn saved_draft<'a>(&self, cx: &'a App) -> Option<&'a LaunchDraft> {
         let drafts = &AppState::get(cx).store.read(cx).state.pipelines.drafts;
         drafts
             .iter()
@@ -189,7 +189,7 @@ impl PipelinePanel {
             .pipelines
             .templates
             .clone();
-        let draft_template = self.draft_template(cx);
+        let draft_template = self.draft_template(cx).cloned();
         let selected = templates
             .iter()
             .position(|t| Some(&t.name) == self.selected_template.as_ref())
@@ -202,7 +202,7 @@ impl PipelinePanel {
                 "Prompts",
                 Lucide::MessageSquareText,
                 ButtonLook::Outline,
-                ButtonSize::Medium,
+                ButtonSize::Small,
                 window,
                 cx,
                 |_, _, cx| crate::ui::settings::open_pipelines(cx),
@@ -212,7 +212,7 @@ impl PipelinePanel {
                 "New template",
                 Lucide::Plus,
                 ButtonLook::Outline,
-                ButtonSize::Medium,
+                ButtonSize::Small,
                 window,
                 cx,
                 |p, w, cx| p.edit(None, w, cx),
@@ -228,7 +228,7 @@ impl PipelinePanel {
                 },
                 Lucide::Play,
                 ButtonLook::Primary,
-                ButtonSize::Medium,
+                ButtonSize::Small,
                 window,
                 cx,
                 move |p, w, cx| p.launch(launch.clone(), w, cx),
@@ -245,7 +245,7 @@ impl PipelinePanel {
                 cx.notify()
             };
             let summary = summary_line(recipe_summary(t), cx);
-            let accent = cx.theme().blue;
+            let accent = cx.theme().ring;
             let panel = cx.entity();
             let template = t.clone();
             let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
@@ -284,7 +284,7 @@ impl PipelinePanel {
                             .text_color(if selected {
                                 accent
                             } else {
-                                cx.theme().border
+                                cx.theme().muted_foreground
                             }),
                         ),
                 )
@@ -309,7 +309,11 @@ impl PipelinePanel {
                 .max_w(rems(20.))
                 .flex_1()
                 .border_1()
-                .bg(cx.theme().sidebar)
+                .bg(if selected {
+                    cx.theme().tab_active
+                } else {
+                    cx.theme().secondary
+                })
                 .border_color(if selected {
                     accent
                 } else {
@@ -342,7 +346,7 @@ impl PipelinePanel {
                     .justify_between()
                     .child(
                         div()
-                            .text_xl()
+                            .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Workflows"),
                     )

@@ -58,9 +58,9 @@ impl FilesPanel {
             )
             .child(
                 Button::new("replace-all")
-                    .small()
                     .cursor_pointer()
                     .icon(Lucide::ReplaceAll)
+                    .accessibility_label("Replace all")
                     .tooltip("Replace All… (review before it changes anything)")
                     .disabled(!available)
                     .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx)))

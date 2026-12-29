@@ -1,15 +1,13 @@
-//! Project tree (Orca-style): colored project headers → worktree cards. Sessions will hang
-//! under worktrees.
+//! Projects, their worktrees and expandable session lists.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::ui::text_field::TextField;
-use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, SELECTED_BORDER_OPACITY};
+use crate::ui::theme::{SELECTED_BACKGROUND_OPACITY, readable};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::motion::{Transition, transition};
-use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -40,29 +38,23 @@ mod header_tests;
 use crate::app::AppState;
 use crate::state::projects::Projects;
 use crate::state::store::Store;
-use crate::ui::agent_status::{self, ACTIVE_COLOR};
-use crate::ui::disclosure::{lingering, reveal};
+use crate::ui::agent_status;
+use crate::ui::disclosure::reveal;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _, SmoothHoverBg as _, mix_colors};
 use crate::ui::list_motion::{moved_item, placed};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use crate::ui::{project_badge, settings};
 
-/// Detached-HEAD badge (Tailwind amber-500, git's "modified" decoration).
-const DETACHED_COLOR: u32 = 0xf59e0b;
-const HEADER_HEIGHT: Pixels = px(28.);
+const HEADER_HEIGHT: Pixels = px(34.);
 const HEADER_INSET: Pixels = px(10.);
-const TITLE_TEXT: Pixels = px(13.);
+const TITLE_TEXT: Rems = rems(13.5 / 16.);
 const META_TEXT: Pixels = px(11.);
-const BADGE_TEXT: Pixels = px(10.);
 const BADGE_HEIGHT: Pixels = px(16.);
-/// The badge's line box fills exactly the space inside its 1px border; the theme's taller
-/// default line height overflows the badge and pushes the label below its center.
-const BADGE_LINE_HEIGHT: Pixels = px(14.);
 /// "primary" is all x-height with a descender, so a box centered on the title's caps and a
 /// label centered in its line box both read high/low by about a pixel: the box drops by this
 /// much to center on the title's lowercase, and the label rises by the same amount inside it.
 const PRIMARY_BADGE_OPTICAL_SHIFT: Pixels = px(1.);
-const STATUS_DOT: Pixels = px(8.);
+const BRANCH_ICON: Pixels = px(14.);
 const PROJECT_BADGE: Pixels = px(14.);
 /// Rows under a project header have fixed heights, so the collapse animation knows the
 /// height of the list without measuring it.
@@ -81,7 +73,7 @@ const TREE_LINE_X: Pixels = px(17.);
 /// The branch stops short of the card's border.
 const TREE_BRANCH_GAP: Pixels = px(2.);
 const TREE_LINE_WIDTH: Pixels = px(1.);
-const TREE_LINE_OPACITY: f32 = 0.2;
+const TREE_LINE_OPACITY: f32 = 0.05;
 
 pub struct Sidebar {
     projects: Entity<Projects>,
@@ -115,7 +107,6 @@ impl Sidebar {
         };
         let observers = vec![
             cx.observe(&AppState::get(cx).pipelines.clone(), |_, _, cx| cx.notify()),
-            cx.observe(&AppState::get(cx).attention.clone(), |_, _, cx| cx.notify()),
             cx.observe(&pull_requests, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
             cx.observe(&agents, |_, _, cx| cx.notify()),
@@ -231,7 +222,7 @@ impl Sidebar {
                         .left_0()
                         .w(ACTIVE_PROJECT_LINE_WIDTH)
                         .rounded_full()
-                        .bg(accent.opacity(active)),
+                        .bg(accent.opacity(active * SELECTED_BACKGROUND_OPACITY)),
                 )
             })
             .child(header)
@@ -262,6 +253,7 @@ impl Sidebar {
             cx,
         );
         let fg = cx.theme().sidebar_foreground;
+        let focus = cx.theme().ring;
         let new_worktree_hover = Hover::new(("new-worktree", ix), window, cx);
         let collapse_hover = Hover::new(("collapse-project", ix), window, cx);
         let menu_open = window.use_keyed_state(
@@ -356,9 +348,12 @@ impl Sidebar {
             })
             .track_focus(&header_focus)
             .tab_index(0)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |row| row.border_color(focus))
             .h(HEADER_HEIGHT)
             .gap_1p5()
-            .pl(HEADER_INSET)
+            .pl(HEADER_INSET - px(1.))
             // Mirrors the folder icon's inset from the card's left edge.
             .pr_1p5()
             .rounded_md()
@@ -379,7 +374,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .text_size(TITLE_TEXT)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .truncate()
                     .child(project.name.clone()),
             )
@@ -510,37 +505,61 @@ impl Sidebar {
             window,
             cx,
         );
-        let dot = mix_colors(muted_fg.opacity(0.4), rgb(ACTIVE_COLOR).into(), lit);
+        let icon_color = mix_colors(muted_fg, cx.theme().foreground, lit);
+        let (icon, pr) = match worktree {
+            Some(worktree) => pull_requests::branch(
+                &project.host,
+                worktree,
+                card.is_selected,
+                icon_color,
+                window,
+                cx,
+            ),
+            None => (
+                Icon::new(Lucide::Folder)
+                    .size(BRANCH_ICON)
+                    .text_color(icon_color)
+                    .into_any_element(),
+                None,
+            ),
+        };
         let title_row = h_flex()
             .gap_2()
-            .child(div().size(STATUS_DOT).flex_none().rounded_full().bg(dot))
+            .child(
+                h_flex()
+                    .size(BRANCH_ICON)
+                    .flex_none()
+                    .justify_center()
+                    .child(icon),
+            )
             .child(
                 div()
                     .min_w_0()
+                    .flex_1()
                     .text_size(TITLE_TEXT)
+                    .when(card.is_selected, |title| {
+                        title
+                            .text_color(cx.theme().foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
                     .truncate()
                     .child(card.title.clone()),
             )
-            .when(card.is_primary, |s| s.child(primary_badge(fg)));
+            .when(card.is_primary, |s| s.child(primary_badge(cx)));
         let meta_row = (host.is_some() || card.meta.is_some()).then(|| {
             h_flex()
                 .gap_1p5()
-                // Under the title, past the status dot and its gap.
-                .pl(STATUS_DOT + px(8.))
+                .pl(BRANCH_ICON + px(8.))
                 .text_size(META_TEXT)
                 .text_color(muted_fg)
-                .when_some(host, |row, host| {
-                    row.child(host_badge(host.clone(), fg, muted_fg))
-                })
-                .children(card.meta.map(Meta::render))
+                .when_some(host, |row, host| row.child(host_badge(host.clone(), cx)))
+                .children(card.meta.map(|meta| meta.render(cx)))
         });
         let header_height = if meta_row.is_some() {
             CARD_HEIGHT_WITH_META
         } else {
             CARD_HEIGHT
         };
-        let pr =
-            worktree.map(|worktree| self.pr_card(project, worktree, card.is_selected, window, cx));
         let height = header_height
             + card.agents.height
             + if pr.is_some() {
@@ -582,23 +601,20 @@ impl Sidebar {
             .pl_2()
             .pr_1p5()
             .rounded_lg()
-            .border_1()
             .hover_bg(
                 &card_hover,
                 card.agents
                     .tinted(fg.opacity(SELECTED_BACKGROUND_OPACITY * selection)),
                 card.agents.tinted(fg.opacity(hover)),
             )
-            .border_color(fg.opacity(SELECTED_BORDER_OPACITY * selection))
             .cursor_pointer()
             .child(
                 v_flex()
-                    // The card's own border takes a pixel at the top and the bottom.
-                    .h(header_height - px(2.))
+                    .h(header_height)
                     .flex_none()
                     .justify_center()
                     .gap_1p5()
-                    .child(title_row)
+                    .child(title_row.children(card.agents.toggle))
                     .children(meta_row),
             )
             .children(pr)
@@ -651,82 +667,41 @@ impl Render for Sidebar {
         // Every Working indicator is built by now: folded projects and rows build none.
         self.working.keep_ticking(cx);
         let add_hover = Hover::new("add-project", window, cx);
-        let attention_hover = Hover::new("needs-attention", window, cx);
-        let attention = AppState::get(cx).attention.read(cx).count();
-        // Holds the last count while the badge fades out; a count already there at launch is
-        // drawn at rest.
-        let badge = lingering(
-            "attention-count",
-            (attention > 0).then_some(attention),
-            window,
-            cx,
-        );
         let theme = cx.theme();
         let (fg, muted_fg) = (theme.sidebar_foreground, theme.muted_foreground);
 
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
+            .bg(theme.title_bar)
             .text_color(fg)
             .child(
                 h_flex()
                     .justify_between()
                     .pl_4()
-                    // Matches the title bar's inset so the add button lines up under the toggle.
-                    .pr_2()
-                    .pt_3()
-                    .pb_2()
+                    .pr_3()
+                    .h_12()
+                    .flex_none()
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(muted_fg)
                             .child("Projects"),
                     )
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                // Without a count the bell stays quiet. The badge is an empty
-                                // `Badge` pinned to the bell's corner, so its count hangs off it
-                                // as it would around the bell, and it can fade.
-                                div()
-                                    .relative()
-                                    .child(
-                                        Button::new("needs-attention")
-                                            .cursor_pointer()
-                                            .small()
-                                            .icon(Lucide::Bell)
-                                            .tooltip(format!("Needs attention · {attention}"))
-                                            .on_click(|_, window, cx| {
-                                                crate::ui::workspace::switcher::open(
-                                                    true, window, cx,
-                                                )
-                                            })
-                                            .smooth_hover(ButtonLook::Ghost, &attention_hover, cx),
-                                    )
-                                    .when_some(badge, |bell, (count, shown)| {
-                                        bell.child(
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .right_0()
-                                                .opacity(shown)
-                                                .child(Badge::new().count(count)),
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new("add-project")
-                                    .cursor_pointer()
-                                    .small()
-                                    .icon(Lucide::FolderPlus)
-                                    .tooltip("Add project")
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                        h_flex().gap_1().child(
+                            Button::new("add-project")
+                                .cursor_pointer()
+                                .small()
+                                .icon(Lucide::FolderPlus)
+                                .tooltip("Add project")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.add_projects(window, cx)
-                                    }))
-                                    .smooth_hover(ButtonLook::Ghost, &add_hover, cx),
-                            ),
+                                    }),
+                                )
+                                .smooth_hover(ButtonLook::Ghost, &add_hover, cx),
+                        ),
                     ),
             )
             .child(
@@ -794,7 +769,7 @@ impl WorktreeCard {
 }
 
 impl Meta {
-    fn render(self) -> AnyElement {
+    fn render(self, cx: &App) -> AnyElement {
         match self {
             Meta::Path(path) => div()
                 .min_w_0()
@@ -802,24 +777,12 @@ impl Meta {
                 .font_family("monospace")
                 .child(path)
                 .into_any_element(),
-            Meta::Detached => {
-                let amber = rgb(DETACHED_COLOR);
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .h(BADGE_HEIGHT)
-                    .px_1p5()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(amber.opacity(0.3))
-                    .bg(amber.opacity(0.08))
-                    .text_size(BADGE_TEXT)
-                    .line_height(BADGE_LINE_HEIGHT)
-                    .text_color(amber)
-                    .child(Icon::new(Lucide::GitCommitHorizontal).size_3())
-                    .child("detached")
-                    .into_any_element()
-            }
+            Meta::Detached => badge(cx.theme().warning, cx)
+                .flex_none()
+                .gap_1()
+                .child(Icon::new(Lucide::GitCommitHorizontal).size_3())
+                .child("detached")
+                .into_any_element(),
         }
     }
 }
@@ -831,23 +794,24 @@ fn host_label(host: &Host) -> Option<SharedString> {
     }
 }
 
-fn primary_badge(fg: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
+fn badge(ink: Hsla, cx: &App) -> Div {
+    let fill = cx.theme().secondary;
+    h_flex()
         .h(BADGE_HEIGHT)
         .px_1p5()
-        .flex()
-        .items_center()
         .rounded_sm()
-        .border_1()
+        .bg(fill)
+        .text_size(META_TEXT)
+        .line_height(BADGE_HEIGHT)
+        .text_color(readable(ink, fill))
+}
+
+fn primary_badge(cx: &App) -> Div {
+    badge(cx.theme().muted_foreground, cx)
+        .flex_none()
         .relative()
         .top(PRIMARY_BADGE_OPTICAL_SHIFT)
-        .border_color(fg.opacity(0.2))
-        .bg(fg.opacity(0.06))
-        .text_size(BADGE_TEXT)
-        .line_height(BADGE_LINE_HEIGHT)
         .font_weight(FontWeight::MEDIUM)
-        .text_color(fg.opacity(0.7))
         .child(
             div()
                 .relative()
@@ -856,21 +820,14 @@ fn primary_badge(fg: Hsla) -> impl IntoElement {
         )
 }
 
-fn host_badge(label: SharedString, fg: Hsla, muted_fg: Hsla) -> impl IntoElement {
-    div()
-        .flex_none()
-        .h(BADGE_HEIGHT)
-        .px_1p5()
-        .flex()
-        .items_center()
-        .rounded_sm()
-        .border_1()
-        .border_color(fg.opacity(0.15))
-        .bg(fg.opacity(0.06))
-        .text_size(BADGE_TEXT)
-        .line_height(BADGE_LINE_HEIGHT)
-        .text_color(muted_fg)
-        .child(label)
+fn host_badge(label: SharedString, cx: &App) -> Stateful<Div> {
+    badge(cx.theme().muted_foreground, cx)
+        .id("worktree-host")
+        .min_w_0()
+        .child(div().min_w_0().truncate().child(label.clone()))
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+        })
 }
 
 fn copy_item(label: &'static str, icon: Lucide, text: String) -> PopupMenuItem {

@@ -199,7 +199,6 @@ fn agent_picker(settings: &Settings, store: &Entity<Store>, cx: &App) -> impl In
     let store = store.clone();
     Button::new("default-cli-agent")
         .cursor_pointer()
-        .small()
         .icon(agent_logo::icon(agent, cx))
         .label(agent.name())
         .dropdown_caret(true)

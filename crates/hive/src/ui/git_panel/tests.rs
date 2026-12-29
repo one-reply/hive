@@ -84,6 +84,60 @@ fn open<'a>(
     (git, panel, cx)
 }
 
+#[gpui::test]
+fn all_three_sections_fit_the_narrow_sidebar_with_a_change_count(cx: &mut TestAppContext) {
+    use gpui_kit::{Context, IntoElement, Render, Styled as _, Window, px};
+    struct NarrowTabs(Entity<GitPanel>);
+    impl Render for NarrowTabs {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let width = px(280.);
+            self.0.update(cx, |panel, cx| {
+                panel
+                    .tabs(super::Section::Changes, 125, window, cx)
+                    .w(width)
+                    .on_children_prepainted(move |bounds, _, _| {
+                        assert_eq!(bounds.len(), 3);
+                        assert!(
+                            bounds.iter().all(|tab| tab.top() == bounds[0].top()),
+                            "{bounds:?}"
+                        );
+                        assert!(bounds[2].right() <= width, "{bounds:?}");
+                    })
+            })
+        }
+    }
+    let (_, panel, cx) = open(None, cx);
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| NarrowTabs(panel));
+        window.draw(cx).clear(cx);
+    });
+}
+
+#[gpui::test]
+fn a_long_compare_base_uses_the_sidebar_width_without_overflow(cx: &mut TestAppContext) {
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, Styled as _, Window, div, px,
+    };
+    struct NarrowCompare(Entity<GitPanel>);
+    impl Render for NarrowCompare {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let compare = self.0.update(cx, |panel, cx| panel.compare(window, cx));
+            div().w(px(280.)).child(compare)
+        }
+    }
+
+    let (git, panel, cx) = open(None, cx);
+    git.update(cx, |git, _| {
+        git.base = Some("refs/heads/feature/very-long-branch-name-for-compare-view".into());
+    });
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| NarrowCompare(panel));
+        window.draw(cx).clear(cx);
+    });
+    let picker = cx.debug_bounds("compare-base").unwrap();
+    assert_eq!(picker.size.width, px(280.));
+}
+
 /// Makes `target` the worktree `git` shows, as following the project selection does.
 fn show(git: &Entity<Git>, target: &Target, cx: &mut VisualTestContext) {
     git.update(cx, |git, cx| {
@@ -184,6 +238,7 @@ fn the_actions_menu_closes_when_a_mutation_starts(cx: &mut TestAppContext) {
     // Staging nothing runs no process; the worktree is busy until the task is polled.
     git.update(cx, |git, cx| git.perform(Action::Stage(vec![]), cx));
     assert!(git.read_with(cx, |git, _| git.is_busy()));
+    assert!(git.read_with(cx, |git, _| super::running_git_action(git)));
     assert!(!menu_is_open(&panel, cx));
 
     // A busy worktree offers no menu to open.
@@ -193,10 +248,21 @@ fn the_actions_menu_closes_when_a_mutation_starts(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAppContext) {
-    use gpui_kit::{EntityInputHandler as _, Focusable as _, base::Root};
+    use gpui_kit::{
+        App, EntityInputHandler as _, Focusable as _, Window, base::Root,
+        component::ActiveTheme as _,
+    };
     use hive_core::git::status::{Change, FileChange, Status};
 
     cx.update(gpui_kit::init);
+    // Sample the frame at rest, including the draw before the generator task is polled.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let has_focus_border = |window: &Window, cx: &App| {
+        window
+            .painted_quads()
+            .iter()
+            .any(|q| q.border_color == cx.theme().ring)
+    };
     let shown = worktree("/unused/project");
     let store = cx.new(|cx| {
         Store::new(
@@ -252,6 +318,7 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
         window.activate_window();
         message.focus_handle(cx).focus(window, cx);
         window.draw(cx).clear(cx);
+        assert!(has_focus_border(window, cx));
     });
     cx.update(|window, cx| {
         message.update(cx, |message, cx| {
@@ -282,12 +349,16 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
             });
         });
         assert!(git.read(cx).is_generating());
+        assert!(!super::running_git_action(git.read(cx)));
         // Draw while generating (textarea is disabled while focused).
         window.draw(cx).clear(cx);
+        assert!(message.focus_handle(cx).is_focused(window));
+        assert!(!has_focus_border(window, cx));
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
+        assert!(has_focus_border(window, cx));
         message.update(cx, |message, cx| {
             assert_eq!(
                 message.value().as_ref(),

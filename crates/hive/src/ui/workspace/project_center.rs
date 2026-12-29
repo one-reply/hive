@@ -1,8 +1,6 @@
 //! One project's center: its own dock of terminal, editor, diff and conflict tabs. A center stays alive while
 //! another project is shown, so switching projects in the sidebar switches whole tab sets.
-use std::cell::Cell;
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::dock::{BasePanelView, DockEvent, Panel};
@@ -33,8 +31,6 @@ pub(super) struct ProjectCenter {
     /// merge.
     conflicts: Vec<Entity<ConflictPanel>>,
     editors: Vec<Entity<crate::ui::editor_panel::EditorPanel>>,
-    /// Space the tab bar leaves free at its left end, shared with the dock's renderer.
-    tab_inset: Rc<Cell<Pixels>>,
     _observer: Subscription,
     _layout: Subscription,
     focused: Option<PanelId>,
@@ -50,8 +46,7 @@ impl ProjectCenter {
         cx: &mut Context<Workspace>,
     ) -> Self {
         let id = format!("center:{:?}:{:?}", project.0, project.1);
-        let tab_inset = Rc::new(Cell::new(px(0.)));
-        let dock = CenterDock::dock_area(id, tab_inset.clone(), window, cx);
+        let dock = CenterDock::dock_area(id, window, cx);
         let host = project.0.clone();
         let project = project.clone();
         // Tabs closed from the dock (× button, exited shell) must drop out of our lists so
@@ -87,7 +82,6 @@ impl ProjectCenter {
             diffs: Vec::new(),
             conflicts: Vec::new(),
             editors: Vec::new(),
-            tab_inset,
             _observer: observer,
             _layout: layout,
             focused: None,
@@ -99,12 +93,6 @@ impl ProjectCenter {
 
     pub(super) fn dock(&self) -> &Entity<DockArea> {
         &self.dock
-    }
-
-    /// The cell the dock's tab bar reads its left inset from. The dock is its own view, so
-    /// the workspace hands the value over through this cell rather than through render args.
-    pub(super) fn set_tab_inset(&self, inset: Pixels) {
-        self.tab_inset.set(inset)
     }
 
     pub(super) fn is_empty(&self) -> bool {

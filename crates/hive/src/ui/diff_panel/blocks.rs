@@ -1,17 +1,17 @@
 //! Every action captures the request and patch of the block that rendered it.
 use super::*;
 use crate::state::{documents::OpenFile, git_diff::Block};
-use crate::ui::git_controls;
+use crate::ui::{files_panel::icons, git_controls, git_panel};
 use gpui_kit::component::diff::DiffFile;
-use gpui_kit::prelude::FluentBuilder as _;
 use hive_core::projects::Target;
 use std::collections::HashMap;
+
+const HUNK_TINT: f32 = 0.35;
 
 impl DiffPanel {
     pub(super) fn blocks(&self, pan: ScrollHandle, cx: &Context<Self>) -> Diff {
         let review = self.review.read(cx);
         let busy = self.git.read(cx).is_busy_at(&review.request.target);
-        let mut annotations = Vec::new();
         let mut actions = HashMap::new();
         for key in &review.order {
             let block = &review.blocks[key];
@@ -23,20 +23,9 @@ impl DiffPanel {
             }) else {
                 continue;
             };
-            for (index, hunk) in patch.hunks().iter().enumerate() {
-                let (side, line) = if hunk.new_line == 0 {
-                    (DiffSide::Original, hunk.old_line)
-                } else {
-                    (DiffSide::Modified, hunk.new_line)
-                };
-                let id = ElementId::NamedInteger(key.clone(), index as u64);
-                annotations.push(DiffAnnotation::line(
-                    id.clone(),
-                    DiffLinePosition::new(key.clone(), side, line.max(1)),
-                ));
-                actions.insert(id, (request.clone(), patch.clone(), index));
-            }
+            actions.insert(key.clone(), (request.clone(), patch.clone()));
         }
+        let hunk_pan = pan.clone();
         let model = self.review.clone();
         let headers = model.clone();
         let previews = model.clone();
@@ -47,6 +36,7 @@ impl DiffPanel {
         let panel = cx.entity().downgrade();
 
         Diff::new(&self.display)
+            .border_0()
             .render_header(move |file, window, cx| {
                 let Some(block) = headers.read(cx).blocks.get(file.path()) else {
                     return div().into_any_element();
@@ -96,17 +86,20 @@ impl DiffPanel {
                 }
             })
             .on_add_annotation(move |range, window, cx| {
-                let _ = panel.update(cx, |this, cx| this.add_note(range.clone(), window, cx));
+                let agents = AppState::get(cx).agents.clone();
+                let _ = panel.update(cx, |this, cx| {
+                    this.add_note(range.clone(), agents, window, cx)
+                });
             })
-            .annotations(annotations)
-            .render_annotation(move |annotation, window, cx| {
-                let Some((request, patch, index)) = actions.get(annotation.id()).cloned() else {
-                    return div().into_any_element();
-                };
+            .render_hunk_header(move |file, index, label, window, cx| {
+                let (request, patch) = actions.get(file.path()).cloned()?;
+                patch.hunks().get(index)?;
+                let action_id = ElementId::NamedInteger(file.path().clone(), index as u64);
                 let git = git.clone();
-                let hover = Hover::new(annotation.id().clone(), window, cx).enabled(!busy);
+                let staged = request.source == DiffSource::Staged;
+                let hover = Hover::new(action_id.clone(), window, cx).enabled(!busy);
                 let discard = (request.source == DiffSource::WorkingTree).then(|| {
-                    let id = ElementId::from((annotation.id().clone(), "discard"));
+                    let id = ElementId::from((action_id.clone(), "discard"));
                     let hover = Hover::new(id.clone(), window, cx).enabled(!busy);
                     let (git, request, patch) = (git.clone(), request.clone(), patch.clone());
                     Button::new(id)
@@ -140,30 +133,36 @@ impl DiffPanel {
                                 cx,
                             );
                         })
-                        .smooth_hover(ButtonLook::Outline, &hover, cx)
+                        .smooth_hover(ButtonLook::Ghost, &hover, cx)
                 });
-                h_flex()
-                    .justify_end()
+                let row = h_flex()
+                    .w_full()
+                    .h_7()
                     .gap_1()
+                    .px_3()
+                    .bg(cx.theme().muted.opacity(HUNK_TINT))
+                    .child(div().min_w_0().flex_1().truncate()
+                        .text_xs()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(label.clone()))
                     .children(discard)
                     .child(
-                        Button::new(annotation.id().clone())
+                        Button::new(action_id)
                             .cursor_pointer()
                             .small()
-                            .label(if request.source == DiffSource::Staged {
-                                "Unstage hunk"
-                            } else {
-                                "Stage hunk"
-                            })
+                            .icon(if staged { Lucide::Minus } else { Lucide::Plus })
+                            .label(if staged { "Unstage hunk" } else { "Stage hunk" })
                             .disabled(busy)
                             .on_click(move |_, _, cx| {
                                 git.update(cx, |git, cx| {
                                     git.apply_hunk(request.clone(), patch.clone(), index, cx)
                                 });
                             })
-                            .smooth_hover(ButtonLook::Outline, &hover, cx),
-                    )
-                    .into_any_element()
+                            .smooth_hover(ButtonLook::Ghost, &hover, cx)
+                            .debug_selector(move || format!("toggle-hunk-{staged}-{index}")),
+                    );
+                Some(in_viewport(row, &hunk_pan, px(0.)).into_any_element())
             })
     }
 }
@@ -210,44 +209,40 @@ fn header(
         .w_full()
         .min_w_0()
         .gap_2()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::MEDIUM)
-                .child(request.path.clone()),
-        )
+        .child(icons::render(
+            std::path::Path::new(&request.path),
+            false,
+            false,
+            store.read(cx).state.settings.files.icons,
+            git_panel::FILE_ICON_SIZE,
+            cx,
+        ))
+        .child(git_panel::path_label(&request.path, cx))
         .children(source.map(|s| {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(s)
         }))
-        .child(crate::ui::git_panel::status_badge(block.entry.change, cx))
         .when_some(stats, |row, (added, removed)| {
-            row.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().green)
-                    .child(format!("+{added}")),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().red)
-                    .child(format!("−{removed}")),
-            )
+            row.child(git_panel::line_counts(
+                added,
+                removed,
+                cx.theme().background,
+                cx,
+            ))
         })
         .child(
             Button::new(review_id)
                 .small()
                 .cursor_pointer()
-                .label(if checked {
-                    "✓ Reviewed"
+                .toggled(checked)
+                .icon(if checked {
+                    Lucide::Check
                 } else {
-                    "Mark reviewed"
+                    Lucide::Square
                 })
+                .label(if checked { "Reviewed" } else { "Mark reviewed" })
                 .disabled(revision.is_none())
                 .on_click(move |_, _, cx| {
                     if let Some(revision) = &revision {
@@ -260,7 +255,9 @@ fn header(
             Button::new(open_id)
                 .small()
                 .cursor_pointer()
-                .label("Open file")
+                .icon(Lucide::ExternalLink)
+                .accessibility_label("Open file")
+                .tooltip("Open file")
                 .on_click(move |_, _, cx| open(&request, None, cx))
                 .smooth_hover(ButtonLook::Ghost, &open_hover, cx),
         )

@@ -500,13 +500,8 @@ impl EditorPanel {
             .w(CARD_WIDTH)
             .p_3()
             .gap_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.tokens.popover)
-            .text_color(theme.popover_foreground)
+            .popover_style(cx)
             .text_sm()
-            .shadow_md()
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 let card = &mut this.blame_card;
                 card.card_hovered = *hovered;

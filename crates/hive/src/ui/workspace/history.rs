@@ -1,5 +1,5 @@
-//! Past Claude Code and Codex conversations of the selected worktree; choosing one resumes it
-//! in a new tab, or shows the tile that already runs it.
+//! Past Claude Code, Codex and Antigravity conversations of the selected worktree; choosing one
+//! resumes it in a new tab, or shows the tile that already runs it.
 use super::*;
 use crate::ui::key_hint;
 use crate::ui::loading::{self, Arrival};
@@ -69,6 +69,8 @@ impl History {
             return div().into_any_element();
         }
         h_flex()
+            .size_full()
+            .justify_center()
             .p_4()
             .gap_2()
             .opacity(opacity)
@@ -157,8 +159,13 @@ impl ListDelegate for History {
     ) -> impl IntoElement {
         match self.load {
             Load::Reading => self.reading_placeholder(window, cx),
-            Load::Ready(_) | Load::Failed(_) => div()
+            Load::Ready(_) | Load::Failed(_) => v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
                 .p_4()
+                .text_sm()
+                .text_center()
                 .text_color(cx.theme().muted_foreground)
                 .child(empty_message(&self.load, &self.query).to_owned())
                 .into_any_element(),
@@ -268,7 +275,7 @@ fn footer(cx: &App) -> impl IntoElement {
         .child(
             div()
                 .truncate()
-                .child("Claude Code and Codex conversations started in this folder"),
+                .child("Claude Code, Codex and Antigravity conversations in this folder"),
         )
         .child(
             h_flex()
@@ -306,7 +313,9 @@ fn empty_message<'a>(load: &'a Load, query: &str) -> &'a str {
     match (load, query.trim().is_empty()) {
         (Load::Reading, _) => "Reading conversations…",
         (Load::Failed(error), _) => error,
-        (Load::Ready(_), true) => "No Claude Code or Codex conversations in this folder yet.",
+        (Load::Ready(_), true) => {
+            "No Claude Code, Codex or Antigravity conversations in this folder yet."
+        }
         (Load::Ready(_), false) => "No matching conversations. Try another search.",
     }
 }
@@ -320,6 +329,11 @@ mod tests {
         assert!(matches("", "Fix the build", "Codex"));
         assert!(matches("build codex", "Fix the build", "Codex"));
         assert!(matches("claude app", "Release notes", "Claude app"));
+        assert!(matches(
+            "seo antigravity",
+            "SEO recommendations",
+            "Antigravity"
+        ));
         assert!(!matches("build claude", "Fix the build", "Codex"));
     }
 
@@ -342,7 +356,7 @@ mod tests {
         );
         assert_eq!(
             empty_message(&Load::Ready(Vec::new()), " "),
-            "No Claude Code or Codex conversations in this folder yet."
+            "No Claude Code, Codex or Antigravity conversations in this folder yet."
         );
         assert_eq!(
             empty_message(&Load::Ready(Vec::new()), "missing"),

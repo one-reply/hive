@@ -2,69 +2,36 @@ use super::*;
 impl TemplateEditor {
     pub(super) fn agent_settings(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let form = &self.inspector;
-        let color = self.role(self.selected).color(cx);
-        let mut provider = v_flex().gap_1p5();
-        for pair in AGENTS.chunks(2) {
-            let mut row = h_flex().gap_1p5();
-            for &agent in pair {
-                let selected = form.agent == agent;
-                let id = SharedString::from(format!("provider-{}", agent.name()));
-                let hover = Hover::new(id.clone(), w, cx);
-                let pick = move |s: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
-                    if s.inspector.agent != agent {
-                        s.inspector.agent = agent;
-                        s.inspector.effort.clear();
-                        // A mode the new CLI lacks falls back to the role's own.
-                        if s.inspector
-                            .mode
-                            .is_some_and(|mode| !pipeline_modes(agent).contains(&mode))
-                        {
-                            s.inspector.mode = None;
-                        }
-                        s.inspector.custom_model = false;
-                        s.inspector.model.update(cx, |m, cx| m.set_value("", w, cx));
-                        ensure_models(&s.host, agent, cx);
-                        s.inspector.picker =
-                            ModelPicker::new(&s.host, agent, "", &s.template, w, cx);
-                        cx.notify();
-                    }
-                };
-                use crate::ui::hover::SmoothHoverBg as _;
-                let card = h_flex()
-                    .id(id)
-                    .role(Role::Button)
-                    .tab_index(0)
-                    .aria_label(agent.name())
-                    .aria_toggled(if selected {
-                        Toggled::True
-                    } else {
-                        Toggled::False
-                    })
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if selected { color } else { cx.theme().border })
-                    .cursor_pointer()
-                    .focus_visible(move |s| s.border_color(color))
-                    .child(crate::ui::agent_logo::icon(agent, cx).size_3p5())
-                    .child(div().text_xs().truncate().child(agent.name()));
-                row = row.child(on_activate(card, cx, pick).hover_bg(
-                    &hover,
-                    if selected {
-                        color.alpha(0.12)
-                    } else {
-                        cx.theme().sidebar
-                    },
-                    cx.theme().accent,
-                ));
-            }
-            provider = provider.child(row);
-        }
         let agent = form.agent;
+        let trigger = choice_trigger("stage-agent", agent.name()).w_full().icon(
+            crate::ui::agent_logo::icon(agent, cx).text_color(cx.theme().secondary_foreground),
+        );
+        let provider = options_menu(
+            trigger,
+            AGENTS
+                .into_iter()
+                .map(|kind| (kind.name().to_owned(), agent == kind, kind))
+                .collect(),
+            cx,
+            |s: &mut Self, agent, w, cx| {
+                if s.inspector.agent == agent {
+                    return;
+                }
+                s.inspector.agent = agent;
+                s.inspector.effort.clear();
+                // A mode the new CLI lacks falls back to the role's own.
+                if s.inspector
+                    .mode
+                    .is_some_and(|mode| !pipeline_modes(agent).contains(&mode))
+                {
+                    s.inspector.mode = None;
+                }
+                s.inspector.custom_model = false;
+                s.inspector.model.update(cx, |m, cx| m.set_value("", w, cx));
+                ensure_models(&s.host, agent, cx);
+                s.inspector.picker = ModelPicker::new(&s.host, agent, "", &s.template, w, cx);
+            },
+        );
         let loaded = AppState::get(cx)
             .pipelines
             .read(cx)
@@ -72,12 +39,9 @@ impl TemplateEditor {
             .options
             .get(&(self.host.clone(), agent));
         let load_error = loaded.and_then(|r| r.as_ref().err()).cloned();
-        // The name's underline above already divides this block, a gap away.
-        let mut config = section(cx)
-            .border_t_0()
-            .pt_0()
-            .child(section_title(Lucide::Bot, "Agent", cx))
-            .child(provider)
+        let mut config = v_flex()
+            .gap_4()
+            .child(setting(Lucide::Bot, "Agent", provider, cx))
             .child(setting(Lucide::Cpu, "Model", form.picker.render(), cx));
         if form.custom_model {
             config = config.child(TextField::input(Input::new(&form.model), &form.model, cx));
@@ -135,8 +99,9 @@ impl TemplateEditor {
                 h_flex()
                     .gap_2()
                     .items_start()
-                    .child(reasoning.flex_1().min_w_0())
-                    .child(self.mode_setting(cx).flex_1().min_w_0()),
+                    .flex_wrap()
+                    .child(reasoning.flex_auto().min_w_0())
+                    .child(self.mode_setting(cx).flex_auto().min_w_0()),
             )
             .child(self.mode_note(cx))
     }

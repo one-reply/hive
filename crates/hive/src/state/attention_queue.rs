@@ -1,5 +1,5 @@
 //! Who waits for the user, in the order they are shown: agents whose news nobody has looked
-//! at and pipeline runs stopped for the user. The sidebar's bell, the Dock badge, the
+//! at and pipeline runs stopped for the user. The title bar's bell, the Dock badge, the
 //! attention list and "next waiting" all read this one queue, so they cannot disagree.
 
 use std::time::Instant;
@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui_kit::*;
 use hive_core::agent::AgentStatus;
 
-use crate::state::{agents::Agents, pipelines::Pipelines};
+use crate::state::{agents::Agents, pipelines::Pipelines, projects::Projects};
 
 /// Someone who waits for the user. The order among those who started waiting in the same
 /// look is the order of this type, so the queue never depends on how they were found.
@@ -81,33 +81,39 @@ pub(crate) struct AttentionQueue {
     entries: Vec<Entry>,
     /// Whom "next waiting" showed last.
     last: Option<Waiter>,
-    _subscriptions: [Subscription; 2],
+    agents: Entity<Agents>,
+    pipelines: Entity<Pipelines>,
+    projects: Entity<Projects>,
+    _subscriptions: [Subscription; 3],
 }
 
 impl AttentionQueue {
     pub(crate) fn new(
         agents: &Entity<Agents>,
         pipelines: &Entity<Pipelines>,
+        projects: &Entity<Projects>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let subscriptions = [
-            cx.observe(agents, {
-                let pipelines = pipelines.clone();
-                move |this, agents, cx| this.look(waiting(&agents, &pipelines, cx), cx)
-            }),
-            cx.observe(pipelines, {
-                let agents = agents.clone();
-                move |this, pipelines, cx| this.look(waiting(&agents, &pipelines, cx), cx)
-            }),
-        ];
         Self {
-            entries: requeue(&[], waiting(agents, pipelines, cx), Instant::now()),
+            entries: requeue(
+                &[],
+                waiting(agents, pipelines, projects, cx),
+                Instant::now(),
+            ),
             last: None,
-            _subscriptions: subscriptions,
+            agents: agents.clone(),
+            pipelines: pipelines.clone(),
+            projects: projects.clone(),
+            _subscriptions: [
+                cx.observe(agents, |this, _, cx| this.look(cx)),
+                cx.observe(pipelines, |this, _, cx| this.look(cx)),
+                cx.observe(projects, |this, _, cx| this.look(cx)),
+            ],
         }
     }
 
-    fn look(&mut self, waiting: Vec<(Waiter, bool)>, cx: &mut Context<Self>) {
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let waiting = waiting(&self.agents, &self.pipelines, &self.projects, cx);
         let entries = requeue(&self.entries, waiting, Instant::now());
         if entries != self.entries {
             self.entries = entries;
@@ -137,17 +143,26 @@ impl AttentionQueue {
 fn waiting(
     agents: &Entity<Agents>,
     pipelines: &Entity<Pipelines>,
+    projects: &Entity<Projects>,
     cx: &App,
 ) -> Vec<(Waiter, bool)> {
+    let projects = projects.read(cx);
+    let pipelines = pipelines.read(cx);
     let sessions = agents
         .read(cx)
         .all()
         .filter(|(_, agent)| agent.unread)
+        .filter(
+            |((host, path), agent)| match pipelines.ticket_for_session(agent.session) {
+                Some(ticket) => pipelines.listed_run(ticket.run, projects, cx).is_some(),
+                None => projects.owner(host, path).is_some(),
+            },
+        )
         .map(|(_, agent)| (Waiter::Session(agent.session), asks(agent.status)));
     let runs = pipelines
-        .read(cx)
         .attention(cx)
         .into_iter()
+        .filter(|(_, (host, owner), _)| projects.project(host, owner).is_some())
         .map(|(run, ..)| (Waiter::Run(run), true));
     sessions.chain(runs).collect()
 }

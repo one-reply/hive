@@ -112,7 +112,6 @@ impl ModelPicker {
     }
     pub(super) fn render(&self) -> AnyElement {
         Select::new(&self.select)
-            .small()
             .w_full()
             .accessibility_label("Model")
             .search_placeholder("Search models")

@@ -1,5 +1,4 @@
-//! The roles of pipeline stages and how each is drawn: one icon and one color per role, the
-//! same on the recipe canvas, in a run and in the prompt library.
+//! Pipeline roles share their icons across workflows, runs and the prompt library.
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::*;
@@ -87,10 +86,10 @@ impl RoleKind {
 
     pub(crate) fn icon(self) -> Lucide {
         match self {
-            Self::Plan => Lucide::BrainCircuit,
+            Self::Plan => Lucide::ClipboardList,
             Self::Build => Lucide::CodeXml,
             Self::CodeReview => Lucide::FileSearch,
-            Self::Qa => Lucide::ListChecks,
+            Self::Qa => Lucide::FlaskConical,
             Self::Security => Lucide::ShieldCheck,
             Self::Performance => Lucide::Activity,
             Self::Review => Lucide::ScanEye,
@@ -101,14 +100,8 @@ impl RoleKind {
 
     pub(crate) fn color(self, cx: &App) -> Hsla {
         match self {
-            Self::Plan => cx.theme().magenta,
-            // A test recipe has no development, so the report takes its color there.
-            Self::Build | Self::Report => cx.theme().blue,
-            Self::Qa => cx.theme().cyan,
-            Self::CodeReview | Self::Review | Self::Security | Self::Performance => {
-                cx.theme().yellow
-            }
-            Self::Human => cx.theme().green,
+            Self::Human => cx.theme().secondary_foreground,
+            _ => cx.theme().muted_foreground,
         }
     }
 

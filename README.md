@@ -54,7 +54,7 @@ hive agent read reviewer --transcript --last 1
 
 Type `hive --skill` for the full command guide. In **Settings → Agents**, you can install the optional Hive skill so agents you start manually can discover the commands. Approval prompts stay in the receiving agent’s terminal. [1.0.75 release notes](docs/releases/v1.0.75.md)
 
-**Pick up where you left off.** Hive restores your workspace layout, pinned files and terminal directories. Local Claude Code, Codex, OpenCode and Antigravity panes can continue their conversations after a restart. **⌘⇧H** opens Claude and Codex conversation history on the selected host. The status bar can keep your Mac awake during a long run. Hover over the usage bars for limits and reset times for Claude Code, Codex, Cursor Agent, and Antigravity.
+**Pick up where you left off.** Hive restores your workspace layout, pinned files and terminal directories. Local Claude Code, Codex, OpenCode and Antigravity panes can continue their conversations after a restart. **⌘⇧H** opens conversation history for Claude Code, Codex and Antigravity CLI on the selected host. The status bar can keep your Mac awake during a long run. Hover over the usage bars for limits and reset times for Claude Code, Codex, Cursor Agent, and Antigravity.
 
 ## Files and editing
 
@@ -101,7 +101,7 @@ Enable Hive in **System Settings → Privacy & Security → Accessibility** so i
 
 The settings below show the Fn and clipboard behavior available from 1.0.78. Releases 1.0.76 and 1.0.77 use **Control** by default and copy the transcript before pasting. [1.0.78 release notes](docs/releases/v1.0.78.md)
 
-<img src="docs/images/hive-dictation.png" width="632" alt="Dictate anywhere settings in Hive Dark, with Fn assigned to Hold to dictate and Paste into the active app enabled">
+<img src="docs/images/hive-dictation.png" width="736" alt="Dictate anywhere settings in Carbon, with Fn assigned to Hold to dictate and Paste into the active app enabled">
 
 ## Linux projects over SSH
 
@@ -163,7 +163,7 @@ For an optimized build, use `cargo run --locked --release -p hive`. For an app b
 
 Hive's two Rust crates separate the GPUI app from the domain logic, Git adapters, and PTY model. See the [contribution guide](CONTRIBUTING.md) for the architecture and checks, and the [security policy](SECURITY.md) for private vulnerability reporting.
 
-Screenshots show the Hive Dark theme in a development build with disposable demo repositories. [Capture record](docs/RELEASE_CHECKS.md#hive-dark-screenshots)
+Screenshots show the Carbon theme with demo repositories and simulated agent sessions. [Capture record](docs/RELEASE_CHECKS.md#carbon-screenshots)
 
 ## License
 

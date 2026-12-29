@@ -1,5 +1,4 @@
-//! The library's switch moves on a fixed-duration transition, not a spring: a Hive patch to
-//! `vendor/gpui-component/src/switch.rs` (see `vendor/README.md`). The vendored crate's own
+//! Hive's switch and tab transitions (see `vendor/README.md`). The vendored crate's own
 //! tests do not build outside upstream, so the behaviour Hive relies on is checked here.
 use std::cell::Cell;
 use std::rc::Rc;
@@ -8,6 +7,7 @@ use std::time::Duration;
 use gpui_kit as gpui;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tab::TabBar;
 use gpui_kit::{
     Background, Context, IntoElement, ParentElement as _, Render, ScaledPixels, Styled as _,
     TestAppContext, VisualTestContext, Window, div,
@@ -137,4 +137,63 @@ fn reduce_motion_puts_a_switch_thumb_at_its_end_at_once(cx: &mut TestAppContext)
     assert!(off < on);
     assert_eq!(thumb_x(cx), on, "the first frame already shows the end");
     assert_eq!(asked, 0);
+}
+
+struct SidebarTabs(usize);
+
+impl Render for SidebarTabs {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        TabBar::new("sidebar")
+            .bg(gpui::transparent_black())
+            .selected_index(self.0)
+            .child("Git")
+            .child("Files")
+    }
+}
+
+fn tab_fill(cx: &mut VisualTestContext) -> gpui::Bounds<ScaledPixels> {
+    cx.update(|window, cx| {
+        let quads = window.painted_quads();
+        let mut fills = quads
+            .iter()
+            .filter(|quad| quad.background == cx.theme().tokens.tab_active.into());
+        let fill = fills.next().expect("the active tab has a background");
+        assert!(fills.next().is_none(), "only one background moves");
+        fill.bounds
+    })
+}
+
+#[gpui::test]
+fn tab_fill_slides_and_resizes_from_its_current_position(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (tabs, cx) = cx.add_window_view(|_, _| SidebarTabs(0));
+    let select = |ix, cx: &mut VisualTestContext| {
+        tabs.update(cx, |tabs, cx| {
+            tabs.0 = ix;
+            cx.notify();
+        });
+        frame(cx)
+    };
+    let travel = cx.update(|_, cx| cx.theme().motion_tokens().duration_normal);
+    frame(cx);
+    let git = tab_fill(cx);
+    frame(cx);
+    assert_eq!(tab_fill(cx), git);
+
+    select(1, cx);
+    cx.executor().advance_clock(travel / 3);
+    frame(cx);
+    let moving = tab_fill(cx);
+
+    select(0, cx);
+    assert_eq!(tab_fill(cx), moving);
+    cx.executor().advance_clock(travel + FRAME);
+    frame(cx);
+    assert_eq!(tab_fill(cx), git);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    assert_eq!(select(1, cx), 0);
+    let files = tab_fill(cx);
+    assert!(git.left() < moving.left() && moving.left() < files.left());
+    assert!(git.size.width < moving.size.width && moving.size.width < files.size.width);
 }

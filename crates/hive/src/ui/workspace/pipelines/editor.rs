@@ -2,7 +2,7 @@ use super::inspector::Inspector;
 use super::map::{Layout, RoleKind};
 use super::*;
 use crate::ui::disclosure::{lingering, reveal};
-use hive_core::pipeline::{RecipeKind, unique_name};
+use hive_core::pipeline::{RecipeKind, ReviewRole, unique_name};
 mod drag;
 mod nodes;
 mod palette;
@@ -34,6 +34,7 @@ pub(super) struct TemplateEditor {
     renaming: bool,
     compact: bool,
     show_inspector: bool,
+    show_palette: bool,
     /// Inspector width beside the canvas, in rems; follows the pointer while it is dragged.
     inspector_width: f32,
     resizing_inspector: bool,
@@ -89,6 +90,7 @@ impl TemplateEditor {
             renaming: false,
             compact: false,
             show_inspector: false,
+            show_palette: false,
             inspector_width,
             resizing_inspector: false,
             dragging: None,
@@ -124,7 +126,7 @@ impl TemplateEditor {
             }
         }
     }
-    fn select(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select(&mut self, item: Item, w: &mut Window, cx: &mut Context<Self>) {
         self.show_inspector = true;
         if item != self.selected && self.apply(cx) {
             self.load(item, w, cx);
@@ -222,7 +224,7 @@ impl TemplateEditor {
     fn layout(&self) -> Layout {
         Layout::of(&self.template)
     }
-    fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.apply(cx) {
             cx.notify();
             return;
@@ -265,20 +267,12 @@ impl TemplateEditor {
         )
     }
 
-    /// Switches the recipe's kind. A test recipe shows no development or lanes, so their
-    /// selection moves to the planner.
     fn set_kind(&mut self, kind: RecipeKind, w: &mut Window, cx: &mut Context<Self>) {
         if kind == self.template.kind || !self.apply(cx) {
             cx.notify();
             return;
         }
-        self.template.set_kind(kind);
-        let hidden = matches!(self.selected, Item::Development | Item::Lane(_));
-        let item = if kind == RecipeKind::Test && hidden {
-            Item::Planner
-        } else {
-            self.selected
-        };
+        let item = switch_kind(&mut self.template, kind, self.selected);
         self.load(item, w, cx);
         cx.notify();
     }
@@ -290,6 +284,27 @@ impl TemplateEditor {
             Item::Review(i) => RoleKind::review(&self.template, i),
         }
     }
+}
+
+/// Test recipes hide development. Switching back removes bug reports, which can also
+/// shift the index of a tester after a report the user moved.
+fn switch_kind(template: &mut Template, kind: RecipeKind, mut selected: Item) -> Item {
+    match kind {
+        RecipeKind::Test if matches!(selected, Item::Development | Item::Lane(_)) => {
+            selected = Item::Planner;
+        }
+        RecipeKind::Change => {
+            for (index, step) in template.reviews.iter().enumerate().rev() {
+                if step.review_role == ReviewRole::Report {
+                    selected =
+                        stage_menu::selected_after_removal(selected, Item::Review(index), kind);
+                }
+            }
+        }
+        RecipeKind::Test => {}
+    }
+    template.set_kind(kind);
+    selected
 }
 
 /// A draft the inspector cannot apply still holds what the user typed, so it is an edit too.
@@ -357,14 +372,27 @@ impl Render for TemplateEditor {
                     },
                 ))
         };
+        let panel = self.parent.clone();
+        let back = Hover::new("workflows-back", window, cx);
         let mut bar = h_flex()
             .w_full()
+            .flex_wrap()
             .flex_none()
             .gap_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .px_4()
+            .py_3()
+            .child(
+                Button::new("workflows-back")
+                    .small()
+                    .cursor_pointer()
+                    .icon(Lucide::ChevronLeft)
+                    .accessibility_label("Back to workflows")
+                    .tooltip("Back to workflows")
+                    .on_click(move |_, w, cx| {
+                        let _ = panel.update(cx, |p, cx| p.navigate(Destination::Library, w, cx));
+                    })
+                    .smooth_hover(ButtonLook::Ghost, &back, cx),
+            )
             .child(title);
         if self.compact {
             bar = bar.child(icon_action(
@@ -397,7 +425,7 @@ impl Render for TemplateEditor {
                 } else {
                     "Shared contract: off"
                 },
-                ButtonLook::Outline,
+                ButtonLook::Ghost,
                 window,
                 cx,
                 |v, _, cx| {
@@ -407,14 +435,45 @@ impl Render for TemplateEditor {
                 },
             ));
         }
-        bar = bar.child(button(
-            "save-template",
-            "Save",
-            ButtonLook::Primary,
+        bar = bar.child(button_with_icon(
+            "toggle-stages",
+            "Add stage",
+            if self.show_palette {
+                Lucide::ChevronUp
+            } else {
+                Lucide::Plus
+            },
+            ButtonLook::Ghost,
             window,
             cx,
-            |s, w, cx| s.save(w, cx),
+            |s, _, cx| {
+                s.show_palette = !s.show_palette;
+                if s.show_palette {
+                    s.show_inspector = false;
+                }
+                cx.notify();
+            },
         ));
+        let save = Hover::new("save-template", window, cx);
+        bar = bar.child(
+            Button::new("save-template")
+                .cursor_pointer()
+                .label(if self.compact {
+                    "Save"
+                } else {
+                    "Save workflow"
+                })
+                .when(!self.compact, |button| {
+                    button.children(crate::ui::key_hint::for_action(
+                        &SaveWorkflow,
+                        WORKFLOW_CONTEXT,
+                        window,
+                        cx,
+                    ))
+                })
+                .on_click(cx.listener(|s, _, w, cx| s.save(w, cx)))
+                .smooth_hover(ButtonLook::Primary, &save, cx),
+        );
         let mut body = h_flex().flex_1().min_h_0().items_stretch();
         if !self.compact || !self.show_inspector {
             body = body.child(self.canvas(window, cx));
@@ -425,14 +484,13 @@ impl Render for TemplateEditor {
                 div()
                     .h_full()
                     .min_w_0()
+                    .bg(cx.theme().sidebar)
                     .when(self.compact, |el| el.flex_1())
                     .when(!self.compact, |el| {
                         el.relative()
                             .w(rems(self.inspector_width))
                             .max_w(relative(INSPECTOR_MAX_SHARE))
                             .flex_none()
-                            .border_l_1()
-                            .border_color(cx.theme().border)
                             .child(self.inspector_resize_handle(cx))
                     })
                     .child(scroll("pipeline-inspector", fields)),
@@ -483,7 +541,28 @@ impl Render for TemplateEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Template, differs_from, unique_name};
+    use super::{Item, RecipeKind, Template, differs_from, switch_kind, unique_name};
+
+    #[test]
+    fn kind_switch_keeps_the_inspector_on_a_visible_stage() {
+        let mut recipe = Template::release_qa();
+        assert_eq!(
+            switch_kind(&mut recipe, RecipeKind::Change, Item::Review(4)),
+            Item::Development
+        );
+        assert_eq!(
+            switch_kind(&mut recipe, RecipeKind::Test, Item::Lane(0)),
+            Item::Planner
+        );
+
+        let mut recipe = Template::release_qa();
+        recipe.move_review(4, 0).unwrap();
+        assert_eq!(
+            switch_kind(&mut recipe, RecipeKind::Change, Item::Review(4)),
+            Item::Review(3)
+        );
+        assert_eq!(recipe.reviews[3].name, "Layout & visual");
+    }
 
     #[test]
     fn only_a_changed_or_unreadable_draft_counts_as_unsaved() {

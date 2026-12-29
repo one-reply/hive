@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -21,7 +22,7 @@ use crate::app::AppState;
 use crate::ui::agent_status;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::keymap;
-use crate::ui::workspace::{NewTerminal, OpenHistory, right_sidebar_toggle};
+use crate::ui::workspace::{OpenHistory, right_sidebar_toggle};
 use hive_core::agent::AgentStatus;
 use hive_core::host::Host;
 
@@ -53,6 +54,7 @@ mod agent_draft;
 mod arrange;
 mod close_guard;
 mod focus;
+mod new_tab;
 mod persistence;
 mod rename;
 #[cfg(test)]
@@ -71,11 +73,6 @@ const PANE_LABEL_WIDTH: Pixels = px(160.);
 /// The icon in the status badge of a pane's agent. The badge is the size of the close button's
 /// box and stands left of it, so hovering the pane moves neither.
 const PANE_STATUS_ICON: Pixels = px(14.);
-/// The focused pane among several glows inward from its edges: this far, and this strong at
-/// the edge itself (a blurred inset shadow shows about half its color there).
-const FOCUS_GLOW_DEPTH: Pixels = px(4.);
-const FOCUS_GLOW_OPACITY: f32 = 0.32;
-const FOCUS_GLOW_DURATION: std::time::Duration = std::time::Duration::from_millis(160);
 
 pub struct TerminalPanel {
     host: Host,
@@ -234,7 +231,7 @@ impl TerminalPanel {
     fn pane_agent_status(view: &Entity<TerminalView>, cx: &App) -> Option<AgentStatus> {
         let session = view.read(cx).session().entity_id();
         let agents = cx.try_global::<AppState>()?.agents.read(cx);
-        agents.agent(session).map(|agent| agent.status)
+        agents.agent(session).map(|agent| agent.display_status())
     }
 
     /// The status that speaks for the agents in this tab's panes, which its tab shows;
@@ -434,11 +431,6 @@ impl TerminalPanel {
         let git = AppState::get(cx).git.clone();
         cx.defer(move |cx| git.update(cx, |g, cx| g.activate_path(&host, &path, cx)));
     }
-
-    /// Let Workspace own new tabs so close tracking includes every terminal.
-    fn open_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.dispatch_action(Box::new(NewTerminal), cx);
-    }
 }
 
 impl EventEmitter<PanelEvent> for TerminalPanel {}
@@ -502,15 +494,23 @@ impl Panel for TerminalPanel {
             })
     }
 
-    /// "+" and the split buttons; the right-sidebar toggle joins them while that sidebar is
-    /// closed, so it keeps its place in the window's top-right corner.
-    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
-        let mut buttons = vec![
+    fn title_suffix(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let focus = self.focus_handle(cx);
+        Some(
             Button::new("terminal-new")
                 .cursor_pointer()
+                .xsmall()
+                .ghost()
+                .tab_stop(false)
                 .icon(IconName::Plus)
-                .tooltip("New terminal tab")
-                .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx))),
+                .tooltip("New tab")
+                .accessibility_label("New tab")
+                .dropdown_menu(move |menu, _, cx| new_tab::menu(menu, focus.clone(), cx)),
+        )
+    }
+
+    fn toolbar_buttons(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<Vec<Button>> {
+        let mut buttons = vec![
             Button::new("terminal-split-right")
                 .cursor_pointer()
                 .icon(Lucide::SquareSplitHorizontal)

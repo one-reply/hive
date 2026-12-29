@@ -659,7 +659,7 @@ impl RenderOnce for Button {
 
         let rounding = match self.rounded {
             ButtonRounded::Small => cx.theme().radius * 0.5,
-            ButtonRounded::Medium => cx.theme().radius,
+            ButtonRounded::Medium => cx.theme().radius_lg,
             ButtonRounded::Large => cx.theme().radius * 2.0,
             ButtonRounded::Size(px) => px,
             ButtonRounded::None => Pixels::ZERO,
@@ -721,7 +721,7 @@ impl RenderOnce for Button {
             .when(self.border_corners.bottom_right, |this| {
                 this.rounded_br(rounding)
             })
-            .when(self.variant.is_default() || self.outline, |this| {
+            .when(self.outline, |this| {
                 this.when(self.border_edges.left, |this| this.border_l_1())
                     .when(self.border_edges.right, |this| this.border_r_1())
                     .when(self.border_edges.top, |this| this.border_t_1())
@@ -778,7 +778,13 @@ impl RenderOnce for Button {
             .overflow_hidden()
             .whitespace_nowrap()
             .items_center()
-            .justify_center()
+            .map(|mut content| {
+                // The full-width inner row controls the position of the label.
+                content.style().justify_content = instance_style
+                    .justify_content
+                    .or(Some(gpui::JustifyContent::Center));
+                content
+            })
             .button_text_size(self.size)
             .map(|this| match self.size {
                 Size::XSmall => this.gap_1(),
@@ -804,8 +810,18 @@ impl RenderOnce for Button {
             })
             .children(children)
             .when(self.dropdown_caret, |this| {
-                this.when(has_content, |this| this.justify_between())
-                    .child(Caret::new(self.size).text_color(normal_style.fg.opacity(0.75)))
+                // Only the caret moves to the trailing edge. The icon and label stay together.
+                let color = if style.is_default() {
+                    cx.theme().muted_foreground
+                } else {
+                    normal_style.fg.opacity(0.75)
+                };
+                this.child(
+                    h_flex()
+                        .flex_none()
+                        .when(has_content, |caret| caret.ml_auto())
+                        .child(Caret::new(self.size).text_color(color)),
+                )
             });
         root.role(self.role.resolve(|| {
             if self.variant.is_link() {
@@ -1207,14 +1223,7 @@ impl ButtonVariant {
                 }
             }
             Self::Custom(colors) => colors.hover.into(),
-            Self::Ghost => {
-                let accent: Background = cx.theme().tokens.accent.into();
-                if cx.theme().mode.is_dark() {
-                    accent.opacity(0.5)
-                } else {
-                    accent
-                }
-            }
+            Self::Ghost => cx.theme().tokens.button_hover.into(),
             Self::Link => cx.theme().transparent.into(),
             Self::Text => cx.theme().transparent.into(),
         };
@@ -1375,7 +1384,7 @@ impl ButtonVariant {
             )
         } else if let Self::Default = self {
             (
-                cx.theme().input_background().opacity(0.5).into(),
+                cx.theme().button.opacity(0.5).into(),
                 cx.theme().input.opacity(0.5),
             )
         } else {

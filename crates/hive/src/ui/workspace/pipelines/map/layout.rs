@@ -38,15 +38,15 @@ impl BoxAt {
         }
     }
 }
-const NODE_W: f32 = 220.;
-const LANE_W: f32 = 154.;
-const SLOT: f32 = 170.;
+const NODE_W: f32 = 252.;
+const LANE_W: f32 = 240.;
+const SLOT: f32 = LANE_W + 48.;
 const GUTTER: f32 = 46.;
 /// Height of a lane or review card, and the distance from one review to the next.
-const STAGE_H: f32 = 54.;
-const REVIEW_PITCH: f32 = 74.;
+const STAGE_H: f32 = 64.;
+const REVIEW_PITCH: f32 = STAGE_H + 32.;
 /// How far beside a row of stages the pointer still counts as over it while dragging.
-const DROP_REACH: f32 = 24.;
+const DROP_REACH: f32 = (SLOT - LANE_W) / 2. + DROP_LINE;
 /// Thickness of the line that shows where a dragged stage would land.
 const DROP_LINE: f32 = 2.;
 
@@ -85,12 +85,12 @@ pub(in super::super) struct Layout {
     /// Whether the recipe develops: a test recipe's testers follow the approval directly,
     /// with no development, lanes or join, and send nothing back.
     pub development: bool,
-    pub start: BoxAt,
     pub planner: BoxAt,
     pub approve: BoxAt,
     pub build: BoxAt,
     pub lanes: Vec<BoxAt>,
-    pub join: BoxAt,
+    /// Only a fork into parallel reviews or a join of multiple lanes needs a marker.
+    pub join: Option<BoxAt>,
     /// Every review by its position in the recipe.
     pub reviews: Vec<BoxAt>,
     /// The reviews of each row, top to bottom: the reviews of a row run together.
@@ -121,23 +121,26 @@ impl Layout {
         let widest = rows.iter().copied().chain([lanes]).max().unwrap_or(1);
         let width = side_by_side(widest).max(NODE_W) + GUTTER * 2.;
         let axis = width / 2.;
-        let start = BoxAt::centered(axis, 10., 80., 22.);
-        let planner = BoxAt::centered(axis, 49., NODE_W, 54.);
-        let approve = BoxAt::centered(axis, 120., 126., 24.);
-        let build = BoxAt::centered(axis, 165., NODE_W, 42.);
-        // Lanes keep the narrow card even when there is one: a lane is always a member.
-        let first_lane = axis - (lanes as f32 - 1.) / 2. * SLOT;
-        let lanes = (0..lanes)
-            .map(|i| BoxAt::centered(first_lane + i as f32 * SLOT, 232., LANE_W, STAGE_H))
-            .collect();
-        let join = BoxAt::centered(axis, 305., 114., 22.);
-        // Without development the approval stands where the join would: the wires from it
-        // to the first row of testers are the same wires.
-        let (build, join, first_row) = if development {
-            (build, join, 346.)
+        let planner = BoxAt::centered(axis, 32., NODE_W, STAGE_H);
+        let approve = BoxAt::centered(axis, planner.floor() + 24., 132., 28.);
+        let build = if development {
+            BoxAt::centered(axis, approve.floor() + 24., NODE_W, STAGE_H)
         } else {
-            (approve, approve, build.y)
+            approve
         };
+        // A single lane shares the development card, including the gaps for inserting a lane.
+        let lane_top = if lanes == 1 {
+            build.y
+        } else {
+            build.floor() + 24.
+        };
+        let lanes: Vec<_> = row_of_stages(lanes, axis, lane_top).collect();
+        let parallel = rows.first().is_some_and(|&n| n > 1);
+        let join = (development && (lanes.len() > 1 || parallel)).then(|| {
+            let bottom = lanes.first().copied().unwrap_or(build).floor();
+            BoxAt::centered(axis, bottom + 20., 144., 28.)
+        });
+        let first_row = join.unwrap_or(build).floor() + 24.;
         let mut reviews = Vec::new();
         let mut spans = Vec::new();
         for (row, &count) in rows.iter().enumerate() {
@@ -147,15 +150,17 @@ impl Layout {
         }
         let end = BoxAt::centered(
             axis,
-            reviews.last().copied().map_or(join.floor(), BoxAt::floor) + 24.,
-            132.,
-            26.,
+            reviews
+                .last()
+                .copied()
+                .map_or(first_row, |last| last.floor() + 24.),
+            146.,
+            30.,
         );
         Self {
             development,
             width,
             height: end.floor() + 14.,
-            start,
             planner,
             approve,
             build,
@@ -191,6 +196,28 @@ impl Layout {
             Item::Lane(i) => self.lanes[i],
             Item::Review(i) => self.reviews[i],
         }
+    }
+
+    /// While routing findings, split a shared card into two labelled drop zones. An explicit
+    /// lane stays pinned to its name even when more lanes are added later.
+    pub fn single_lane_routes(&self) -> Option<[(Option<usize>, BoxAt); 2]> {
+        if self.lanes.len() != 1 {
+            return None;
+        }
+        let top = BoxAt {
+            h: self.build.h / 2.,
+            ..self.build
+        };
+        Some([
+            (None, top),
+            (
+                Some(0),
+                BoxAt {
+                    y: top.floor(),
+                    ..top
+                },
+            ),
+        ])
     }
 
     /// Middles of the gaps around the rows of reviews, top to bottom.
@@ -287,8 +314,37 @@ impl Layout {
 mod tests {
     use super::Layout;
     #[test]
+    fn a_parallel_workflow_fits_beside_the_inspector_with_room_for_ports_and_insertion() {
+        let map = Layout::new(1, &[2, 1]);
+        assert!(map.width < 800. && map.height < 670.);
+        assert!(map.planner.floor() < map.approve.y && map.approve.floor() < map.build.y);
+        let marker = map.join.unwrap();
+        assert!(map.build.floor() < marker.y && marker.floor() < map.reviews[0].y);
+        assert!(map.reviews[0].x + map.reviews[0].w < map.reviews[1].x);
+        for (i, card) in map.reviews.iter().enumerate() {
+            let port = (card.x + card.w, card.y + card.h / 2.);
+            assert_eq!(map.review_side_at(port), Some((i, true)));
+            let insert = map.review_side_line(i, true).unwrap();
+            assert!(insert.x > port.0 && insert.x + insert.w < map.width);
+        }
+    }
+
+    #[test]
+    fn a_single_lane_shares_the_stage_card_and_goes_straight_to_a_serial_review() {
+        let map = Layout::new(1, &[1, 1]);
+        let lane = map.lanes[0];
+        assert_eq!(
+            (lane.x, lane.y, lane.w, lane.h),
+            (map.build.x, map.build.y, map.build.w, map.build.h)
+        );
+        assert!(map.join.is_none());
+        assert!(map.build.floor() < map.reviews[0].y);
+    }
+
+    #[test]
     fn developers_fork_in_parallel_and_join_before_every_review() {
         let map = Layout::new(3, &[1, 1]);
+        let join = map.join.unwrap();
         assert!(
             map.lanes
                 .windows(2)
@@ -297,9 +353,9 @@ mod tests {
         assert!(
             map.lanes
                 .iter()
-                .all(|l| map.build.floor() < l.y && l.floor() < map.join.y)
+                .all(|l| map.build.floor() < l.y && l.floor() < join.y)
         );
-        assert!(map.join.floor() < map.reviews[0].y && map.reviews[1].floor() < map.end.y);
+        assert!(join.floor() < map.reviews[0].y && map.reviews[1].floor() < map.end.y);
     }
 
     #[test]
@@ -326,7 +382,7 @@ mod tests {
             Some(3)
         );
         assert_eq!(
-            map.lane_gap_at((map.lanes[1].middle(), map.join.floor() + 40.)),
+            map.lane_gap_at((map.lanes[1].middle(), map.join.unwrap().floor() + 40.)),
             None
         );
     }

@@ -4,7 +4,7 @@ mod theme_picker;
 
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, Sizable as _, v_flex};
+use gpui_kit::component::{IndexPath, v_flex};
 use gpui_kit::*;
 use hive_core::settings::{
     DarkTheme, LightTheme, Scrollbars, ThemeChoice, UI_FONT_SIZE_DEFAULT, UI_FONT_SIZE_MAX,
@@ -17,7 +17,8 @@ use super::section::{Item, Section, row};
 use super::stepper::stepper;
 use crate::app::AppState;
 use crate::state::store::Store;
-use crate::ui::segmented::segmented;
+use crate::ui::segmented::{icon_segmented, segmented};
+use gpui_kit::assets::IconName as Lucide;
 
 /// The picker entry that clears the stored family.
 const DEFAULT_FONT: &str = "Default";
@@ -171,9 +172,16 @@ impl Render for AppearancePage {
         let (theme, font_size, scrollbars) =
             (settings.theme, settings.ui_font_size(), settings.scrollbars);
 
-        let modes = segmented(
+        let modes = icon_segmented(
             "theme-mode",
-            ThemeChoice::ALL.map(|choice| (choice, choice.label())),
+            ThemeChoice::ALL.map(|choice| {
+                let icon = match choice {
+                    ThemeChoice::System => Lucide::Monitor,
+                    ThemeChoice::Light => Lucide::Sun,
+                    ThemeChoice::Dark => Lucide::Moon,
+                };
+                (choice, icon, choice.label())
+            }),
             theme,
             {
                 let store = store.clone();
@@ -206,31 +214,33 @@ impl Render for AppearancePage {
 
         v_flex()
             .tab_group()
-            .gap_6()
+            .gap_4()
             .child(
                 Section::titled("Theme")
-                    .row(row(MODE.label(cx), modes))
+                    .row(row(div().text_sm().child(MODE.title), modes))
                     .rows(palettes),
             )
             .child(
                 Section::titled("Fonts")
                     .row(row(
-                        UI_FONT.label(cx),
+                        div().text_sm().child(UI_FONT.title),
                         font_select(&self.ui_font, UI_FONT.title),
                     ))
-                    .row(row(UI_FONT_SIZE.label(cx), font_size))
+                    .row(row(div().text_sm().child(UI_FONT_SIZE.title), font_size))
                     .row(row(
-                        CODE_FONT.label(cx),
+                        div().text_sm().child(CODE_FONT.title),
                         font_select(&self.code_font, CODE_FONT.title),
                     )),
             )
-            .child(Section::titled("Scrollbars").row(row(SCROLLBARS.label(cx), scrollbar_choices)))
+            .child(Section::titled("Scrollbars").row(row(
+                div().text_sm().child(SCROLLBARS.title),
+                scrollbar_choices,
+            )))
     }
 }
 
 fn font_select(picker: &FontPicker, label: &'static str) -> impl IntoElement {
     Select::new(picker)
-        .small()
         .w(FONT_PICKER_WIDTH)
         .accessibility_label(label)
         .search_placeholder("Search fonts")

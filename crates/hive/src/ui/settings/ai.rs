@@ -185,10 +185,8 @@ impl AiPage {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
+            .rounded(theme.radius_lg)
+            .bg(theme.button)
             .child(Icon::default().data(logo(provider)).size(LOGO_SIZE));
         let name = v_flex()
             .flex_1()

@@ -20,7 +20,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 use app::AppState;
-use ui::workspace::Workspace;
+use ui::workspace::{TITLE_BAR_HEIGHT, Workspace, traffic_light_position};
 
 /// Size at which `hive.log` is moved to `hive.log.1` on launch, keeping at most one previous
 /// log beside the active one so unbounded sessions do not fill `~/.hive/logs`.
@@ -145,6 +145,7 @@ fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Hive".into()),
+            traffic_light_position: Some(traffic_light_position(TITLE_BAR_HEIGHT)),
             ..TitleBar::title_bar_options()
         }),
         display_id,

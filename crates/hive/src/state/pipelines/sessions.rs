@@ -1,10 +1,12 @@
 //! Each pending ticket owns a real PTY; views attach to an existing session on demand.
 use super::*;
-use crate::state::agents::Agents;
+use crate::state::agents::{Agents, visible_status};
+use crate::state::projects::Projects;
 use crate::state::terminal_session::{SessionEvent, SessionStatus};
 use hive_core::agent::AgentStatus;
 use hive_core::agent::launch::{Launch, PipelineLaunch, PipelineRole};
 use hive_core::pipeline::images;
+use hive_core::projects::Project;
 
 /// What an agent's own report of its turn means for the step it runs.
 #[derive(Debug, PartialEq, Eq)]
@@ -34,13 +36,26 @@ fn request_label(status: AgentStatus) -> Option<&'static str> {
     }
 }
 
+/// Quiet output cannot confirm idleness or identify the dialog blocking a launch.
+fn observed_status(status: Option<AgentStatus>, exact: bool) -> Option<AgentStatus> {
+    status
+        .filter(|status| exact || *status != AgentStatus::Idle)
+        .map(|status| visible_status(status, exact))
+}
+
 impl Pipelines {
-    fn agent_status(&self, ticket: &Ticket, agents: &Agents, cx: &App) -> Option<AgentStatus> {
+    pub(crate) fn agent_status(
+        &self,
+        ticket: &Ticket,
+        agents: &Agents,
+        cx: &App,
+    ) -> Option<AgentStatus> {
         let session = &self.live.get(ticket)?.session;
         if session.read(cx).exited {
             return None;
         }
-        agents.recipient(session.entity_id()).status
+        let recipient = agents.recipient(session.entity_id());
+        observed_status(recipient.status, recipient.exact)
     }
 
     /// A step whose agent works again after a failed turn no longer needs a retry.
@@ -84,6 +99,18 @@ impl Pipelines {
             .iter()
             .find(|(_, v)| v.session.entity_id() == id)
             .map(|(t, _)| *t)
+    }
+
+    /// Runs outlive removal from the sidebar. A live step opens through its owner,
+    /// which can differ from both the lane's project and the temporary checkout.
+    pub(crate) fn listed_run<'a>(
+        &self,
+        id: u64,
+        projects: &'a Projects,
+        cx: &'a App,
+    ) -> Option<(&'a Run, &'a Project)> {
+        let run = self.run(id, cx).ok()?;
+        Some((run, projects.project(run.host(), run.owner())?))
     }
 
     pub(crate) fn live_attempts(&self, id: u64) -> Vec<(Ticket, Phase)> {
@@ -285,7 +312,22 @@ impl Pipelines {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentStatus, TurnOutcome, request_label, turn_outcome};
+    use super::{AgentStatus, TurnOutcome, observed_status, request_label, turn_outcome};
+
+    #[test]
+    fn agent_feedback_distinguishes_silent_tools_from_confirmed_waits() {
+        use AgentStatus::*;
+        assert_eq!(observed_status(None, false), None);
+        assert_eq!(observed_status(Some(Idle), false), None);
+        assert_eq!(
+            observed_status(Some(WaitingApproval), false),
+            Some(WaitingInput)
+        );
+        for status in [Idle, Working, WaitingInput, WaitingApproval, Done, Failed] {
+            assert_eq!(observed_status(Some(status), true), Some(status));
+        }
+        assert_eq!(observed_status(Some(Working), false), Some(Working));
+    }
 
     #[test]
     fn a_finished_turn_waits_for_the_user_instead_of_failing_the_step() {

@@ -1,5 +1,4 @@
-//! Palette cards. Their previews use the terminal's resolved colors, so they cannot drift
-//! from what the palette paints.
+//! Live palette previews use the editor’s syntax and the terminal’s paper and ink.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -9,45 +8,22 @@ use hive_core::settings::{DarkTheme, LightTheme};
 
 use crate::state::store::Store;
 use crate::ui::hover::{Hover, SmoothHoverBg as _};
-use crate::ui::settings::section::stacked;
-use crate::ui::theme::catalog::{self, TerminalPalette};
+use crate::ui::settings::section::{caption_color, stacked};
+use crate::ui::theme::catalog::{self, Definition};
 
 /// Three cards share a row; below this width each they wrap instead.
-const CARD_MIN_WIDTH: Rems = rems(5.5);
-const PREVIEW_HEIGHT: Rems = rems(3.75);
-const CARD_RADIUS: Pixels = px(10.);
-const PREVIEW_RADIUS: Pixels = px(6.);
-const LINE_HEIGHT: Rems = rems(0.3);
-const LINE_GAP: Rems = rems(0.35);
-const INDENT: Rems = rems(0.6);
-const SELECTED_OPACITY: f32 = 0.035;
-const HOVER_OPACITY: f32 = 0.065;
+const CARD_MIN_WIDTH: Rems = rems(9.);
+const PREVIEW_HEIGHT: Rems = rems(5.25);
+const CARD_RADIUS: Pixels = px(12.);
+const PREVIEW_RADIUS: Pixels = px(9.);
+const SAMPLE_SIZE: Rems = rems(0.65);
+const SELECTED_EDGE: f32 = 0.45;
 const FOCUS_OPACITY: f32 = 0.12;
 const PREVIEW_BORDER_OPACITY: f32 = 0.12;
-const COMMENT_OPACITY: f32 = 0.35;
-const IN_USE_OPACITY: f32 = 0.15;
 
 /// The titles of the two rows of palettes.
 pub(super) const DARK_THEME: &str = "Dark theme";
 pub(super) const LIGHT_THEME: &str = "Light theme";
-
-/// A word of the sample code a preview draws.
-#[derive(Clone, Copy)]
-enum Token {
-    /// One of the palette's ANSI colors, as a syntax color would use it.
-    Ansi(usize),
-    Text,
-    Comment,
-}
-
-/// The sample code: per line, whether it is indented, and the widths (rem) and colors of
-/// its words.
-const SAMPLE: [(bool, &[(f32, Token)]); 4] = [
-    (false, &[(1.1, Token::Ansi(5)), (2.2, Token::Ansi(4))]),
-    (true, &[(1.6, Token::Text), (1.4, Token::Ansi(2))]),
-    (true, &[(2.6, Token::Comment)]),
-    (false, &[(0.9, Token::Ansi(3)), (1.8, Token::Ansi(1))]),
-];
 
 /// The Dark and Light rows of the Theme section, each with its three palettes.
 pub(super) fn rows(store: &Entity<Store>, window: &mut Window, cx: &mut App) -> [Div; 2] {
@@ -59,7 +35,7 @@ pub(super) fn rows(store: &Entity<Store>, window: &mut Window, cx: &mut App) -> 
         swatch(
             choice.label(),
             choice == dark,
-            catalog::dark(choice).terminal(),
+            catalog::dark(choice),
             move |cx| {
                 store.update(cx, |store, cx| store.set_dark_theme(choice, cx));
             },
@@ -72,7 +48,7 @@ pub(super) fn rows(store: &Entity<Store>, window: &mut Window, cx: &mut App) -> 
         swatch(
             choice.label(),
             choice == light,
-            catalog::light(choice).terminal(),
+            catalog::light(choice),
             move |cx| {
                 store.update(cx, |store, cx| store.set_light_theme(choice, cx));
             },
@@ -88,17 +64,22 @@ pub(super) fn rows(store: &Entity<Store>, window: &mut Window, cx: &mut App) -> 
 
 /// One mode's palettes; the mode Hive is showing now is marked "In use".
 fn group(title: &'static str, in_use: bool, cards: [Stateful<Div>; 3], cx: &App) -> Div {
-    let accent = cx.theme().blue;
+    let accent = cx.theme().secondary_foreground;
     let label = h_flex()
         .gap_2()
         .items_center()
-        .child(div().text_sm().child(title))
+        .child(
+            div()
+                .text_xs()
+                .text_color(caption_color(cx.theme()))
+                .child(title),
+        )
         .when(in_use, |label| {
             label.child(
                 div()
                     .px_1p5()
                     .rounded_full()
-                    .bg(accent.opacity(IN_USE_OPACITY))
+                    .bg(cx.theme().tab_active)
                     .text_xs()
                     .text_color(accent)
                     .child("In use"),
@@ -110,14 +91,14 @@ fn group(title: &'static str, in_use: bool, cards: [Stateful<Div>; 3], cx: &App)
 fn swatch(
     name: &'static str,
     selected: bool,
-    palette: TerminalPalette,
+    palette: &Definition,
     select: impl Fn(&mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
     let hover = Hover::new(name, window, cx);
     let theme = cx.theme();
-    let (fg, accent) = (theme.foreground, theme.blue);
+    let (fg, accent) = (theme.foreground, theme.ring);
     v_flex()
         .id(name)
         .role(Role::Button)
@@ -130,69 +111,110 @@ fn swatch(
         .tab_index(0)
         .flex_1()
         .min_w(CARD_MIN_WIDTH)
-        .p_1p5()
-        .gap_1p5()
-        .border_2()
-        .border_color(if selected { accent } else { theme.transparent })
+        .p_0p5()
+        .gap_1()
+        .border_1()
+        .border_color(theme.transparent)
         .rounded(CARD_RADIUS)
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(accent).bg(accent.opacity(FOCUS_OPACITY)))
-        .child(preview(palette))
+        .child(preview(palette, selected, cx))
         .child(
             h_flex()
                 .gap_1p5()
                 .text_xs()
-                .text_color(if selected { fg } else { theme.muted_foreground })
+                .text_color(if selected { fg } else { caption_color(theme) })
                 .font_weight(if selected {
-                    FontWeight::SEMIBOLD
+                    FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().size_3p5().flex_none().when(selected, |el| {
-                    el.child(Icon::new(IconName::Check).size_3p5().text_color(accent))
+                    el.child(
+                        Icon::new(IconName::CircleCheck)
+                            .size_3p5()
+                            .text_color(crate::ui::theme::readable(theme.warning, theme.group_box)),
+                    )
                 })),
         )
         // Enter and Space on the focused card arrive as this click too.
         .on_click(move |_, _, cx| select(cx))
-        .hover_bg(
-            &hover,
-            fg.opacity(if selected { SELECTED_OPACITY } else { 0. }),
-            fg.opacity(HOVER_OPACITY),
-        )
+        .hover_bg(&hover, theme.transparent, theme.button)
 }
 
-/// A few lines of code in the palette's colors.
-fn preview(palette: TerminalPalette) -> Div {
-    let color = |token: Token| match token {
-        Token::Ansi(ix) => palette.ansi[ix],
-        Token::Text => palette.foreground,
-        Token::Comment => palette.foreground.opacity(COMMENT_OPACITY),
-    };
-    let lines = SAMPLE.map(|(indented, words)| {
-        h_flex()
-            .gap_1()
-            .when(indented, |line| line.pl(INDENT))
-            .children(words.iter().map(|(width, token)| {
-                div()
-                    .w(rems(*width))
-                    .h(LINE_HEIGHT)
-                    .rounded_full()
-                    .bg(color(*token))
-            }))
-    });
+fn preview(definition: &Definition, selected: bool, cx: &App) -> Div {
+    let palette = definition.terminal();
+    let ink = palette.foreground;
+    let paper = palette.background;
+    let token =
+        |text: &'static str, role| div().text_color(definition.syntax_color(role)).child(text);
+    let dot = || div().size_1().rounded_full().bg(ink.opacity(0.28));
+    let tree = v_flex()
+        .flex_none()
+        .w_9()
+        .p_1p5()
+        .gap_1()
+        .bg(ink.opacity(0.05))
+        .children(
+            [0.2, 0.8, 0.3, 0.2].map(|opacity| div().rounded_full().h_1().bg(ink.opacity(opacity))),
+        );
     v_flex()
         .w_full()
         .h(PREVIEW_HEIGHT)
         .flex_none()
-        .p_2p5()
-        .gap(LINE_GAP)
         .overflow_hidden()
         .rounded(PREVIEW_RADIUS)
         .border_1()
-        .border_color(palette.foreground.opacity(PREVIEW_BORDER_OPACITY))
-        .bg(palette.background)
-        .children(lines)
+        .border_color(ink.opacity(if selected {
+            SELECTED_EDGE
+        } else {
+            PREVIEW_BORDER_OPACITY
+        }))
+        .bg(paper)
+        .text_color(ink)
+        .text_size(SAMPLE_SIZE)
+        .child(
+            h_flex()
+                .h_5()
+                .flex_none()
+                .px_2()
+                .gap_1()
+                .bg(ink.opacity(0.07))
+                .child(dot())
+                .child(dot())
+                .child(dot())
+                .child(
+                    div()
+                        .ml_3()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("route.rs"),
+                ),
+        )
+        .child(
+            h_flex().items_stretch().flex_1().child(tree).child(
+                v_flex()
+                    .justify_center()
+                    .pl_2()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(
+                        h_flex()
+                            .child(token("fn ", "keyword"))
+                            .child(token("ascent", "function"))
+                            .child("() {"),
+                    )
+                    .child(
+                        h_flex()
+                            .pl_3()
+                            .child("route.")
+                            .child(token("gain", "function"))
+                            .child("()"),
+                    )
+                    .child("}"),
+            ),
+        )
 }
 
 #[cfg(test)]
@@ -211,7 +233,7 @@ mod tests {
     impl Render for Harness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let chosen = self.chosen.clone();
-            let palette = catalog::dark(DarkTheme::ALL[0]).terminal();
+            let palette = catalog::dark(DarkTheme::ALL[0]);
             let choose = move |_: &mut gpui::App| chosen.set(chosen.get() + 1);
             div()
                 .w(px(200.))

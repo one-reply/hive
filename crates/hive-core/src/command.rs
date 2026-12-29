@@ -175,12 +175,24 @@ impl Cancellation {
 fn kill(group: Pid, exited: bool) {
     match process::kill_process_group(group, Signal::KILL) {
         Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-        // macOS reports EPERM for a group containing only the unreaped zombie.
-        Err(error) if exited && error == rustix::io::Errno::PERM => {
+        // macOS reports EPERM for a group containing only an unreaped zombie, including when
+        // `Cancellation::cancel` races with a child that exited before `Running` observed it.
+        // Signaling the leader PID directly succeeds (or returns ESRCH) for our own zombie,
+        // whereas a process owned by another user stays EPERM.
+        Err(error)
+            if error == rustix::io::Errno::PERM && (exited || group_leader_signalable(group)) =>
+        {
             tracing::debug!(%error, "completed command group has no signalable process");
         }
         Err(error) => tracing::warn!(%error, "could not terminate command"),
     }
+}
+
+fn group_leader_signalable(group: Pid) -> bool {
+    matches!(
+        process::kill_process(group, Signal::KILL),
+        Ok(()) | Err(rustix::io::Errno::SRCH)
+    )
 }
 
 struct Running<'a> {
@@ -1279,5 +1291,30 @@ mod tests {
             assert!(matches!(result, Err(Error::Cancelled)));
         }
         assert!(control.groups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unreaped_zombie_group_leader_remains_signalable_when_killpg_reports_eperm() {
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+
+        let mut command = Host::Local.command("/usr/bin/true", &[], None);
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+        // SAFETY: `setpgid(0, 0)` is async-signal-safe and mirrors `supervise`.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().unwrap();
+        // Waiting for stdout EOF guarantees the child exited while remaining unreaped.
+        let mut out = Vec::new();
+        child.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+        let group = Pid::from_child(&child);
+        assert!(group_leader_signalable(group));
+        let _ = child.wait();
     }
 }

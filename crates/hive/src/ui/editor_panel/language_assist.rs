@@ -98,11 +98,7 @@ impl EditorPanel {
             .aria_label("Call signature")
             .px_2()
             .py_1()
-            .rounded_md()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .shadow_md()
+            .popover_style(cx)
             .text_sm()
             .font_family(cx.theme().mono_font_family.clone())
             .child(StyledText::new(signature.label.clone()).with_highlights(highlights));

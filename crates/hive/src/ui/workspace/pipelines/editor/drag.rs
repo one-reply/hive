@@ -65,6 +65,15 @@ pub(super) enum Target {
 /// Where `load` would land if it were dropped at `at`, a point of the graph in layout units.
 pub(super) fn target(layout: &Layout, load: Load, at: (f32, f32)) -> Option<Target> {
     if let Load::Route(_) = load {
+        if !layout.development {
+            return None;
+        }
+        if let Some(zones) = layout.single_lane_routes() {
+            return zones
+                .into_iter()
+                .find(|(_, zone)| zone.contains(at))
+                .map(|(lane, _)| Target::Lane(lane));
+        }
         return match layout.lanes.iter().position(|lane| lane.contains(at)) {
             Some(lane) => Some(Target::Lane(Some(lane))),
             None => layout.build.contains(at).then_some(Target::Lane(None)),
@@ -212,7 +221,7 @@ impl Render for Dragged {
             .gap_2()
             .border_1()
             .border_color(cx.theme().drag_border)
-            .bg(cx.theme().sidebar)
+            .bg(cx.theme().tab_active)
             .shadow_md()
             .opacity(GHOST_OPACITY);
         match &self.ghost {
@@ -222,7 +231,7 @@ impl Render for Dragged {
                     Some(at) => ghost.w(units(at.w)).h(units(at.h)),
                     None => ghost.py_1p5(),
                 })
-                .children(face.content(cx)),
+                .children(face.content(true, cx)),
             Ghost::Findings(review) => ghost
                 .py_1()
                 .rounded_full()
@@ -297,6 +306,39 @@ impl TemplateEditor {
                 .rounded_full()
                 .bg(cx.theme().drag_border),
         )
+    }
+
+    /// Expose both targets without moving the card or the review being dragged.
+    pub(super) fn route_zones(&self, layout: &Layout, cx: &App) -> Option<[Div; 2]> {
+        let Dragging {
+            load: Load::Route(_),
+            target,
+        } = self.dragging?
+        else {
+            return None;
+        };
+        let zones = layout.single_lane_routes()?;
+        Some(zones.map(|(lane, at)| {
+            let name = match lane {
+                None => "Affected lanes".to_owned(),
+                Some(i) => format!("Only {}", self.template.lanes[i].name),
+            };
+            let aimed = target == Some(Target::Lane(lane));
+            let ink = cx.theme().warning;
+            h_flex()
+                .absolute()
+                .left(units(at.x))
+                .top(units(at.y))
+                .w(units(at.w))
+                .h(units(at.h))
+                .px_3()
+                .rounded_md()
+                .bg(cx.theme().tab_active)
+                .border_1()
+                .border_color(ink.alpha(CANDIDATE_ALPHA))
+                .when(aimed, |zone| zone.border_2().border_color(ink))
+                .child(div().text_sm().truncate().child(name))
+        }))
     }
 
     /// The handle on a review's edge, where its return arrow starts: dragging it onto a lane

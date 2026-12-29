@@ -184,6 +184,19 @@ impl InteractiveElement for ListItem {
 
 impl StatefulInteractiveElement for ListItem {}
 
+/// Keep the cursor distinct from hover without darkening the row under its text.
+/// An absolute marker leaves row heights and the position of the caption unchanged.
+pub(crate) fn selection_marker(cx: &App) -> Div {
+    div()
+        .absolute()
+        .left_1()
+        .top_1()
+        .bottom_1()
+        .w_0p5()
+        .rounded_full()
+        .bg(cx.theme().list_active_border)
+}
+
 impl RenderOnce for ListItem {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let accessibility_label = self.accessibility_label;
@@ -261,7 +274,7 @@ impl RenderOnce for ListItem {
                     cx.theme().accent
                 };
 
-                this.bg(bg)
+                this.bg(bg).child(selection_marker(cx))
             })
             .when(is_selectable && self.secondary_selected, |this| {
                 this.child(

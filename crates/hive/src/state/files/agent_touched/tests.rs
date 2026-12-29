@@ -64,6 +64,31 @@ fn only_claude_reporting_through_hooks_names_its_files() {
 }
 
 #[test]
+fn joining_a_running_gemini_turn_follows_only_changes_after_the_first_git_snapshot() {
+    let sessions = [session(1, AgentKind::GeminiCli, AgentStatus::Working, true)];
+    let old = badges(&[("old.rs", Some(Change::Modified))]);
+    let next = badges(&[
+        ("old.rs", Some(Change::Modified)),
+        ("new.rs", Some(Change::Untracked)),
+    ]);
+    let mut pending = AgentActivity::for_sessions(&sessions, None);
+    // Unrelated agent notifications must not turn an unknown status into a clean one.
+    assert_eq!(
+        pending.agents(true, true, &BTreeMap::new()),
+        Transition::None
+    );
+    assert!(pending.git_answered(&old).is_empty());
+    assert_eq!(pending.git_answered(&next), [PathBuf::from("new.rs")]);
+    assert!(!pending.touched.contains_key(Path::new("old.rs")));
+    assert_eq!(pending.touched[Path::new("new.rs")], TouchSource::Git);
+
+    let mut known = AgentActivity::for_sessions(&sessions, Some(&old));
+    assert_eq!(known.git_answered(&next), [PathBuf::from("new.rs")]);
+    let mut clean = AgentActivity::for_sessions(&sessions, Some(&BTreeMap::new()));
+    assert_eq!(clean.git_answered(&old), [PathBuf::from("old.rs")]);
+}
+
+#[test]
 fn a_turn_without_hook_paths_marks_what_git_shows_changed_after_it() {
     let mut activity = AgentActivity::default();
     let start = badges(&[("old.rs", Some(Change::Modified))]);

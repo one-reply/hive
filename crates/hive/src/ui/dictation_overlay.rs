@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use objc2::runtime::AnyObject;
@@ -28,7 +28,6 @@ const BUTTON_SIZE: Pixels = px(32.);
 const DOT_SIZE: Pixels = px(8.);
 const RING_SIZE: Pixels = px(18.);
 const RING_OPACITY: f32 = 0.22;
-const BORDER_OPACITY: f32 = 0.6;
 /// `NSWindowStyleMaskNonactivatingPanel` alone: borderless, and still never activates Hive.
 const NONACTIVATING_PANEL: usize = 1 << 7;
 
@@ -202,12 +201,8 @@ impl Render for Overlay {
             .pl_2()
             .pr_2()
             .gap_3()
+            .popover_style(cx)
             .rounded(HEIGHT.half())
-            .border_1()
-            .border_color(theme.border.opacity(BORDER_OPACITY))
-            .bg(theme.popover)
-            .shadow_lg()
-            .text_color(theme.popover_foreground)
             .text_sm();
         let text = |text: SharedString| div().flex_1().min_w_0().truncate().child(text);
         let cancel = |this: &Self, window: &mut Window, cx: &mut App| {

@@ -244,6 +244,27 @@ fn a_new_stage_lands_in_every_gap_of_its_row() {
 }
 
 #[test]
+fn a_single_development_card_accepts_both_return_routes() {
+    let layout = Layout::new(1, &[1]);
+    let findings = Load::Route(0);
+    let x = layout.build.middle();
+    assert_eq!(
+        target(&layout, findings, (x, layout.build.y + 8.)),
+        Some(Target::Lane(None))
+    );
+    assert_eq!(
+        target(&layout, findings, (x, layout.build.floor() - 8.)),
+        Some(Target::Lane(Some(0)))
+    );
+    assert_eq!(
+        target(&layout, findings, (x, layout.build.floor() + 8.)),
+        None
+    );
+    let test = Layout::testing(&[1]);
+    assert_eq!(target(&test, findings, (x, test.approve.y + 8.)), None);
+}
+
+#[test]
 fn findings_land_on_a_lane_or_on_development_for_every_affected_lane() {
     let layout = Layout::new(2, &[1]);
     let middle = |at: super::BoxAt| (at.middle(), at.y + at.h / 2.);

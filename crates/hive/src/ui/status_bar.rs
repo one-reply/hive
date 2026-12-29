@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::motion::{Transition, TransitionId, transition};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,15 +26,28 @@ use crate::ui::{keymap, settings};
 
 /// Width of the per-provider bar in the status bar.
 const BAR_WIDTH: Pixels = px(56.);
-const BAR_HEIGHT: Pixels = px(4.);
+const BAR_HEIGHT: Pixels = px(3.);
+const COMPACT_STATUS: Rems = rems(48.);
+const COMPACT_BAR_WIDTH: Rems = rems(1.);
+const WIDE_STATUS: Rems = rems(82.);
 const INACTIVE_ICON_OPACITY: f32 = 0.5;
 /// Width of the details card shown on hover.
-const CARD_WIDTH: Pixels = px(240.);
+const CARD_WIDTH: Rems = rems(15.);
+/// Leave the status bar, card padding and the popover's window margins outside the scroller.
+const CARD_CLEARANCE: Rems = rems(4.5);
 /// Height of the line between the Pipelines controls and the limits: shorter than the icons,
 /// so it separates the groups without reading as a control.
 const DIVIDER_HEIGHT: Pixels = px(12.);
 /// How long the keep-awake icon takes to change color between off, on and holding.
 const KEEP_AWAKE_TRANSITION: Duration = Duration::from_millis(180);
+
+fn show_details(width: Pixels, rem: Pixels) -> bool {
+    width >= WIDE_STATUS.to_pixels(rem)
+}
+
+fn compact(window: &Window) -> bool {
+    window.viewport_size().width < COMPACT_STATUS.to_pixels(window.rem_size())
+}
 
 pub struct StatusBarView {
     workspace: WeakEntity<Workspace>,
@@ -129,6 +143,10 @@ impl StatusBarView {
             .cursor_pointer()
             .xsmall()
             .icon(Icon::new(Lucide::Coffee).text_color(color))
+            .when(
+                show_details(window.viewport_size().width, window.rem_size()),
+                |button| button.label("Keep awake"),
+            )
             .tooltip(keep_awake_tooltip(enabled, holding))
             .on_click(move |_, _, cx| {
                 store.update(cx, |store, cx| {
@@ -213,14 +231,23 @@ fn level_ramp(position: f32, [ok, warning, critical]: [Hsla; 3]) -> Hsla {
     }
 }
 
-/// Logo and a bar of what is left of the limit that will stop work first; the provider's name
-/// and every window show on hover.
+fn remaining_label(limit: &UsageWindow) -> String {
+    format!("{:.0}%", limit.remaining_percent())
+}
+
+/// Show the binding limit in the bar and all windows on hover.
 fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut App) -> AnyElement {
+    let compact = compact(window);
+    let width = if compact {
+        COMPACT_BAR_WIDTH.to_pixels(window.rem_size())
+    } else {
+        BAR_WIDTH
+    };
     let binding = provider.binding_window();
     let summary = if let Some(binding) = binding {
         Progress::new(("usage-bar", ix))
             .with_size(BAR_HEIGHT)
-            .w(BAR_WIDTH)
+            .w(width)
             .value(binding.remaining_percent() as f32)
             .color(level_color(
                 (provider.vendor.name(), "usage-level"),
@@ -232,14 +259,16 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
     } else {
         // An unavailable limit has no numeric value to announce as zero remaining.
         div()
-            .w(BAR_WIDTH)
+            .w(width)
             .h(BAR_HEIGHT)
             .rounded(cx.theme().radius.min(BAR_HEIGHT / 2.))
             .bg(cx.theme().muted)
             .into_any_element()
     };
+    let detailed = show_details(window.viewport_size().width, window.rem_size());
     let trigger = div()
         .id(("usage-trigger", ix))
+        .debug_selector(move || format!("usage-trigger-{ix}"))
         .role(Role::Group)
         .aria_label(provider.vendor.name())
         .when(binding.is_none(), |trigger| {
@@ -252,37 +281,55 @@ fn provider_item(ix: usize, provider: &Provider, window: &mut Window, cx: &mut A
             )
         })
         .child(
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(
-                    Icon::default()
-                        .data(logo_svg(provider.vendor))
-                        .xsmall()
-                        .when(binding.is_none(), |icon| {
-                            icon.text_color(
-                                cx.theme().muted_foreground.opacity(INACTIVE_ICON_OPACITY),
-                            )
-                        }),
-                )
-                .child(summary),
+            (if compact {
+                v_flex().gap_0p5()
+            } else {
+                h_flex().gap_2()
+            })
+            .items_center()
+            .child(
+                Icon::default()
+                    .data(logo_svg(provider.vendor))
+                    .xsmall()
+                    .when(binding.is_none(), |icon| {
+                        icon.text_color(cx.theme().muted_foreground.opacity(INACTIVE_ICON_OPACITY))
+                    }),
+            )
+            .child(summary)
+            .when_some(binding.filter(|_| detailed), |row, usage| {
+                row.child(div().text_xs().child(remaining_label(usage)))
+            }),
         );
     let provider = provider.clone();
     hover_card(
         ("usage-card", ix),
         Anchor::BottomLeft,
         trigger,
-        move |_, window, cx| usage_card(&provider, window, cx).p_3(),
+        move |_, window, cx| usage_card(&provider, window, cx),
         window,
         cx,
     )
 }
 
 fn usage_card(provider: &Provider, window: &mut Window, cx: &mut App) -> Div {
-    let card = v_flex()
-        .w(CARD_WIDTH)
-        .gap_3()
-        .child(vendor_title(provider.vendor));
+    let viewport = window.viewport_size();
+    let rem = window.rem_size();
+    let width = CARD_WIDTH.to_pixels(rem).min(viewport.width - rem);
+    let max_height = (viewport.height - CARD_CLEARANCE.to_pixels(rem)).max(rem);
+    div()
+        .w(width)
+        .p_3()
+        .debug_selector(|| "usage-card".into())
+        .child(
+            usage_content(provider, window, cx)
+                .max_h(max_height)
+                .overflow_y_scrollbar()
+                .id((ElementId::from("usage-windows"), provider.vendor.name())),
+        )
+}
+
+fn usage_content(provider: &Provider, window: &mut Window, cx: &mut App) -> Div {
+    let card = v_flex().gap_3().child(vendor_title(provider.vendor));
     if let Some(error) = &provider.error {
         return card.child(error.to_string());
     }
@@ -343,7 +390,7 @@ fn window_details(ix: usize, limit: &UsageWindow, window: &mut Window, cx: &mut 
             h_flex()
                 .justify_between()
                 .child(div().font_weight(FontWeight::MEDIUM).child(limit.label))
-                .child(format!("{:.0}% left", limit.remaining_percent())),
+                .child(format!("{} left", remaining_label(limit))),
         )
         .child(
             Progress::new(("usage-card-bar", ix))
@@ -358,6 +405,7 @@ fn window_details(ix: usize, limit: &UsageWindow, window: &mut Window, cx: &mut 
         )
         .child(
             div()
+                .debug_selector(move || format!("usage-reset-{ix}"))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(reset),
@@ -371,7 +419,6 @@ impl Render for StatusBarView {
             .workspace
             .upgrade()
             .is_some_and(|workspace| workspace.read(cx).pipelines_open());
-        let pipelines_hover = Hover::new("toggle-pipelines", window, cx);
         let refresh_hover = Hover::new("refresh-usage", window, cx).enabled(!loading);
         let settings_hover = Hover::new("settings", window, cx);
         let providers: Vec<AnyElement> = self
@@ -389,165 +436,109 @@ impl Render for StatusBarView {
             .editor
             .clone()
             .and_then(|editor| file_status::render(&editor, &self.file_spinner, window, cx));
+        let position = self.editor.as_ref().and_then(|panel| {
+            let document = panel.read(cx).document.read(cx);
+            if document.content.shows_preview()
+                || document.base.is_none()
+                || !show_details(window.viewport_size().width, window.rem_size())
+            {
+                return None;
+            }
+            let cursor = document.editor.read(cx).cursor_position();
+            Some(div().text_xs().child(format!(
+                "Ln {}, Col {}    UTF-8",
+                cursor.line + 1,
+                cursor.character + 1
+            )))
+        });
         self.file_spinner.keep_ticking(cx);
-        StatusBar::new()
-            .bg(cx.theme().background)
-            .left(
-                Button::new("toggle-pipelines")
-                    .cursor_pointer()
-                    .xsmall()
-                    .icon(Lucide::PanelBottom)
-                    .accessibility_label("Toggle Pipelines")
-                    .tooltip_with_action(
-                        "Toggle Pipelines",
-                        &TogglePipelines,
-                        Some(keymap::CONTEXT),
-                    )
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePipelines), cx))
-                    .panel_toggle(pipelines_open, &pipelines_hover, cx),
-            )
-            .left(self.pipelines.clone())
-            .left(divider(cx))
-            .left(
-                Button::new("refresh-usage")
-                    .cursor_pointer()
-                    .xsmall()
-                    .icon(IconName::RefreshCw)
-                    .loading(loading)
-                    .tooltip("Refresh limits")
-                    .on_click(move |_, _, cx| usage.update(cx, |u, cx| u.refresh(cx)))
-                    .smooth_hover(ButtonLook::Ghost, &refresh_hover, cx),
-            )
-            .left(h_flex().gap_6().children(providers))
-            .right(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .when_some(file, |row, file| row.child(file).child(divider(cx)))
-                    .child(keep_awake)
-                    .child(
-                        Button::new("settings")
-                            .cursor_pointer()
-                            .xsmall()
-                            .icon(IconName::Settings)
-                            .tooltip("Settings")
-                            .on_click(|_, _, cx| settings::open(cx))
-                            .smooth_hover(ButtonLook::Ghost, &settings_hover, cx),
-                    ),
-            )
+        let refresh = Button::new("refresh-usage")
+            .cursor_pointer()
+            .xsmall()
+            .icon(IconName::RefreshCw)
+            .loading(loading)
+            .tooltip("Refresh limits")
+            .on_click(move |_, _, cx| usage.update(cx, |u, cx| u.refresh(cx)))
+            .smooth_hover(ButtonLook::Ghost, &refresh_hover, cx);
+        let left = usage_controls(
+            pipelines_open,
+            self.pipelines.clone(),
+            refresh,
+            providers,
+            window,
+            cx,
+        );
+        let file = h_flex()
+            .gap_1()
+            .when_some(file, |row, file| row.child(file).child(divider(cx)))
+            .children(position);
+        let pinned = h_flex().gap_1().child(keep_awake).child(
+            Button::new("settings")
+                .cursor_pointer()
+                .xsmall()
+                .icon(IconName::Settings)
+                .tooltip("Settings")
+                .on_click(|_, _, cx| settings::open(cx))
+                .smooth_hover(ButtonLook::Ghost, &settings_hover, cx),
+        );
+        status_row(left, file, pinned, cx)
     }
+}
+
+fn usage_controls(
+    open: bool,
+    overview: impl IntoElement + 'static,
+    refresh: impl IntoElement + 'static,
+    providers: Vec<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    let compact = compact(window);
+    let hover = Hover::new("toggle-pipelines", window, cx);
+    let toggle = Button::new("toggle-pipelines")
+        .cursor_pointer()
+        .xsmall()
+        .icon(Lucide::Workflow)
+        .when(!compact, |button| button.label("Pipelines"))
+        .accessibility_label("Toggle Pipelines")
+        .tooltip_with_action("Toggle Pipelines", &TogglePipelines, Some(keymap::CONTEXT))
+        .on_click(|_, window, cx| window.dispatch_action(Box::new(TogglePipelines), cx))
+        .panel_toggle(open, &hover, cx)
+        .debug_selector(|| "pipelines".into());
+    h_flex()
+        .gap_2()
+        .when(compact, |row| row.gap_1())
+        .child(toggle)
+        .child(overview)
+        .child(divider(cx))
+        .child(refresh)
+        .child(
+            h_flex()
+                .gap_3()
+                .when(compact, |row| row.gap_1())
+                .children(providers),
+        )
+}
+
+/// Never squeeze one group into another. Extra file actions and run counts can make even
+/// the compact bar overflow, so let it scroll without moving Keep awake or Settings.
+fn status_row(left: Div, file: Div, pinned: Div, cx: &App) -> StatusBar {
+    StatusBar::new()
+        .border_t_0()
+        .bg(cx.theme().status_bar)
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            h_flex()
+                .flex_1()
+                .gap_2()
+                .justify_between()
+                .child(left.flex_none())
+                .child(file.flex_none())
+                .overflow_x_scrollbar()
+                .id("status-actions"),
+        )
+        .child(pinned.flex_none())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{keep_awake_tooltip, level_position, level_ramp};
-    use crate::ui::hover::mix_colors;
-    use gpui_kit::hsla;
-    use hive_core::usage::UsageLevel;
-
-    #[test]
-    fn a_usage_bar_rests_on_its_level_color_and_blends_between_levels() {
-        let (ok, warning, critical) = (
-            hsla(0.35, 0.6, 0.45, 1.),
-            hsla(0.1, 0.9, 0.5, 1.),
-            hsla(0., 0.8, 0.5, 1.),
-        );
-        let ramp = |level| level_ramp(level, [ok, warning, critical]);
-        assert_eq!(ramp(level_position(UsageLevel::Ok)), ok);
-        assert_eq!(ramp(level_position(UsageLevel::Warning)), warning);
-        assert_eq!(ramp(level_position(UsageLevel::Critical)), critical);
-        assert_eq!(ramp(0.5), mix_colors(ok, warning, 0.5));
-        assert_eq!(ramp(1.5), mix_colors(warning, critical, 0.5));
-    }
-
-    #[test]
-    fn keep_awake_tooltip_names_each_state() {
-        assert_eq!(
-            keep_awake_tooltip(false, true),
-            "Keep Mac awake while agents work: off"
-        );
-        assert_eq!(
-            keep_awake_tooltip(true, false),
-            "Keep Mac awake while agents work: on"
-        );
-        assert_eq!(
-            keep_awake_tooltip(true, true),
-            "Keeping this Mac awake while agents work"
-        );
-    }
-    use hive_core::{
-        keychain::CredentialError,
-        usage::{Provider, UsageError, UsageWindow, Vendor},
-    };
-
-    #[test]
-    fn unavailable_limits_never_show_cached_usage() {
-        let mut provider = Provider::single(
-            Vendor::Antigravity,
-            vec![UsageWindow {
-                label: "5h",
-                percent: 40.,
-                resets_at: None,
-            }],
-        );
-        assert!(provider.binding_window().is_some());
-        for error in [
-            UsageError::Credentials(CredentialError::Expired("agy")),
-            UsageError::Http("offline".into()),
-        ] {
-            provider.error = Some(error);
-            assert!(provider.binding_window().is_none());
-        }
-        provider.error = None;
-        assert!(provider.binding_window().is_some());
-        assert!(
-            Provider::single(Vendor::Antigravity, vec![])
-                .binding_window()
-                .is_none()
-        );
-    }
-
-    use gpui_kit as gpui;
-
-    #[gpui::test]
-    fn grouped_usage_card_renders_each_pool_within_card_width(cx: &mut gpui::TestAppContext) {
-        use super::{CARD_WIDTH, usage_card};
-        use gpui_kit::{
-            Context, InteractiveElement as _, IntoElement, ParentElement as _, Render, Window, div,
-        };
-        use hive_core::usage::UsageGroup;
-
-        struct CardView(Provider);
-        impl Render for CardView {
-            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().child(usage_card(&self.0, window, cx).debug_selector(|| "usage-card".into()))
-            }
-        }
-
-        let window_of = |label, percent| UsageWindow {
-            label,
-            percent,
-            resets_at: None,
-        };
-        let provider = Provider::grouped(
-            Vendor::Antigravity,
-            vec![
-                UsageGroup {
-                    name: Some("Gemini Models".into()),
-                    windows: vec![window_of("5h", 65.), window_of("7d", 7.)],
-                },
-                UsageGroup {
-                    name: Some("Claude and GPT models".into()),
-                    windows: vec![window_of("5h", 0.), window_of("7d", 98.)],
-                },
-            ],
-            0,
-        );
-        cx.update(gpui_kit::init);
-        let (_, cx) = cx.add_window_view(|_, _| CardView(provider));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        let bounds = cx.debug_bounds("usage-card").unwrap();
-        assert_eq!(bounds.size.width, CARD_WIDTH);
-        assert!(bounds.size.height > gpui_kit::px(180.));
-    }
-}
+mod tests;

@@ -2,10 +2,8 @@
 use super::elapsed::{duration, observed_end, span, stopwatch};
 use super::*;
 use crate::ui::hover::{SmoothHoverBg as _, WIDE_HOVER_DURATION};
-use crate::ui::stage_role::TINT_OPACITY;
 use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::base::Disableable as _;
-use gpui_kit::base::animation::Lerp as _;
 use gpui_kit::base::motion::{Transition, transition};
 use std::time::Duration;
 
@@ -20,8 +18,6 @@ const BAR_DONE_OPACITY: f32 = 0.84;
 const HUMAN_STRIPE_OPACITY: f32 = 0.61;
 /// Narrower bars have no room for their duration label.
 const BAR_LABEL_MIN_FRACTION: f32 = 0.24;
-/// The stage tile is outlined in its role color, like the nodes of the recipe map.
-const TILE_BORDER_OPACITY: f32 = 0.68;
 /// Two small buttons and their gap.
 const CONTROLS_WIDTH: f32 = 52.;
 fn label_column() -> Div {
@@ -32,7 +28,7 @@ fn label_column() -> Div {
         .max_w(px(LABEL_MAX))
 }
 fn live_color(cx: &App) -> Hsla {
-    cx.theme().magenta_light.lerp(&cx.theme().blue_light, 0.55)
+    status_color(RunStatus::Running, cx.theme().background, cx)
 }
 
 const ROW_HEIGHT: f32 = 47.;
@@ -57,7 +53,11 @@ impl Render for WorkingIcon {
 }
 
 /// The turning icon of something at work, kept under `key` so it turns on across repaints.
-pub(super) fn working_icon(key: impl Into<ElementId>, w: &mut Window, cx: &mut App) -> AnyElement {
+pub(in crate::ui::workspace::pipelines) fn working_icon(
+    key: impl Into<ElementId>,
+    w: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     w.use_keyed_state(key, cx, |_, cx| WorkingIcon(SteppedSpinner::new(cx)))
         .into_any_element()
 }
@@ -126,7 +126,7 @@ fn session_button<V: 'static>(
             "No live session"
         })
         .on_click(cx.listener(move |v, _, w, cx| open(v, w, cx)))
-        .smooth_hover(ButtonLook::Outline, &hover, cx)
+        .smooth_hover(ButtonLook::Ghost, &hover, cx)
 }
 
 /// The only control that unfolds a stage's details; the rest of the row is not clickable.
@@ -153,7 +153,7 @@ fn disclosure_button<V: 'static>(
         .toggled(open)
         .accessibility_label(format!("{action} details for {stage_title}"))
         .on_click(cx.listener(move |v, _, _, cx| toggle(v, cx)))
-        .smooth_hover(ButtonLook::Outline, &hover, cx)
+        .smooth_hover(ButtonLook::Ghost, &hover, cx)
 }
 
 impl RunView {
@@ -260,17 +260,7 @@ impl RunView {
             };
             let label = label_column()
                 .gap_2()
-                .child(
-                    h_flex()
-                        .size_7()
-                        .flex_none()
-                        .justify_center()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(tile_color.opacity(TILE_BORDER_OPACITY))
-                        .bg(tile_color.opacity(TINT_OPACITY))
-                        .child(icon),
-                )
+                .child(h_flex().size_5().flex_none().justify_center().child(icon))
                 .child(
                     v_flex()
                         .flex_1()

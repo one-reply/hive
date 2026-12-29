@@ -64,6 +64,12 @@ impl DiffPanel {
             return;
         }
         self.synced_generation = Some(review.generation);
+        self.summary = toolbar::summary(
+            review
+                .blocks
+                .values()
+                .map(|block| (block.entry.request.path.as_str(), block.entry.stats)),
+        );
         let files = review
             .order
             .iter()

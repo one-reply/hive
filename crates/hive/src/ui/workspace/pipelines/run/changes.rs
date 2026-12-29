@@ -95,8 +95,6 @@ impl RunView {
                         .gap_2()
                         .mt_2()
                         .py_2()
-                        .border_b_1()
-                        .border_color(cx.theme().border)
                         .child(
                             Icon::new(Lucide::Folder)
                                 .size_4()
@@ -179,7 +177,7 @@ impl RunView {
             .px_2()
             .gap_2()
             .cursor_pointer()
-            .hover_bg(&hover, cx.theme().background, cx.theme().muted)
+            .hover_bg(&hover, cx.theme().background, cx.theme().list_hover)
             .child(
                 Icon::new(Lucide::FileCode)
                     .size_4()

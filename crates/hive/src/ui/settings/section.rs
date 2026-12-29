@@ -2,15 +2,12 @@
 //! rows sit on a card, divided by hairlines.
 
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-/// How strongly a card's border shows. The border, not the fill, keeps a card visible: some
-/// palettes give `group_box` almost the page's own color.
-const CARD_BORDER_OPACITY: f32 = 0.7;
-const CARD_RADIUS: Pixels = px(10.);
-/// Rows of one card are divided more quietly than the card is outlined.
+const CARD_RADIUS: Pixels = px(12.);
 const DIVIDER_OPACITY: f32 = 0.55;
 /// Below this width a row's control moves under its title instead of squeezing it.
 const ROW_TITLE_MIN_WIDTH: Rems = rems(12.);
@@ -45,6 +42,11 @@ impl Item {
     }
 }
 
+/// The same caption also appears on palette swatches under their hover tint.
+pub(super) fn caption_color(theme: &Theme) -> Hsla {
+    crate::ui::theme::readable(theme.muted_foreground, theme.group_box.blend(theme.button))
+}
+
 /// A name with a muted line under it; an empty description leaves the line out.
 pub(super) fn label(
     title: impl Into<SharedString>,
@@ -60,7 +62,7 @@ pub(super) fn label(
             label.child(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(caption_color(cx.theme()))
                     .child(description),
             )
         })
@@ -82,16 +84,16 @@ pub(super) fn row(label: Div, control: impl IntoElement) -> Div {
         .justify_between()
         .items_center()
         .gap_x_6()
-        .gap_y_3()
+        .gap_y_2()
         .px_4()
-        .py_3()
+        .py_2p5()
         .child(label.flex_1().min_w(ROW_TITLE_MIN_WIDTH))
         .child(div().flex_none().max_w_full().child(control))
 }
 
 /// A setting whose content needs the card's whole width, under its label.
 pub(super) fn stacked(label: Div, content: impl IntoElement) -> Div {
-    v_flex().gap_3().px_4().py_3().child(label).child(content)
+    v_flex().gap_1p5().px_4().py_2().child(label).child(content)
 }
 
 /// The title and description at the top of a page, with the page's own actions beside them.
@@ -112,13 +114,13 @@ pub(super) fn page_header(
                 .child(
                     div()
                         .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_weight(FontWeight::MEDIUM)
                         .child(title.into()),
                 )
                 .child(
                     div()
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(caption_color(cx.theme()))
                         .child(description.into()),
                 ),
         )
@@ -179,10 +181,7 @@ impl Section {
 impl RenderOnce for Section {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, divider) = (
-            theme.muted_foreground,
-            theme.border.opacity(DIVIDER_OPACITY),
-        );
+        let (muted, divider) = (caption_color(theme), theme.border.opacity(DIVIDER_OPACITY));
         let has_header = self.title.is_some() || !self.actions.is_empty();
         let header = has_header.then(|| {
             h_flex()
@@ -195,12 +194,7 @@ impl RenderOnce for Section {
                         .gap_0p5()
                         .min_w_0()
                         .when_some(self.title, |title, text| {
-                            title.child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(text),
-                            )
+                            title.child(div().text_sm().font_weight(FontWeight::MEDIUM).child(text))
                         })
                         .when_some(self.description, |title, text| {
                             title.child(div().text_xs().text_color(muted).child(text))
@@ -217,8 +211,6 @@ impl RenderOnce for Section {
         let card = v_flex()
             .w_full()
             .rounded(CARD_RADIUS)
-            .border_1()
-            .border_color(theme.border.opacity(CARD_BORDER_OPACITY))
             .bg(theme.group_box)
             .children(self.rows.into_iter().enumerate().map(|(ix, row)| {
                 div()
@@ -237,20 +229,36 @@ impl RenderOnce for Section {
 
 #[cfg(test)]
 mod tests {
-    use super::CARD_BORDER_OPACITY;
     use crate::ui::theme::catalog::{contrast, resolved};
 
     #[test]
     fn cards_stand_out_from_the_page_in_every_palette() {
         for (name, theme) in resolved() {
-            let edge = theme
-                .group_box
-                .blend(theme.border.opacity(CARD_BORDER_OPACITY));
-            assert!(contrast(edge, theme.background) >= 1.1, "{name}: card edge");
             assert!(
                 contrast(theme.group_box, theme.background) >= 1.05,
                 "{name}: card fill"
             );
+            let divider = theme
+                .group_box
+                .blend(theme.border.opacity(super::DIVIDER_OPACITY));
+            assert!(
+                contrast(divider, theme.group_box) >= 1.05,
+                "{name}: row divider"
+            );
+        }
+    }
+
+    #[test]
+    fn captions_are_readable_on_the_page_card_and_hovered_swatch() {
+        for (name, theme) in resolved() {
+            let ink = super::caption_color(&theme);
+            for background in [
+                theme.background,
+                theme.group_box,
+                theme.group_box.blend(theme.button),
+            ] {
+                assert!(contrast(background, background.blend(ink)) >= 4.5, "{name}");
+            }
         }
     }
 }

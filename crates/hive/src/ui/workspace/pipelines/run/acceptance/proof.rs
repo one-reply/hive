@@ -109,7 +109,7 @@ pub(super) fn criterion_card(
     actions: Option<Div>,
     cx: &App,
 ) -> Div {
-    let color = proof.standing.color(cx);
+    let color = theme::readable(proof.standing.color(cx), cx.theme().secondary);
     let mut body = v_flex().flex_1().min_w_0().gap_1().child(
         h_flex()
             .items_start()
@@ -133,14 +133,15 @@ pub(super) fn criterion_card(
             ),
     );
     if lane.is_some() || proof.by.is_some() || proof.detail.is_some() {
-        let mut evidence = h_flex().items_start().gap_1p5().text_xs();
+        let mut evidence = h_flex().flex_wrap().items_start().gap_1p5().text_xs();
         if let Some(lane) = lane {
             evidence = evidence.child(
                 div()
-                    .flex_none()
+                    .max_w_full()
+                    .truncate()
                     .px_1p5()
                     .rounded_sm()
-                    .bg(cx.theme().muted)
+                    .bg(cx.theme().button)
                     .text_color(cx.theme().muted_foreground)
                     .child(lane.to_owned()),
             );
@@ -148,25 +149,22 @@ pub(super) fn criterion_card(
         if let Some(by) = proof.by {
             evidence = evidence.child(
                 div()
-                    .flex_none()
+                    .max_w_full()
                     .font_weight(FontWeight::MEDIUM)
                     .child(by.to_owned()),
             );
         }
         if let Some(detail) = proof.detail {
-            evidence = evidence.child(subtle(detail.to_owned(), cx).flex_1().min_w_0());
+            evidence = evidence.child(subtle(detail.to_owned(), cx).flex_1().min_w(relative(0.5)));
         }
         body = body.child(evidence);
     }
-    h_flex()
+    card(cx)
+        .flex_row()
         .items_start()
         .gap_2p5()
         .px_3()
         .py_2()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded_md()
-        .bg(cx.theme().sidebar)
         .child(
             Icon::new(proof.icon)
                 .flex_none()

@@ -33,7 +33,7 @@ pub(super) fn draft_row(
     on_activate(row_frame(id.into(), face, None, cx), cx, |p, w, cx| {
         p.show_draft(w, cx)
     })
-    .hover_bg(&hover, cx.theme().background, cx.theme().muted)
+    .hover_bg(&hover, cx.theme().background, cx.theme().list_hover)
     .into_any_element()
 }
 

@@ -572,8 +572,7 @@ where
                             this.bg(bg)
                                 .text_color(fg)
                                 .when(self.state.disabled, |this| this.opacity(0.5))
-                                .border_color(cx.theme().input)
-                                .rounded(cx.theme().radius)
+                                .rounded(cx.theme().radius_lg)
                         })
                         .input_size(self.state.size)
                         .input_text_size(self.state.size)
@@ -768,7 +767,7 @@ where
         self
     }
 
-    /// Control whether the trigger shows a border and background (`true` by default).
+    /// Control whether the trigger shows its background and focus border (`true` by default).
     pub fn appearance(mut self, appearance: bool) -> Self {
         self.options.appearance = appearance;
         self

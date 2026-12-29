@@ -68,8 +68,9 @@ impl AppState {
         let agents = cx.new(|cx| Agents::new(endpoint, cx));
         let pipelines =
             cx.new(|cx| crate::state::pipelines::Pipelines::new(store.clone(), &agents, cx));
-        let attention = cx
-            .new(|cx| crate::state::attention_queue::AttentionQueue::new(&agents, &pipelines, cx));
+        let attention = cx.new(|cx| {
+            crate::state::attention_queue::AttentionQueue::new(&agents, &pipelines, &projects, cx)
+        });
         // The Dock icon says how many wait while Hive is behind other windows.
         let dock_badge = cx.observe(&attention, |queue, cx| {
             crate::notify::set_dock_badge(queue.read(cx).count())

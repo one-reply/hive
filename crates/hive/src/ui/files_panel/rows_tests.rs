@@ -21,6 +21,18 @@ const FILES: usize = 3;
 /// One frame of a 60 Hz display.
 const FRAME: Duration = Duration::from_micros(16_667);
 
+#[gpui::test]
+fn the_selected_row_stays_distinct_from_hover(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        let (idle, hover) = super::row::row_fills(false, cx);
+        let (selected, selected_hover) = super::row::row_fills(true, cx);
+        assert_ne!(idle, hover);
+        assert_ne!(hover, selected);
+        assert_eq!(selected, selected_hover);
+    });
+}
+
 fn folder(index: usize) -> PathBuf {
     format!("module_{index}").into()
 }
@@ -307,6 +319,49 @@ impl Drop for TemporaryWorktree {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[gpui::test]
+fn dropping_on_content_moves_to_the_root_but_clicking_switches_modes(cx: &mut TestAppContext) {
+    let worktree = TemporaryWorktree::new();
+    std::fs::create_dir(worktree.0.join("src")).unwrap();
+    std::fs::write(worktree.0.join("src/example.rs"), "example").unwrap();
+    let target = Target {
+        host: Host::Local,
+        project: worktree.0.clone(),
+        path: worktree.0.clone(),
+    };
+    cx.update(gpui_kit::init);
+    let files = cx.new(|cx| Files::worktree_for_test(target, cx));
+    files.update(cx, |files, cx| files.expand("src".into(), cx));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let panel = cx.new(|cx| FilesPanel::new(files.clone(), window, cx));
+        Root::new(panel, window, cx)
+    });
+    cx.simulate_resize(size(px(hive_core::settings::GIT_PANEL_WIDTH_MIN), px(600.)));
+    frame(cx);
+
+    let from = cx.debug_bounds("files-row-1").expect("example.rs").center();
+    let modes = cx.debug_bounds("files-search-mode").unwrap();
+    let content = point(modes.left() + modes.size.width * 0.75, modes.center().y);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    for at in [from + point(px(12.), px(0.)), content] {
+        cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    }
+    cx.simulate_mouse_up(content, MouseButton::Left, Modifiers::default());
+    frame(cx);
+    assert!(worktree.0.join("example.rs").is_file());
+    assert_eq!(
+        files.read_with(cx, |f, _| f.search_mode()),
+        super::SearchMode::Names
+    );
+
+    cx.simulate_click(content, Modifiers::default());
+    frame(cx);
+    assert_eq!(
+        files.read_with(cx, |f, _| f.search_mode()),
+        super::SearchMode::Content
+    );
 }
 
 #[gpui::test]

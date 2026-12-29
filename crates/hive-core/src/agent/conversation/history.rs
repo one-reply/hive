@@ -4,7 +4,8 @@
 //! Claude Code keeps one transcript per conversation in `<config>/projects/<encoded cwd>/`; the
 //! title lines it appends (`custom-title`, `ai-title`, `last-prompt`) sit near the end of the
 //! file, so only a bounded tail of each transcript is read. Codex threads come from the same
-//! rollouts and acceptance rules as [`super::discover`].
+//! rollouts and acceptance rules as [`super::discover`]. Antigravity CLI conversations come from
+//! `~/.gemini/antigravity-cli`'s metadata cache, prompt history, and title annotations.
 use super::{claude_config_directory, read_tail};
 use crate::agent::{AgentKind, launch::ResumeSession};
 use serde::{Deserialize, Serialize};
@@ -70,8 +71,8 @@ impl Conversation {
     }
 }
 
-/// Blocking: Claude Code and Codex conversations started in `directory`, newest first.
-/// A missing or unreadable store contributes nothing.
+/// Blocking: Claude Code, Codex and Antigravity conversations started in `directory`, newest
+/// first. A missing or unreadable store contributes nothing.
 pub fn list(directory: &Path) -> Vec<Conversation> {
     let claude = claude_config_directory()
         .map(|config| claude_conversations(&config.join("projects"), directory))
@@ -79,7 +80,10 @@ pub fn list(directory: &Path) -> Vec<Conversation> {
     let codex = super::codex::home()
         .map(|home| super::codex::history::conversations(&home, directory))
         .unwrap_or_default();
-    merge(claude.into_iter().chain(codex))
+    let antigravity = super::antigravity::home()
+        .map(|home| super::antigravity::conversations(&home, directory))
+        .unwrap_or_default();
+    merge(claude.into_iter().chain(codex).chain(antigravity))
 }
 
 /// One entry per conversation, the newest write winning, newest first.

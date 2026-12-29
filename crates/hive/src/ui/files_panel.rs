@@ -301,15 +301,6 @@ impl Render for FilesPanel {
         let state = files.read(cx);
         let tree = self.tree.clone();
         let target = state.target().cloned();
-        let title = target
-            .as_ref()
-            .and_then(|t| t.path.file_name())
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "Files".into());
-        let full_path = target
-            .as_ref()
-            .map(|t| t.path.display().to_string())
-            .unwrap_or_default();
         let settings = state.settings.clone();
         let content_mode = state.search_mode() == SearchMode::Content;
         let picker = state.destination_for().is_some();
@@ -332,8 +323,28 @@ impl Render for FilesPanel {
         let root_paste = panel.clone();
         let root_target = target.clone();
         let refresh_hover = Hover::new("files-refresh", window, cx);
-        let follow_hover = Hover::new("files-follow-agent", window, cx);
+
         let following = self.files.read(cx).follows_agent();
+        let follow = h_flex()
+            .flex_none()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(gpui_kit::component::Icon::new(Lucide::Bot).small())
+            .child(div().flex_1().child("Follow agent edits"))
+            .child(
+                gpui_kit::component::switch::Switch::new("files-follow-agent")
+                    .accessibility_label("Follow agent edits")
+                    .small()
+                    .checked(following)
+                    .disabled(!available)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.files
+                            .update(cx, |files, cx| files.toggle_follow_agent(cx));
+                    })),
+            );
         let mut body = v_flex()
             .key_context("FilesPanel")
             .size_full()
@@ -382,29 +393,24 @@ impl Render for FilesPanel {
             }))
             .child(
                 h_flex()
-                    .px_2()
-                    .py_1()
+                    .pr_2()
                     .gap_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .id("files-root-label")
+                        h_flex()
+                            .id("files-root-drop")
+                            .p_2()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .text_size(rems(LABEL_SIZE / 16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(full_path.clone()).build(window, cx)
-                            })
+                            .self_stretch()
                             .can_drop(move |value, _, _| {
                                 pasting::accepts_drop(value, root_target.as_ref(), Path::new(""))
                             })
                             .drag_over::<moving::DraggedFiles>(|style, _, _, cx| {
                                 style.bg(cx.theme().drop_target)
                             })
-                            .when(local, |label| {
-                                label.drag_over::<ExternalPaths>(|style, _, _, cx| {
+                            .when(local, |area| {
+                                area.drag_over::<ExternalPaths>(|style, _, _, cx| {
                                     style.bg(cx.theme().drop_target)
                                 })
                             })
@@ -418,25 +424,7 @@ impl Render for FilesPanel {
                                     p.paste(PathBuf::new(), paths.paths().to_vec(), window, cx)
                                 })
                             })
-                            .child(title),
-                    )
-                    .child(
-                        Button::new("files-follow-agent")
-                            .small()
-                            .cursor_pointer()
-                            .icon(Lucide::Bot)
-                            .selected(following)
-                            .disabled(!available)
-                            .tooltip(if following {
-                                "Stop following agents"
-                            } else {
-                                "Follow agents: open the files they change"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.files
-                                    .update(cx, |files, cx| files.toggle_follow_agent(cx));
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &follow_hover, cx),
+                            .when(!picker, |area| area.child(self.mode_switch(window, cx))),
                     )
                     .child(
                         Button::new("files-refresh")
@@ -581,7 +569,6 @@ impl Render for FilesPanel {
                             }),
                     ),
             )
-            .when(!picker, |body| body.child(self.mode_switch(cx)))
             .child(self.search_field(available, window, cx))
             .when(content_mode && target.is_some(), |body| {
                 body.child(self.replace_field(available, window, cx))
@@ -613,7 +600,8 @@ impl Render for FilesPanel {
                         }))
                         .smooth_hover(ButtonLook::Ghost, &hover, cx),
                 )
-                .child(self.render_results(cx));
+                .child(self.render_results(cx))
+                .child(follow);
         }
         body = body.children(self.status_notices(truncated, window, cx));
         if let Some(edit) = self.edit.as_ref().filter(|edit| edit.renaming().is_none()) {
@@ -719,6 +707,6 @@ impl Render for FilesPanel {
                         area.into_any_element()
                     }
                 }),
-        )
+        ).child(follow)
     }
 }

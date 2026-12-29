@@ -102,6 +102,7 @@ impl GitPanel {
         };
         h_flex()
             .id(header_id)
+            .w_full()
             .h(GROUP_HEIGHT)
             .flex_none()
             .mt_1()
@@ -120,9 +121,13 @@ impl GitPanel {
             .child(
                 div()
                     .text_size(META_TEXT)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(muted)
-                    .child(label),
+                    .child(if label == "Changes" {
+                        "Unstaged"
+                    } else {
+                        label
+                    }),
             )
             .child(count_tag(files.len()))
             .child(div().flex_1())
@@ -145,19 +150,19 @@ impl GitPanel {
                     ("Stage all", Action::Stage(paths))
                 };
                 row.child(
-                    div().opacity(header_hover.progress()).child(
-                        Button::new(stage_id)
-                            .cursor_pointer()
-                            .xsmall()
-                            .label(text)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                // The header behind would otherwise fold the group.
-                                cx.stop_propagation();
-                                this.git.update(cx, |g, cx| g.perform(action.clone(), cx))
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &stage_hover, cx),
-                    ),
+                    Button::new(stage_id)
+                        .cursor_pointer()
+                        .xsmall()
+                        .icon(if staged { Lucide::Minus } else { Lucide::Plus })
+                        .accessibility_label(text)
+                        .tooltip(text)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // The header behind would otherwise fold the group.
+                            cx.stop_propagation();
+                            this.git.update(cx, |g, cx| g.perform(action.clone(), cx))
+                        }))
+                        .smooth_hover(ButtonLook::Ghost, &stage_hover, cx),
                 )
             })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(label, cx)))
