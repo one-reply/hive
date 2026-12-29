@@ -505,18 +505,32 @@ impl Sidebar {
             window,
             cx,
         );
-        let icon = mix_colors(muted_fg, cx.theme().foreground, lit);
+        let icon_color = mix_colors(muted_fg, cx.theme().foreground, lit);
+        let (icon, pr) = match worktree {
+            Some(worktree) => pull_requests::branch(
+                &project.host,
+                worktree,
+                card.is_selected,
+                icon_color,
+                window,
+                cx,
+            ),
+            None => (
+                Icon::new(Lucide::Folder)
+                    .size(BRANCH_ICON)
+                    .text_color(icon_color)
+                    .into_any_element(),
+                None,
+            ),
+        };
         let title_row = h_flex()
             .gap_2()
             .child(
-                Icon::new(if worktree.is_some() {
-                    Lucide::GitBranch
-                } else {
-                    Lucide::Folder
-                })
-                .size(BRANCH_ICON)
-                .flex_none()
-                .text_color(icon),
+                h_flex()
+                    .size(BRANCH_ICON)
+                    .flex_none()
+                    .justify_center()
+                    .child(icon),
             )
             .child(
                 div()
@@ -546,8 +560,6 @@ impl Sidebar {
         } else {
             CARD_HEIGHT
         };
-        let pr = worktree
-            .and_then(|worktree| self.pr_card(project, worktree, card.is_selected, window, cx));
         let height = header_height
             + card.agents.height
             + if pr.is_some() {

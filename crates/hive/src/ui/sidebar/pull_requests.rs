@@ -1,6 +1,6 @@
 use super::*;
 use crate::state::pull_requests::{Status, can_connect};
-use crate::ui::{entrance::entering, loading};
+use crate::ui::entrance::entering;
 use gpui_kit::component::Disableable as _;
 use hive_core::git::pull_request::{Provider, PullRequest};
 pub(super) const HEIGHT: Pixels = px(24.);
@@ -26,115 +26,134 @@ fn request_labels(provider: Provider) -> RequestLabels {
     }
 }
 
-fn show_request_row(selected: bool, status: Option<&Status>) -> bool {
-    selected || matches!(status, Some(Status::Ready(snapshot)) if snapshot.request().is_some())
-}
-
-impl Sidebar {
-    /// The PR/MR row of a worktree card. Its controls act only on the `selected` card: on
-    /// another card a click anywhere selects that card first. A request that loads while the
-    /// card shows fades in.
-    pub(super) fn pr_card(
-        &self,
-        project: &Project,
-        worktree: &Worktree,
-        selected: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        let status = AppState::get(cx)
+/// Only an actual request gets a second line. Selection changes the controls,
+/// never the height of this card or the position of the next project.
+pub(super) fn branch(
+    host: &Host,
+    worktree: &Worktree,
+    selected: bool,
+    color: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> (AnyElement, Option<Div>) {
+    if worktree.branch().is_none() {
+        // Detached heads are never polled.
+        return (branch_icon(color), None);
+    }
+    let status =
+        AppState::get(cx)
             .pull_requests
             .read(cx)
-            .status(&project.host, &worktree.path, &worktree.head)
-            .cloned();
-        // Keep links visible across projects. Empty states and connection details belong to the selected checkout.
-        if !show_request_row(selected, status.as_ref()) {
-            return None;
+            .status(host, &worktree.path, &worktree.head);
+    let detail = match status {
+        Some(Status::Ready(snapshot)) => {
+            BranchDetail::ready(snapshot.provider(), snapshot.request().cloned())
         }
-        let slot = row_slot(&project.host, &worktree.path);
-        let shown = entering(slot.clone(), status.is_some(), window, cx);
-        Some(
-            div()
-                .opacity(shown)
-                .child(pr_row(
-                    project, worktree, status, slot, selected, window, cx,
-                ))
-                .into_any_element(),
-        )
-    }
+        Some(failure @ Status::Unavailable { message, .. }) => BranchDetail::Unavailable {
+            message: message.clone(),
+            connect: can_connect(host, failure).is_some(),
+        },
+        None => BranchDetail::Info("Loading PR/MR…"),
+    };
+    let (icon, row) = detail.render(selected, color, host, &worktree.path, window, cx);
+    let shown = entering(row_slot(host, &worktree.path), row.is_some(), window, cx);
+    (icon, row.map(|row| row.opacity(shown)))
 }
 
-/// The state slot of a worktree's PR row: the same path on two hosts is two worktrees.
-fn row_slot(host: &hive_core::host::Host, path: &Path) -> SharedString {
+/// The same path on two hosts is two worktrees.
+fn row_slot(host: &Host, path: &Path) -> SharedString {
     format!("pr-row:{host:?}:{}", path.display()).into()
 }
 
-fn pr_row(
-    project: &Project,
-    worktree: &Worktree,
-    status: Option<Status>,
-    slot: SharedString,
-    selected: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let can_connect = status
-        .as_ref()
-        .and_then(|status| can_connect(&project.host, status))
-        .is_some();
-    match status {
-        Some(Status::Ready(snapshot)) => {
-            let labels = request_labels(snapshot.provider());
-            match snapshot.request() {
-                Some(pr) => request_row(
+fn branch_icon(color: Hsla) -> AnyElement {
+    Icon::new(Lucide::GitBranch)
+        .size(BRANCH_ICON)
+        .text_color(color)
+        .into_any_element()
+}
+
+enum BranchDetail {
+    Request(Provider, PullRequest),
+    Info(&'static str),
+    Unavailable { message: String, connect: bool },
+}
+
+impl BranchDetail {
+    fn ready(provider: Provider, request: Option<PullRequest>) -> Self {
+        match request {
+            Some(request) => Self::Request(provider, request),
+            None => Self::Info(request_labels(provider).empty),
+        }
+    }
+
+    fn render(
+        &self,
+        selected: bool,
+        color: Hsla,
+        host: &Host,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (AnyElement, Option<Div>) {
+        let branch = branch_icon(color);
+        let warning = || Icon::new(Lucide::CircleAlert).text_color(cx.theme().warning);
+        let (icon, hint): (_, SharedString) = match self {
+            Self::Request(provider, pr) => {
+                let row = request_row(
                     pr,
-                    &labels,
-                    &project.host,
-                    &worktree.path,
+                    &request_labels(*provider),
+                    host,
+                    path,
                     selected,
                     window,
                     cx,
-                )
-                .into_any_element(),
-                None => row(cx).child(labels.empty).into_any_element(),
+                );
+                return (branch, Some(row));
             }
-        }
-        Some(Status::Unavailable { message: error, .. }) => {
-            if !(can_connect && selected) {
-                return row(cx)
-                    .child(
-                        div()
-                            .id("pr-unavailable-detail")
-                            .child("PR/MR unavailable")
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(error.clone())
-                                    .build(window, cx)
-                            }),
-                    )
-                    .into_any_element();
+            _ if !selected => return (branch, None),
+            Self::Info(message) => (branch, (*message).into()),
+            Self::Unavailable {
+                message,
+                connect: false,
+            } => (
+                warning().size(BRANCH_ICON).into_any_element(),
+                format!("PR/MR unavailable\n{message}").into(),
+            ),
+            Self::Unavailable {
+                message,
+                connect: true,
+            } => {
+                let button = Button::new("pr-unavailable")
+                    .cursor_pointer()
+                    .xsmall()
+                    .icon(warning())
+                    .accessibility_label("PR/MR unavailable. Open Git settings")
+                    .tooltip(format!(
+                        "{message}\nOpen Git settings to connect your account."
+                    ))
+                    .on_click(|_, _, cx| {
+                        cx.stop_propagation();
+                        crate::ui::settings::open_git(cx);
+                    });
+                let hover = request_hover(host, path, window, cx);
+                return (
+                    button
+                        .smooth_hover(ButtonLook::Ghost, &hover, cx)
+                        .flex_none()
+                        .into_any_element(),
+                    None,
+                );
             }
-            let hover = request_hover(&project.host, &worktree.path, window, cx);
-            row(cx)
-                .child(
-                    Button::new("pr-unavailable")
-                        .cursor_pointer()
-                        .xsmall()
-                        .label("PR/MR unavailable")
-                        .tooltip(format!(
-                            "{error}\nOpen Git settings to connect your account."
-                        ))
-                        .on_click(|_, _, cx| {
-                            cx.stop_propagation();
-                            crate::ui::settings::open_git(cx);
-                        })
-                        .smooth_hover(ButtonLook::Ghost, &hover, cx),
-                )
-                .into_any_element()
-        }
-        None => row(cx)
-            .opacity(loading::placeholder(slot, window, cx))
-            .child("Loading PR/MR…")
-            .into_any_element(),
+        };
+        let icon = div()
+            .id("branch-status")
+            .aria_label(hint.clone())
+            .child(icon)
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+            })
+            .into_any_element();
+        (icon, None)
     }
 }
 
@@ -239,7 +258,7 @@ fn passive_label(text: impl Into<SharedString>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Provider, PullRequest, hover_slot, request_labels, request_row, row_slot};
+    use super::{BranchDetail, Provider, PullRequest, hover_slot, request_labels, row_slot};
     use gpui_kit as gpui;
     use gpui_kit::prelude::*;
     use gpui_kit::{Context, Modifiers, Render, TestAppContext, Window, div, px};
@@ -267,18 +286,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_the_selected_worktree_shows_loading_and_connection_details() {
-        let failure = super::Status::Unavailable {
-            authentication: None,
-            message: "no remote".into(),
-        };
-        for status in [None, Some(&failure)] {
-            assert!(super::show_request_row(true, status));
-            assert!(!super::show_request_row(false, status));
-        }
-    }
-
     const REQUEST_URL: &str = "https://github.com/one-reply/hive/pull/121";
     const CHECK_URL: &str = "https://github.com/one-reply/hive/actions/runs/7";
 
@@ -301,33 +308,83 @@ mod tests {
 
     /// A worktree card that, like the sidebar's, selects itself on a click.
     struct Card {
-        request: PullRequest,
+        detail: BranchDetail,
         selected: bool,
         selections: usize,
     }
 
     impl Render for Card {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let labels = request_labels(Provider::GitHub);
-            let row = request_row(
-                &self.request,
-                &labels,
+            let (icon, row) = self.detail.render(
+                self.selected,
+                gpui::white(),
                 &Host::Local,
                 Path::new("/project"),
-                self.selected,
                 window,
                 cx,
             );
-            div()
+            let card = gpui::component::v_flex()
                 .id("card")
                 .w(px(300.))
-                .h(px(100.))
-                .child(row)
+                .debug_selector(|| "worktree".into())
+                .child(
+                    gpui::component::h_flex().h(super::CARD_HEIGHT).child(
+                        gpui::component::h_flex()
+                            .size(super::BRANCH_ICON)
+                            .flex_none()
+                            .justify_center()
+                            .debug_selector(|| "branch-icon".into())
+                            .child(icon),
+                    ),
+                )
+                .children(row)
                 .on_click(cx.listener(|card, _, _, cx| {
                     card.selections += 1;
                     card.selected = true;
                     cx.notify();
-                }))
+                }));
+            div().child(card)
+        }
+    }
+
+    #[gpui::test]
+    fn only_a_real_request_takes_a_second_line_on_selection(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (card, cx) = cx.add_window_view(|_, _| Card {
+            detail: BranchDetail::Info("Loading PR/MR…"),
+            selected: false,
+            selections: 0,
+        });
+        for detail in [
+            BranchDetail::Info("Loading PR/MR…"),
+            BranchDetail::ready(Provider::GitHub, None),
+            BranchDetail::ready(Provider::GitLab, None),
+            BranchDetail::Unavailable {
+                message: "no remote".into(),
+                connect: false,
+            },
+            BranchDetail::Unavailable {
+                message: "sign in".into(),
+                connect: true,
+            },
+        ] {
+            card.update(cx, |card, cx| {
+                card.detail = detail;
+                card.selected = false;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                window.activate_window();
+                window.draw(cx).clear(cx);
+            });
+            let before = cx.debug_bounds("worktree").unwrap();
+            assert_eq!(before.size.height, super::CARD_HEIGHT);
+            let icon = cx.debug_bounds("branch-icon").unwrap();
+            cx.simulate_click(icon.center(), Modifiers::default());
+            cx.run_until_parked();
+            cx.read(|cx| assert!(card.read(cx).selected));
+            assert_eq!(before, cx.debug_bounds("worktree").unwrap());
+            assert_eq!(icon, cx.debug_bounds("branch-icon").unwrap());
         }
     }
 
@@ -342,7 +399,7 @@ mod tests {
         }))
         .unwrap();
         let (card, cx) = cx.add_window_view(|_, _| Card {
-            request,
+            detail: BranchDetail::ready(Provider::GitHub, Some(request)),
             selected: false,
             selections: 0,
         });
@@ -358,6 +415,10 @@ mod tests {
                     window.activate_window();
                     window.draw(cx).clear(cx);
                 });
+                assert_eq!(
+                    cx.debug_bounds("worktree").unwrap().size.height,
+                    super::CARD_HEIGHT + super::HEIGHT
+                );
                 let bounds = cx.debug_bounds(selector).unwrap();
                 cx.simulate_click(bounds.center(), Modifiers::default());
                 cx.run_until_parked();
