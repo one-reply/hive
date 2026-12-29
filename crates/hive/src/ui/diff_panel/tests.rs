@@ -42,6 +42,116 @@ fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+fn open_panel(
+    request: DiffRequest,
+    cx: &mut TestAppContext,
+) -> (Entity<DiffPanel>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let store = cx.new(|cx| {
+        Store::new(
+            Err(StateError::Io {
+                operation: "test",
+                path: request.target.path.clone(),
+                source: std::io::Error::other("read only"),
+            }),
+            Access::Held,
+            cx,
+        )
+    });
+    let projects = cx.new(|cx| Projects::new(&store, cx));
+    let git = cx.new(|cx| Git::new(projects, cx));
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let dock = cx.new(|cx| DockArea::new("test-review", None, window, cx));
+        WindowHost(cx.new(|cx| DiffPanel::over(request, dock.downgrade(), git, store, window, cx)))
+    });
+    let panel = host.read_with(cx, |w, _| w.0.clone());
+    (panel, cx)
+}
+
+#[gpui::test]
+fn returning_to_a_review_restores_the_unfinished_note_and_its_original_line(
+    cx: &mut TestAppContext,
+) {
+    use crate::{state::agents::Agents, ui::destructive::testing::press};
+    use gpui_kit::Focusable as _;
+    use gpui_kit::component::dock::BasePanel;
+    use hive_core::git::review_notes::Line;
+    let fixture =
+        Fixture(std::env::temp_dir().join(format!("hive-inline-note-{}", std::process::id())));
+    testing::init(&fixture.0);
+    testing::run(&fixture.0, &["commit", "-qm", "base", "--allow-empty"]);
+    fs::write(fixture.0.join("route.rs"), "first\nsecond\n").unwrap();
+    let target = Target {
+        host: Host::Local,
+        project: fixture.0.clone(),
+        path: fixture.0.clone(),
+    };
+    let request = DiffRequest {
+        target: target.clone(),
+        path: "route.rs".into(),
+        old_path: None,
+        source: DiffSource::Untracked,
+        whole_file_only: false,
+    };
+    let range = DiffLineRange::new(request.block_key(), DiffSide::Modified, 2, 2);
+    let (panel, cx) = open_panel(request, cx);
+    let agents = cx.new(|cx| Agents::new(None, cx));
+    panel.update_in(cx, |p, window, cx| p.set_active(true, window, cx));
+    draw(cx);
+    panel.update_in(cx, |p, window, cx| {
+        p.add_note(range.clone(), agents.clone(), window, cx)
+    });
+    draw(cx);
+    panel.update_in(cx, |p, window, cx| {
+        assert!(p.focus.is_focused(window), "new note did not acquire focus");
+        assert!(
+            !p.display.read(cx).focus_handle(cx).is_focused(window),
+            "diff kept focus"
+        );
+    });
+    cx.simulate_input("Check ascent");
+    panel.update_in(cx, |p, window, cx| {
+        assert!(p.composer.is_some());
+        p.set_active(false, window, cx);
+        window.blur(cx);
+        p.store.update(cx, |s, cx| s.set_diff_split(true, cx));
+    });
+    draw(cx);
+    panel.update_in(cx, |p, window, cx| p.set_active(true, window, cx));
+    draw(cx);
+    panel.update_in(cx, |p, window, cx| {
+        assert!(
+            p.focus.is_focused(window),
+            "returning did not restore focus"
+        );
+        assert!(
+            !p.display.read(cx).focus_handle(cx).is_focused(window),
+            "diff took focus"
+        );
+    });
+    cx.simulate_input(" and descent");
+    draw(cx);
+    press("cmd-enter", cx);
+    panel.read_with(cx, |p, cx| {
+        assert!(p.composer.is_none());
+        let notes = p.git.read(cx).notes(&target);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].text, "Check ascent and descent");
+        assert_eq!(notes[0].path, "route.rs");
+        assert_eq!(notes[0].source, DiffSource::Untracked);
+        assert_eq!(notes[0].start, Line::Modified(2));
+    });
+    panel.update_in(cx, |p, window, cx| p.add_note(range, agents, window, cx));
+    draw(cx);
+    cx.simulate_input("Keep this draft on close");
+    panel.update_in(cx, |p, window, cx| p.on_removed(window, cx));
+    panel.read_with(cx, |p, cx| {
+        let notes = p.git.read(cx).notes(&target);
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[1].text, "Keep this draft on close");
+    });
+}
+
 #[gpui::test]
 fn loading_a_neighbor_preserves_a_code_selection_until_its_own_patch_changes(
     cx: &mut TestAppContext,
@@ -92,27 +202,7 @@ fn the_shared_view_loads_visible_files_and_a_manual_scroll_cancels_the_sidebar_t
         source: DiffSource::Untracked,
         whole_file_only: false,
     };
-    cx.update(gpui_kit::init);
-    let store = cx.new(|cx| {
-        Store::new(
-            Err(StateError::Io {
-                operation: "test",
-                path: fixture.0.clone(),
-                source: std::io::Error::other("read only"),
-            }),
-            Access::Held,
-            cx,
-        )
-    });
-    let projects = cx.new(|cx| Projects::new(&store, cx));
-    let git = cx.new(|cx| Git::new(projects, cx));
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let dock = cx.new(|cx| DockArea::new("test-review", None, window, cx));
-        WindowHost(
-            cx.new(|cx| DiffPanel::over(request(0), dock.downgrade(), git, store, window, cx)),
-        )
-    });
-    let panel = host.read_with(cx, |w, _| w.0.clone());
+    let (panel, cx) = open_panel(request(0), cx);
     let review = panel.read_with(cx, |p, _| p.review.clone());
     review.update(cx, |r, cx| r.set_active(true, cx));
     draw(cx);
@@ -203,27 +293,8 @@ fn image_changes_render_in_split_and_unified_modes_and_collapse_cleanly(cx: &mut
         whole_file_only: false,
     };
 
-    cx.update(gpui_kit::init);
-    let store = cx.new(|cx| {
-        Store::new(
-            Err(StateError::Io {
-                operation: "test",
-                path: fixture.0.clone(),
-                source: std::io::Error::other("read only"),
-            }),
-            Access::Held,
-            cx,
-        )
-    });
-    let projects = cx.new(|cx| Projects::new(&store, cx));
-    let git = cx.new(|cx| Git::new(projects, cx));
-    let (host, cx) = cx.add_window_view(|window, cx| {
-        let dock = cx.new(|cx| DockArea::new("test-img-review", None, window, cx));
-        WindowHost(
-            cx.new(|cx| DiffPanel::over(request, dock.downgrade(), git, store.clone(), window, cx)),
-        )
-    });
-    let panel = host.read_with(cx, |w, _| w.0.clone());
+    let (panel, cx) = open_panel(request, cx);
+    let store = panel.read_with(cx, |p, _| p.store.clone());
     let review = panel.read_with(cx, |p, _| p.review.clone());
     review.update(cx, |r, cx| r.set_active(true, cx));
     draw(cx);
@@ -285,4 +356,60 @@ fn image_changes_render_in_split_and_unified_modes_and_collapse_cleanly(cx: &mut
     review.update(cx, |r, cx| r.close(cx));
     draw(cx);
     review.read_with(cx, |r, _| assert!(r.blocks.is_empty()));
+}
+
+#[gpui::test]
+fn the_second_hunk_header_stages_only_its_patch_and_can_unstage_it(cx: &mut TestAppContext) {
+    use gpui_kit::Modifiers;
+    let fixture =
+        Fixture(std::env::temp_dir().join(format!("hive-hunk-button-{}", std::process::id())));
+    testing::init(&fixture.0);
+    let path = "висота.txt";
+    let original = (1..=16).map(|n| format!("рядок {n}\n")).collect::<String>();
+    fs::write(fixture.0.join(path), &original).unwrap();
+    testing::run(&fixture.0, &["add", path]);
+    testing::run(&fixture.0, &["commit", "-qm", "base"]);
+    let last = original.replace("рядок 16", "спуск");
+    let working = last.replace("рядок 1\n", "підйом\n");
+    fs::write(fixture.0.join(path), &working).unwrap();
+    let mut request = DiffRequest {
+        target: Target {
+            host: Host::Local,
+            project: fixture.0.clone(),
+            path: fixture.0.clone(),
+        },
+        path: path.into(),
+        old_path: None,
+        source: DiffSource::WorkingTree,
+        whole_file_only: false,
+    };
+    let (panel, cx) = open_panel(request.clone(), cx);
+    let review = panel.read_with(cx, |p, _| p.review.clone());
+    review.update(cx, |r, cx| r.set_active(true, cx));
+    draw(cx);
+    panel.update(cx, |panel, cx| {
+        panel.reveal = None;
+        panel.display.read(cx).list().scroll_to_end();
+        cx.notify();
+    });
+    let click = |selector, cx: &mut VisualTestContext| {
+        draw(cx);
+        let point = cx
+            .debug_bounds(selector)
+            .expect("visible hunk toggle")
+            .center();
+        cx.simulate_click(point, Modifiers::default());
+        draw(cx);
+    };
+    click("toggle-hunk-false-1", cx);
+    let index = || testing::run(&fixture.0, &["show", ":висота.txt"]);
+    assert_eq!(index(), last.trim_end());
+    request.source = DiffSource::Staged;
+    panel.update(cx, |p, cx| p.reveal(request, cx));
+    draw(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    draw(cx);
+    click("toggle-hunk-true-0", cx);
+    assert_eq!(index(), original.trim_end());
+    assert_eq!(fs::read_to_string(fixture.0.join(path)).unwrap(), working);
 }

@@ -84,6 +84,35 @@ fn open<'a>(
     (git, panel, cx)
 }
 
+#[gpui::test]
+fn all_three_sections_fit_the_narrow_sidebar_with_a_change_count(cx: &mut TestAppContext) {
+    use gpui_kit::{Context, IntoElement, Render, Styled as _, Window, px};
+    struct NarrowTabs(Entity<GitPanel>);
+    impl Render for NarrowTabs {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let width = px(280.);
+            self.0.update(cx, |panel, cx| {
+                panel
+                    .tabs(super::Section::Changes, 125, window, cx)
+                    .w(width)
+                    .on_children_prepainted(move |bounds, _, _| {
+                        assert_eq!(bounds.len(), 3);
+                        assert!(
+                            bounds.iter().all(|tab| tab.top() == bounds[0].top()),
+                            "{bounds:?}"
+                        );
+                        assert!(bounds[2].right() <= width, "{bounds:?}");
+                    })
+            })
+        }
+    }
+    let (_, panel, cx) = open(None, cx);
+    cx.update(|window, cx| {
+        window.replace_root(cx, |_, _| NarrowTabs(panel));
+        window.draw(cx).clear(cx);
+    });
+}
+
 /// Makes `target` the worktree `git` shows, as following the project selection does.
 fn show(git: &Entity<Git>, target: &Target, cx: &mut VisualTestContext) {
     git.update(cx, |git, cx| {

@@ -16,22 +16,24 @@ use crate::{
         workspace::right_sidebar_toggle,
     },
 };
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffLinePosition, DiffMode, DiffSide, DiffState,
-};
+use gpui_kit::component::diff::{Diff, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::dock::{BasePanel, DockArea, DockEvent, Panel, PanelEvent, TabGroup};
 use gpui_kit::component::input::Position;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::agent::reference::{self, CodeReference};
 use hive_core::git::diff::DiffSource;
 use hive_core::git::review_notes::Line;
+use hive_core::settings::FileIcons;
 
 mod blocks;
 mod comments;
 mod image_diff;
+mod toolbar;
 mod viewport;
 use viewport::Reveal;
 
@@ -39,11 +41,14 @@ pub(crate) struct DiffPanel {
     pub review: Entity<GitDiff>,
     /// The shared widget owns row layout, code selection, and scrolling.
     display: Entity<DiffState>,
+    composer: Option<comments::Composer>,
+    focus: FocusHandle,
+    summary: toolbar::Summary,
     synced_generation: Option<u64>,
     git: Entity<Git>,
     store: Entity<Store>,
-    /// `(diff_split, git_panel_open)` as last drawn.
-    drawn_settings: (bool, bool),
+    /// `(diff_split, git_panel_open, file_icons)` as last drawn.
+    drawn_settings: (bool, bool, FileIcons),
     area: WeakEntity<DockArea>,
     group: Option<WeakEntity<TabGroup>>,
     alone: bool,
@@ -84,17 +89,13 @@ impl DiffPanel {
         let focus = display.read(cx).focus_handle(cx);
         let mut reviewed = store.read(cx).state.reviewed.clone();
         let subscriptions = vec![
-            cx.on_focus(&focus, window, |this, _, cx| {
-                if let Some(area) = this.area.upgrade() {
-                    cx.defer(move |cx| area.update(cx, |_, cx| cx.emit(DockEvent::LayoutChanged)));
-                }
-            }),
+            Self::track_focus(&focus, window, cx),
             cx.observe(&review, |this, _, cx| {
                 this.sync_display(cx);
                 cx.notify()
             }),
             cx.observe(&git, |_, _, cx| cx.notify()),
-            // The store saves on every layout and cursor change; the panel draws two settings.
+            // The store saves on every layout and cursor change; only redraw for settings the panel displays.
             cx.observe(&store, move |this, store, cx| {
                 let marks = &store.read(cx).state.reviewed;
                 if *marks != reviewed {
@@ -116,6 +117,9 @@ impl DiffPanel {
             review,
             display,
             synced_generation: None,
+            composer: None,
+            focus,
+            summary: toolbar::Summary::default(),
             git,
             store,
             area,
@@ -127,6 +131,20 @@ impl DiffPanel {
         };
         this.sync_display(cx);
         this
+    }
+
+    fn track_focus(
+        handle: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        let focused = handle.clone();
+        cx.on_focus(handle, window, move |this, _, cx| {
+            this.focus = focused.clone();
+            if let Some(area) = this.area.upgrade() {
+                cx.defer(move |cx| area.update(cx, |_, cx| cx.emit(DockEvent::LayoutChanged)));
+            }
+        })
     }
 
     pub fn set_alone(&mut self, alone: bool, cx: &mut Context<Self>) {
@@ -205,10 +223,13 @@ fn line(side: DiffSide, number: usize) -> Line {
     }
 }
 
-/// The user's side-by-side preference as the widget's mode.
-fn drawn_settings(store: &Entity<Store>, cx: &App) -> (bool, bool) {
+fn drawn_settings(store: &Entity<Store>, cx: &App) -> (bool, bool, FileIcons) {
     let settings = &store.read(cx).state.settings;
-    (settings.diff_split, settings.git_panel_open)
+    (
+        settings.diff_split,
+        settings.git_panel_open,
+        settings.files.icons,
+    )
 }
 
 fn diff_mode(store: &Entity<Store>, cx: &App) -> DiffMode {
@@ -221,8 +242,8 @@ fn diff_mode(store: &Entity<Store>, cx: &App) -> DiffMode {
 
 impl EventEmitter<PanelEvent> for DiffPanel {}
 impl Focusable for DiffPanel {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.display.read(cx).focus_handle(cx)
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 impl BasePanel for DiffPanel {
@@ -250,6 +271,8 @@ impl BasePanel for DiffPanel {
         self.group = Some(group);
     }
     fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.save_note(cx);
+        self.composer = None;
         let id = cx.entity_id();
         self.git.update(cx, |g, _| g.set_diff_visible(id, None));
         self.review.update(cx, |r, cx| r.close(cx));
@@ -287,35 +310,17 @@ impl Panel for DiffPanel {
 }
 impl Render for DiffPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let [prev_hover, next_hover, mode_hover, refresh_hover] =
-            ["diff-prev", "diff-next", "diff-mode", "diff-refresh"]
-                .map(|id| Hover::new(id, window, cx));
-        let notes_hover = Hover::new("review-notes", window, cx);
         let review = self.review.read(cx);
-        let request = review.request.clone();
-        let note_count = self.git.read(cx).notes(&request.target).len();
         let listed = review.listed;
         let empty = review.order.is_empty();
         let error = review.error.clone();
         let display = self.display.clone();
-        let source = match &request.source {
-            DiffSource::WorkingTree | DiffSource::Staged | DiffSource::Untracked => {
-                "Local changes".into()
-            }
-            DiffSource::Commit(oid) => {
-                format!(
-                    "Commit {} · first parent",
-                    oid.chars().take(7).collect::<String>()
-                )
-            }
-            DiffSource::Compare(base) => format!("{base} … HEAD · committed"),
-        };
-        let split = self.store.read(cx).state.settings.diff_split;
         let body_shown = entering("diff-body", empty, window, cx);
         let pan = super::diff_view::pan_handle(&display, window, cx);
         let diff = self.blocks(pan, cx);
         let mut content = v_flex()
             .key_context("DiffPanel")
+            .bg(cx.theme().background)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
                 if matches!(
                     event.keystroke.key.as_str(),
@@ -336,80 +341,21 @@ impl Render for DiffPanel {
                     cx,
                 )
             }))
-            .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(source))
-                    .child(
-                        Button::new("review-notes")
-                            .cursor_pointer()
-                            .small()
-                            .label(format!("Review notes · {note_count}"))
-                            .disabled(note_count == 0)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.review_prompt(window, cx)),
-                            )
-                            .smooth_hover(ButtonLook::Outline, &notes_hover, cx),
-                    )
-                    .child(
-                        Button::new("diff-prev")
-                            .cursor_pointer()
-                            .small()
-                            .label("↑")
-                            .tooltip("Previous hunk")
-                            .on_click(cx.listener(|this, _, _, cx| this.navigate(false, cx)))
-                            .smooth_hover(ButtonLook::Ghost, &prev_hover, cx),
-                    )
-                    .child(
-                        Button::new("diff-next")
-                            .cursor_pointer()
-                            .small()
-                            .label("↓")
-                            .tooltip("Next hunk")
-                            .on_click(cx.listener(|this, _, _, cx| this.navigate(true, cx)))
-                            .smooth_hover(ButtonLook::Ghost, &next_hover, cx),
-                    )
-                    .child(
-                        Button::new("diff-mode")
-                            .cursor_pointer()
-                            .small()
-                            .label(if split { "Split" } else { "Unified" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let split = this.store.read(cx).state.settings.diff_split;
-                                this.store.update(cx, |s, cx| s.set_diff_split(!split, cx));
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &mode_hover, cx),
-                    )
-                    .child(
-                        Button::new("diff-refresh")
-                            .cursor_pointer()
-                            .small()
-                            .label("↻")
-                            .tooltip("Refresh diff")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.review.update(cx, |r, cx| r.reload(cx));
-                            }))
-                            .smooth_hover(ButtonLook::Ghost, &refresh_hover, cx),
-                    ),
-            );
+            .child(self.toolbar(window, cx));
+        let focus = display.read(cx).focus_handle(cx);
         if let Some(error) = error {
-            content = content.child(
-                tab_message::render(error, &self.focus_handle(cx)).text_color(cx.theme().danger),
-            );
+            content =
+                content.child(tab_message::render(error, &focus).text_color(cx.theme().danger));
         } else if empty && listed {
-            content = content.child(tab_message::render(
-                "No changes in this view.",
-                &self.focus_handle(cx),
-            ));
+            content = content.child(tab_message::render("No changes in this view.", &focus));
         } else if empty {
             // Drawn even while unseen: it holds the focus that routes the tab's shortcuts.
             content = content.child(
-                tab_message::render("Loading changes…", &self.focus_handle(cx))
-                    .opacity(loading::placeholder("diff-loading", window, cx)),
+                tab_message::render("Loading changes…", &focus).opacity(loading::placeholder(
+                    "diff-loading",
+                    window,
+                    cx,
+                )),
             );
         } else {
             content = content.child(
@@ -423,7 +369,7 @@ impl Render for DiffPanel {
                     .child(super::diff_view::render(&display, diff, window, cx)),
             );
         }
-        content
+        content.children(self.note_card(window, cx))
     }
 }
 

@@ -17,7 +17,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -39,7 +38,7 @@ mod dispatch;
 mod error;
 mod file_row;
 pub(super) use file_row::ActiveGitFile;
-pub(super) use file_row::status_badge;
+pub(super) use file_row::{line_counts, path_label};
 mod files;
 mod header;
 mod keyboard;
@@ -59,12 +58,12 @@ pub(crate) use commands::{
 pub(crate) use keyboard::bindings as changes_bindings;
 
 const TITLE_TEXT: Pixels = px(13.);
-const META_TEXT: Pixels = px(11.);
-const ROW_HEIGHT: Pixels = px(26.);
-const GROUP_HEIGHT: Pixels = px(24.);
+const META_TEXT: Pixels = px(12.);
+const ROW_HEIGHT: Pixels = px(32.);
+const GROUP_HEIGHT: Pixels = px(30.);
+pub(super) const FILE_ICON_SIZE: Rems = rems(0.875);
 const BADGE_SIZE: Pixels = px(16.);
 const EMPTY_ICON: Pixels = px(28.);
-const TAB_HOVER_OPACITY: f32 = 0.05;
 
 /// How one worktree's file lists are narrowed: the filter text and the folded groups.
 #[derive(Default, PartialEq)]
@@ -78,7 +77,8 @@ pub(crate) struct GitPanel {
     active_file: Option<ActiveGitFile>,
     /// What the hosting service says about each worktree's request, and where one is opened.
     pull_requests: Entity<PullRequests>,
-    /// The agent the error card offers; the only setting this panel draws.
+    icons: hive_core::settings::FileIcons,
+    /// The agent the error card offers.
     default_agent: hive_core::agent::AgentKind,
     filter: Entity<InputState>,
     /// Narrows the loaded History commits; the files of an open commit use `filter`.
@@ -156,11 +156,13 @@ impl GitPanel {
             // only if the panel redraws for it.
             cx.on_focus_in(&changes_focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(&changes_focus, window, |_, _, _, cx| cx.notify()),
-            // The store saves on every layout and cursor change; the panel draws one setting.
+            // Ignore unrelated layout and cursor saves.
             cx.observe(&store, |this, store, cx| {
-                let agent = store.read(cx).state.settings.default_cli_agent();
-                if this.default_agent != agent {
+                let settings = &store.read(cx).state.settings;
+                let agent = settings.default_cli_agent();
+                if this.default_agent != agent || this.icons != settings.files.icons {
                     this.default_agent = agent;
+                    this.icons = settings.files.icons;
                     cx.notify();
                 }
             }),
@@ -213,6 +215,7 @@ impl GitPanel {
             git,
             active_file: None,
             pull_requests,
+            icons: store.read(cx).state.settings.files.icons,
             default_agent: store.read(cx).state.settings.default_cli_agent(),
             filter,
             commit_filter,
@@ -270,52 +273,36 @@ impl GitPanel {
         changes: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let git = self.git.clone();
-        TabBar::new("git-sections")
-            .underline()
-            .small()
-            .selected_index(match section {
-                Section::Changes => 0,
-                Section::Compare => 1,
-                Section::History => 2,
-            })
-            .child(
-                section_tab("Changes", window, cx)
-                    .when(changes > 0, |t| t.suffix(count_tag(changes))),
-            )
-            .child(section_tab("Compare", window, cx))
-            .child(section_tab("History", window, cx))
-            .on_click(move |ix, _, cx| {
-                let section = match ix {
-                    0 => Section::Changes,
-                    1 => Section::Compare,
-                    _ => Section::History,
-                };
-                git.update(cx, |g, cx| g.set_section(section, cx));
-            })
+    ) -> Div {
+        let sections = [
+            (Section::Changes, "Changes"),
+            (Section::Compare, "Compare"),
+            (Section::History, "History"),
+        ];
+        h_flex()
+            .px_2()
+            .gap_0p5()
+            .flex_wrap()
+            .children(sections.map(|(choice, label)| {
+                let git = self.git.clone();
+                let id = SharedString::from(format!("git-tab-{label}"));
+                let hover = Hover::new(id.clone(), window, cx);
+                let selected = choice == section;
+                Button::new(id)
+                    .cursor_pointer()
+                    .small()
+                    .px_1p5()
+                    .label(label)
+                    .selected(selected)
+                    .toggled(selected)
+                    .when(choice == Section::Changes && changes > 0, |button| {
+                        button.child(count_tag(changes))
+                    })
+                    .on_click(move |_, _, cx| git.update(cx, |g, cx| g.set_section(choice, cx)))
+                    .smooth_hover(ButtonLook::Segment { selected }, &hover, cx)
+                    .flex_none()
+            }))
     }
-}
-
-fn section_tab(label: &'static str, window: &mut Window, cx: &mut App) -> Tab {
-    let hover = Hover::new(SharedString::from(format!("git-tab-{label}")), window, cx);
-    let foreground = cx.theme().foreground;
-    Tab::new()
-        .cursor_pointer()
-        .aria_label(label)
-        .on_hover(hover.listener())
-        // Tab replaces its own background when selected or hovered.
-        .child(
-            h_flex()
-                .h_full()
-                .px_1p5()
-                .rounded_sm()
-                .bg(hover.mix(
-                    foreground.opacity(0.),
-                    foreground.opacity(TAB_HOVER_OPACITY),
-                ))
-                .child(label),
-        )
 }
 
 impl Render for GitPanel {
@@ -349,7 +336,7 @@ impl Render for GitPanel {
             .size_full()
             .min_w_0()
             .key_context("SourceControl")
-            .bg(cx.theme().background)
+            .bg(cx.theme().sidebar)
             .on_action(cx.listener(|this, _: &CommitChanges, window, cx| {
                 this.perform(Entry::Commit, window, cx)
             }))
@@ -383,7 +370,7 @@ impl Render for GitPanel {
         panel
             .child(self.header(window, cx))
             .children(self.notices(error, banner, window, cx))
-            .child(div().px_2().child(self.tabs(section, changes, window, cx)))
+            .child(self.tabs(section, changes, window, cx))
             .when(has_files, |p| {
                 p.child(
                     div().px_3().py_2().child(TextField::input(
@@ -430,7 +417,7 @@ impl Render for GitPanel {
 fn count_tag(count: usize) -> impl IntoElement {
     Tag::secondary()
         .xsmall()
-        .rounded_full()
+        .rounded_sm()
         .child(count.to_string())
 }
 

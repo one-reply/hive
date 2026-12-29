@@ -83,8 +83,6 @@ impl GitPanel {
             .relative()
             .p_3()
             .gap_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .child(self.message_resize_handle(cx))
             .child(
                 div()
