@@ -31,7 +31,7 @@ pub(crate) struct TextField {
     field: AnyElement,
     /// Set for a multi-line field, whose scrollbar the frame draws.
     scrollbar: Option<FrameScrollbar>,
-    focus: FocusHandle,
+    focus: Option<FocusHandle>,
     /// Keys the focus transition; the state entity outlives re-renders, the element does not.
     key: EntityId,
     /// Draws the frame in the danger color, for a value the caller rejects.
@@ -43,7 +43,7 @@ impl TextField {
         Self {
             field: input.appearance(false).into_any_element(),
             scrollbar: None,
-            focus: state.focus_handle(cx),
+            focus: Some(state.focus_handle(cx)),
             key: state.entity_id(),
             invalid: false,
         }
@@ -69,7 +69,7 @@ impl TextField {
             scrollbar: Some(Box::new(move |key, window, cx| {
                 frame_scrollbar(&scrolled, key, window, cx)
             })),
-            focus: state.focus_handle(cx),
+            focus: Some(state.focus_handle(cx)),
             key: state.entity_id(),
             invalid: false,
         }
@@ -77,6 +77,12 @@ impl TextField {
 }
 
 impl TextField {
+    /// Let the caller draw a replacement frame without moving keyboard focus.
+    pub(crate) fn without_focus_ring(mut self) -> Self {
+        self.focus = None;
+        self
+    }
+
     /// Marks the value as rejected: the frame turns to the danger color, focused or not.
     pub(crate) fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
@@ -86,7 +92,7 @@ impl TextField {
 
 impl RenderOnce for TextField {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
+        let focused = self.focus.is_some_and(|handle| handle.is_focused(window));
         let t = transition(
             ElementId::from(("text-field-focus", self.key)),
             if focused { 1.0_f32 } else { 0. },

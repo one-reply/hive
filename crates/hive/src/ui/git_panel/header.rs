@@ -28,7 +28,7 @@ impl GitPanel {
         // Reading what a confirmation will show spins it like the user's own refresh.
         let spinning = read_spins(state.loading, self.manual_refresh, loaded)
             || state.is_preparing()
-            || (state.is_running() && state.remote_operation().is_none());
+            || (running_git_action(state) && state.remote_operation().is_none());
         let synced: Option<SharedString> = state.synced().map(|s| s.to_string().into());
         let detached = status.is_some_and(|s| s.branch.is_none());
         let branch: SharedString = status

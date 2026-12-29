@@ -414,6 +414,11 @@ impl Render for GitPanel {
     }
 }
 
+/// Generation holds the worktree lock, but only the message field should show progress.
+fn running_git_action(git: &Git) -> bool {
+    git.is_running() && !git.is_generating()
+}
+
 fn count_tag(count: usize) -> impl IntoElement {
     Tag::secondary()
         .xsmall()

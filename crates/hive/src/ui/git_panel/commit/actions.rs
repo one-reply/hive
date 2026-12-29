@@ -161,7 +161,7 @@ impl GitPanel {
         let face = mode.face(entry);
         let loading = {
             let git = self.git.read(cx);
-            git.is_running() || git.is_preparing()
+            running_git_action(git) || git.is_preparing()
         };
         let active = mode == Mode::for_status(status) && !busy;
         let hover = Hover::new(mode.id(), window, cx).enabled(active && blocker.is_none());

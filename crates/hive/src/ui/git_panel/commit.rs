@@ -87,16 +87,21 @@ impl GitPanel {
             .child(
                 div()
                     .relative()
-                    .child(TextField::textarea(
-                        Textarea::new(&self.message)
-                            .pr(MESSAGE_TRAILING_ROOM)
-                            .when_some(self.message_size.height(), |area, height| area.h(height))
-                            .disabled(generating || preparing),
-                        &self.message,
-                        cx,
-                    ))
+                    .when(generating, |field| field.child(generating::rim()))
+                    .child(
+                        TextField::textarea(
+                            Textarea::new(&self.message)
+                                .pr(MESSAGE_TRAILING_ROOM)
+                                .when_some(self.message_size.height(), |area, height| {
+                                    area.h(height)
+                                })
+                                .disabled(generating || preparing),
+                            &self.message,
+                            cx,
+                        )
+                        .when(generating, TextField::without_focus_ring),
+                    )
                     .child(self.message_size.measure())
-                    .when(generating, |field| field.child(generating::sweep(cx)))
                     .child(
                         div().absolute().top_1().right(AI_BUTTON_RIGHT).child(
                             Button::new("generate-commit-message")

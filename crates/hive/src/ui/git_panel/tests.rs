@@ -238,6 +238,7 @@ fn the_actions_menu_closes_when_a_mutation_starts(cx: &mut TestAppContext) {
     // Staging nothing runs no process; the worktree is busy until the task is polled.
     git.update(cx, |git, cx| git.perform(Action::Stage(vec![]), cx));
     assert!(git.read_with(cx, |git, _| git.is_busy()));
+    assert!(git.read_with(cx, |git, _| super::running_git_action(git)));
     assert!(!menu_is_open(&panel, cx));
 
     // A busy worktree offers no menu to open.
@@ -247,10 +248,21 @@ fn the_actions_menu_closes_when_a_mutation_starts(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAppContext) {
-    use gpui_kit::{EntityInputHandler as _, Focusable as _, base::Root};
+    use gpui_kit::{
+        App, EntityInputHandler as _, Focusable as _, Window, base::Root,
+        component::ActiveTheme as _,
+    };
     use hive_core::git::status::{Change, FileChange, Status};
 
     cx.update(gpui_kit::init);
+    // Sample the frame at rest, including the draw before the generator task is polled.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let has_focus_border = |window: &Window, cx: &App| {
+        window
+            .painted_quads()
+            .iter()
+            .any(|q| q.border_color == cx.theme().ring)
+    };
     let shown = worktree("/unused/project");
     let store = cx.new(|cx| {
         Store::new(
@@ -306,6 +318,7 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
         window.activate_window();
         message.focus_handle(cx).focus(window, cx);
         window.draw(cx).clear(cx);
+        assert!(has_focus_border(window, cx));
     });
     cx.update(|window, cx| {
         message.update(cx, |message, cx| {
@@ -336,12 +349,16 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
             });
         });
         assert!(git.read(cx).is_generating());
+        assert!(!super::running_git_action(git.read(cx)));
         // Draw while generating (textarea is disabled while focused).
         window.draw(cx).clear(cx);
+        assert!(message.focus_handle(cx).is_focused(window));
+        assert!(!has_focus_border(window, cx));
     });
     cx.run_until_parked();
     cx.update(|window, cx| {
         window.draw(cx).clear(cx);
+        assert!(has_focus_border(window, cx));
         message.update(cx, |message, cx| {
             assert_eq!(
                 message.value().as_ref(),
