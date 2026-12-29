@@ -9,6 +9,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::popover::popup_motion;
 use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, ThemeStyled as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -67,7 +68,7 @@ impl TerminalView {
 
     /// Shows the bar, or returns to it, with what it holds selected for retyping.
     pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = self.search.get_or_insert_with(|| {
+        if !self.search.is_open() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
             let subscription =
                 cx.subscribe_in(
@@ -84,29 +85,33 @@ impl TerminalView {
                         InputEvent::Focus | InputEvent::Blur => {}
                     },
                 );
-            Search {
+            self.search.open(Search {
                 input,
                 query: None,
                 missed: false,
                 _subscription: subscription,
-            }
-        });
-        search.input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.select_all(window, cx);
-        });
+            });
+        }
+        if let Some(search) = self.search.as_open() {
+            let input = search.input.clone();
+            input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.select_all(window, cx);
+            });
+        }
         cx.notify();
     }
 
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.take().is_some() {
+        if self.search.is_open() {
+            self.search.close();
             self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }
 
     fn search_for(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
-        if let Some(search) = &mut self.search {
+        if let Some(crate::ui::floating_card::Card::Open(search)) = Some(&mut self.search) {
             search.query = SearchQuery::new(text);
             search.missed = false;
         }
@@ -117,7 +122,7 @@ impl TerminalView {
     fn step_search(&mut self, step: SearchStep, window: &Window, cx: &mut Context<Self>) {
         let covered = self.covered_rows(window);
         let session = self.session.clone();
-        let Some(search) = &mut self.search else {
+        let crate::ui::floating_card::Card::Open(search) = &mut self.search else {
             return;
         };
         let Some(query) = &search.query else {
@@ -129,29 +134,31 @@ impl TerminalView {
 
     /// What the find bar is looking for, whose matches the element highlights.
     pub(in crate::terminal) fn search_query(&self) -> Option<&SearchQuery> {
-        self.search.as_ref()?.query.as_ref()
+        self.search.as_open()?.query.as_ref()
     }
 
     pub(in crate::terminal) fn is_searching(&self) -> bool {
-        self.search.is_some()
+        self.search.is_open()
     }
 
     pub(super) fn render_search(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let search = self.search.as_ref()?;
-        let older = Hover::new("terminal-search-older", window, cx);
-        let newer = Hover::new("terminal-search-newer", window, cx);
-        let close = Hover::new("terminal-search-close", window, cx);
-        // Read on every frame: output, the wheel and resizing move the match too.
+        let covered = self.covered_rows(window);
         let rows = self
             .session
             .read(cx)
             .terminal()
             .and_then(Terminal::selection_rows);
-        let at_bottom = hidden_at_top(rows, self.covered_rows(window));
+        let (search, sample) = self.search.shown("terminal-search-card", window, cx)?;
+        let (input, missed) = (search.input.clone(), search.missed);
+        let older = Hover::new("terminal-search-older", window, cx);
+        let newer = Hover::new("terminal-search-newer", window, cx);
+        let close = Hover::new("terminal-search-close", window, cx);
+        // Read on every frame: output, the wheel and resizing move the match too.
+        let at_bottom = hidden_at_top(rows, covered);
         let muted = cx.theme().muted_foreground;
         let button = |id: &'static str, tooltip: &'static str| {
             Button::new(id).cursor_pointer().small().tooltip(tooltip)
@@ -170,11 +177,11 @@ impl TerminalView {
             .popover_style(cx)
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.close_search(window, cx)))
             .child(div().w(FIELD_WIDTH).min_w_0().child(TextField::input(
-                Input::new(&search.input).small(),
-                &search.input,
+                Input::new(&input).small(),
+                &input,
                 cx,
             )))
-            .when(search.missed, |bar| {
+            .when(missed, |bar| {
                 bar.child(
                     div()
                         .flex_none()
@@ -216,7 +223,7 @@ impl TerminalView {
                 .left(BAR_INSET)
                 .right(BAR_RIGHT)
                 .justify_end()
-                .child(bar)
+                .child(popup_motion(bar, sample, window, cx).max_w_full().min_w_0())
                 .into_any_element(),
         )
     }

@@ -94,7 +94,7 @@ fn a_missed_search_stays_inside_a_narrow_pane(cx: &mut TestAppContext) {
     let bar = cx.debug_bounds("terminal-search").expect("find bar");
     assert!(bar.left() >= super::BAR_INSET, "{bar:?}");
     assert!(bar.right() <= width - super::BAR_RIGHT, "{bar:?}");
-    assert!(view.read_with(cx, |view, _| view.search.as_ref().unwrap().missed));
+    assert!(view.read_with(cx, |view, _| view.search.as_open().unwrap().missed));
     assert_eq!(written(&view, cx), b"");
 }
 
@@ -152,6 +152,33 @@ fn the_bar_moves_to_the_bottom_for_a_match_on_the_first_row(cx: &mut TestAppCont
     assert_eq!(selected_row(&view, cx), Some(2));
     assert_eq!(cx.debug_bounds("terminal-search").unwrap().origin.y, top);
     assert_eq!(written(&view, cx), b"");
+}
+
+#[gpui::test]
+fn closing_the_find_bar_fades_it_out_while_returning_focus_at_once(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+    let (view, cx) = setup(cx);
+    let fade = cx.update(|_, cx| cx.theme().motion_tokens().duration_fast);
+    cx.simulate_keystrokes("cmd-f");
+    draw(cx);
+    cx.executor()
+        .advance_clock(fade + std::time::Duration::from_millis(1));
+    draw(cx);
+    assert!(cx.debug_bounds("terminal-search").is_some());
+
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    cx.update(|window, cx| assert!(view.read(cx).focus_handle().is_focused(window)));
+    assert!(
+        cx.debug_bounds("terminal-search").is_some(),
+        "still drawn while fading out"
+    );
+
+    cx.executor()
+        .advance_clock(fade + std::time::Duration::from_millis(1));
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("terminal-search").is_none());
 }
 
 #[test]

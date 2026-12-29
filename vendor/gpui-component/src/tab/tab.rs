@@ -518,6 +518,8 @@ pub struct Tab {
     /// Whether the [`super::TabBar`] reports the pointer over this tab. Kept
     /// there rather than in a hover group, which would replace the caller's.
     pub(super) hovered: bool,
+    /// Eased 0..1 hover progress supplied by [`super::TabBar`].
+    pub(super) hover_amount: f32,
     pub(super) max_width: Option<Pixels>,
     /// Hive patch: how selected a [`TabVariant::Tab`] looks, eased by the caller.
     selection: Option<f32>,
@@ -570,6 +572,7 @@ impl Default for Tab {
             indicator_epoch: 0,
             separator: false,
             hovered: false,
+            hover_amount: 0.,
             prefix: None,
             suffix: None,
             variant: TabVariant::default(),
@@ -741,15 +744,41 @@ impl RenderOnce for Tab {
         if self.disabled {
             hover_style = self.variant.disabled(self.selected, cx);
         }
-        // Hive eases the active tab's fill independently of its position in the bar.
+        let folder = self.variant == TabVariant::Folder;
+        // Hive eases the active tab's fill independently of its position in the bar,
+        // and eases unselected tab hover across every tab variant.
+        let hover_amount = if self.disabled || self.selected {
+            0.
+        } else {
+            self.hover_amount.clamp(0., 1.)
+        };
         if let Some(amount) = self
             .selection
             .filter(|_| self.variant == TabVariant::Tab && !self.disabled)
         {
-            let bg = selected_style.bg.opacity(amount);
+            let hovered_bg = crate::mix_background(normal_style.bg, hover_style.bg, hover_amount);
+            let bg = crate::mix_background(hovered_bg, selected_style.bg, amount);
+            let fg = crate::mix_hsla(
+                normal_style.fg,
+                selected_style.fg,
+                amount.max(hover_amount),
+            );
             for style in [&mut normal_style, &mut selected_style] {
                 style.bg = bg;
+                style.fg = fg;
             }
+        } else if hover_amount > 0. && !folder {
+            normal_style.bg = crate::mix_background(normal_style.bg, hover_style.bg, hover_amount);
+            normal_style.fg = crate::mix_hsla(normal_style.fg, hover_style.fg, hover_amount);
+            normal_style.inner_bg =
+                crate::mix_background(normal_style.inner_bg, hover_style.inner_bg, hover_amount);
+            normal_style.border_color = crate::mix_hsla(
+                normal_style.border_color,
+                hover_style.border_color,
+                hover_amount,
+            );
+        } else if hover_amount > 0. && folder {
+            normal_style.fg = crate::mix_hsla(normal_style.fg, hover_style.fg, hover_amount);
         }
         let tab_style = if self.disabled {
             &disabled_style
@@ -765,7 +794,6 @@ impl RenderOnce for Tab {
         let inner_height = self.variant.inner_height(self.size);
         let height = self.variant.height(self.size);
         let aria_label = self.a11y_label();
-        let folder = self.variant == TabVariant::Folder;
         let metrics = FolderTabMetrics::new(self.size, cx);
         let has_prefix = self.prefix.is_some();
 
@@ -774,12 +802,12 @@ impl RenderOnce for Tab {
         let has_inline_inner_bg =
             self.selected && segmented_indicator_active && !self.indicator_ready;
         let inline_inner_bg = tab_style.inner_bg;
-        let (inner_bg, hover_inner_bg) = if segmented_indicator_active && self.indicator_ready {
-            (cx.theme().transparent.into(), cx.theme().transparent.into())
+        let inner_bg = if segmented_indicator_active && self.indicator_ready {
+            cx.theme().transparent.into()
         } else if has_inline_inner_bg {
-            (inline_inner_bg, inline_inner_bg)
+            inline_inner_bg
         } else {
-            (tab_style.inner_bg, hover_style.inner_bg)
+            tab_style.inner_bg
         };
 
         // When a sliding indicator is active and ready, it alone represents the
@@ -866,7 +894,7 @@ impl RenderOnce for Tab {
             })
             .bg(inner_bg)
             .rounded(inner_radius)
-            .hover(|this| this.bg(hover_inner_bg).rounded(inner_radius));
+            .hover(|this| this.bg(inner_bg).rounded(inner_radius));
 
         let inner_element = if animate_fg {
             inner_content
@@ -947,13 +975,13 @@ impl RenderOnce for Tab {
                 if self.selected || self.disabled {
                     return this;
                 }
-                this.text_color(hover_style.fg)
-                    .bg(hover_style.bg)
-                    .border_l(hover_style.borders.left)
-                    .border_r(hover_style.borders.right)
-                    .border_t(hover_style.borders.top)
-                    .border_b(hover_style.borders.bottom)
-                    .border_color(hover_style.border_color)
+                this.text_color(normal_style.fg)
+                    .bg(normal_style.bg)
+                    .border_l(normal_style.borders.left)
+                    .border_r(normal_style.borders.right)
+                    .border_t(normal_style.borders.top)
+                    .border_b(normal_style.borders.bottom)
+                    .border_color(normal_style.border_color)
                     .rounded(radius)
             })
             .when(folder && self.selected, |this| {
@@ -963,7 +991,7 @@ impl RenderOnce for Tab {
                 ))
             })
             .when(
-                folder && self.hovered && !self.selected && !self.disabled,
+                folder && hover_amount > 0. && !self.selected && !self.disabled,
                 |this| {
                     this.child(
                         div()
@@ -973,7 +1001,7 @@ impl RenderOnce for Tab {
                             .right_0()
                             .bottom(metrics.top_padding)
                             .rounded(metrics.radius)
-                            .bg(cx.theme().tokens.secondary),
+                            .bg(cx.theme().tokens.secondary.opacity(hover_amount)),
                     )
                 },
             )

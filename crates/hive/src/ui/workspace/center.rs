@@ -18,14 +18,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let shown = self.shown_center().filter(|center| !center.is_empty());
+        let entered = crate::ui::entrance::entering(
+            "workspace-center",
+            shown.map(|center| center.dock().entity_id()),
+            window,
+            cx,
+        );
         let center = v_flex()
             .id("center")
             .relative()
             .flex_1()
             .h_full()
             .min_w_0()
-            .min_h_0();
-        match self.shown_center().filter(|center| !center.is_empty()) {
+            .min_h_0()
+            .when(entered < 1., |center| center.opacity(entered));
+        match shown {
             Some(shown) => center.child(div().size_full().child(shown.dock().clone())),
             None => center.child(self.render_welcome(window, cx)),
         }

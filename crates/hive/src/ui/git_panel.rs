@@ -274,34 +274,27 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let sections = [
-            (Section::Changes, "Changes"),
-            (Section::Compare, "Compare"),
-            (Section::History, "History"),
-        ];
-        h_flex()
-            .px_2()
-            .gap_0p5()
-            .flex_wrap()
-            .children(sections.map(|(choice, label)| {
-                let git = self.git.clone();
-                let id = SharedString::from(format!("git-tab-{label}"));
-                let hover = Hover::new(id.clone(), window, cx);
-                let selected = choice == section;
-                Button::new(id)
-                    .cursor_pointer()
-                    .small()
-                    .px_1p5()
-                    .label(label)
-                    .selected(selected)
-                    .toggled(selected)
-                    .when(choice == Section::Changes && changes > 0, |button| {
-                        button.child(count_tag(changes))
-                    })
-                    .on_click(move |_, _, cx| git.update(cx, |g, cx| g.set_section(choice, cx)))
-                    .smooth_hover(ButtonLook::Segment { selected }, &hover, cx)
-                    .flex_none()
-            }))
+        use crate::ui::segmented::{Segment, custom_segmented};
+        let git = self.git.clone();
+        let changes_tab = if changes > 0 {
+            Segment::new(Section::Changes, "Changes")
+                .compact()
+                .badge(count_tag(changes))
+        } else {
+            Segment::new(Section::Changes, "Changes").compact()
+        };
+        custom_segmented(
+            "git-section-tabs",
+            [
+                changes_tab,
+                Segment::new(Section::Compare, "Compare").compact(),
+                Segment::new(Section::History, "History").compact(),
+            ],
+            section,
+            move |choice, _, cx| git.update(cx, |g, cx| g.set_section(choice, cx)),
+            window,
+            cx,
+        )
     }
 }
 
@@ -367,12 +360,22 @@ impl Render for GitPanel {
                 cx,
             ));
         }
+        let files_filter_open =
+            crate::ui::disclosure::openness("git-files-filter-open", has_files, window, cx);
+        let commits_filter_open =
+            crate::ui::disclosure::openness("git-commits-filter-open", has_commits, window, cx);
         panel
             .child(self.header(window, cx))
             .children(self.notices(error, banner, window, cx))
-            .child(self.tabs(section, changes, window, cx))
-            .when(has_files, |p| {
-                p.child(
+            .child(
+                h_flex()
+                    .px_3()
+                    .child(self.tabs(section, changes, window, cx)),
+            )
+            .when(files_filter_open > 0., |p| {
+                p.child(crate::ui::disclosure::reveal(
+                    "git-files-filter-reveal",
+                    files_filter_open,
                     div().px_3().py_2().child(TextField::input(
                         Input::new(&self.filter)
                             .prefix(Icon::new(Lucide::Search).size_3p5())
@@ -380,10 +383,12 @@ impl Render for GitPanel {
                         &self.filter,
                         cx,
                     )),
-                )
+                ))
             })
-            .when(has_commits, |p| {
-                p.child(
+            .when(commits_filter_open > 0., |p| {
+                p.child(crate::ui::disclosure::reveal(
+                    "git-commits-filter-reveal",
+                    commits_filter_open,
                     div().px_3().py_2().child(TextField::input(
                         Input::new(&self.commit_filter)
                             .prefix(Icon::new(Lucide::Search).size_3p5())
@@ -391,7 +396,7 @@ impl Render for GitPanel {
                         &self.commit_filter,
                         cx,
                     )),
-                )
+                ))
             })
             .child(
                 v_flex()

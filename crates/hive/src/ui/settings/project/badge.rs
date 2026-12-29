@@ -64,11 +64,13 @@ impl ProjectPage {
             window,
             cx,
         );
+        let entered = crate::ui::entrance::entering("project-badge-tab", self.tab, window, cx);
         let body = match self.tab {
             BadgeTab::Avatar => self.render_avatar(snapshot, window, cx),
             BadgeTab::Icon => self.render_icons(snapshot, window, cx),
             BadgeTab::Emoji => self.render_emojis(snapshot, window, cx),
-        };
+        }
+        .when(entered < 1., |body| body.opacity(entered));
         let label = h_flex()
             .flex_wrap()
             .justify_between()

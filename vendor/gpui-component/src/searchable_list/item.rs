@@ -1,6 +1,6 @@
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
-    StyleRefinement, Styled, Window, prelude::FluentBuilder,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, prelude::FluentBuilder,
 };
 
 use crate::{
@@ -94,7 +94,29 @@ impl Styled for SearchableListItemElement {
 }
 
 impl RenderOnce for SearchableListItemElement {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered = (!self.disabled)
+            .then(|| window.use_keyed_state((self.id.clone(), "hover"), cx, |_, _| false));
+        let hover_t = if let Some(state) = &hovered {
+            gpui_base::motion::transition(
+                (self.id.clone(), "hover-t"),
+                if !self.selected && *state.read(cx) {
+                    1.0_f32
+                } else {
+                    0.
+                },
+                crate::hover_transition(),
+                window,
+                cx,
+            )
+        } else {
+            0.
+        };
+        let hover_bg = crate::mix_hsla(
+            cx.theme().transparent,
+            cx.theme().accent.opacity(0.7),
+            hover_t,
+        );
         h_flex()
             .id(self.id)
             .relative()
@@ -109,10 +131,21 @@ impl RenderOnce for SearchableListItemElement {
             .input_text_size(self.size)
             .list_size(self.size)
             .refine_style(&self.style)
-            .when(!self.disabled, |this| {
-                this.when(!self.selected, |this| {
-                    this.hover(|this| this.bg(cx.theme().accent.opacity(0.7)))
+            .when_some(hovered, |this, hovered| {
+                this.on_hover(move |is_hovered, _, cx| {
+                    hovered.update(cx, |current, cx| {
+                        if *current != *is_hovered {
+                            *current = *is_hovered;
+                            cx.notify();
+                        }
+                    });
                 })
+            })
+            .when(!self.disabled && !self.selected && hover_t > 0., |this| {
+                this.bg(hover_bg)
+            })
+            .when(!self.disabled, |this| {
+                this.when(!self.selected, |this| this.hover(|this| this.bg(hover_bg)))
             })
             .when(self.selected && !self.disabled, |this| {
                 this.bg(cx.theme().tokens.accent)

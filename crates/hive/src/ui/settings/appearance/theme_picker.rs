@@ -7,9 +7,11 @@ use gpui_kit::*;
 use hive_core::settings::{DarkTheme, LightTheme};
 
 use crate::state::store::Store;
-use crate::ui::hover::{Hover, SmoothHoverBg as _};
+use crate::ui::hover::{Hover, SmoothHoverBg as _, mix_colors};
 use crate::ui::settings::section::{caption_color, stacked};
 use crate::ui::theme::catalog::{self, Definition};
+use gpui_kit::base::motion::{Transition, transition};
+use std::time::Duration;
 
 /// Three cards share a row; below this width each they wrap instead.
 const CARD_MIN_WIDTH: Rems = rems(9.);
@@ -20,6 +22,7 @@ const SAMPLE_SIZE: Rems = rems(0.65);
 const SELECTED_EDGE: f32 = 0.45;
 const FOCUS_OPACITY: f32 = 0.12;
 const PREVIEW_BORDER_OPACITY: f32 = 0.12;
+const SWATCH_SELECTION_DURATION: Duration = Duration::from_millis(180);
 
 /// The titles of the two rows of palettes.
 pub(super) const DARK_THEME: &str = "Dark theme";
@@ -97,8 +100,16 @@ fn swatch(
     cx: &mut App,
 ) -> Stateful<Div> {
     let hover = Hover::new(name, window, cx);
+    let selected_t = transition(
+        (name, "swatch-selected"),
+        if selected { 1.0_f32 } else { 0. },
+        Transition::new(SWATCH_SELECTION_DURATION).ease(ease_in_out),
+        window,
+        cx,
+    );
     let theme = cx.theme();
     let (fg, accent) = (theme.foreground, theme.ring);
+    let caption = mix_colors(caption_color(theme), fg, selected_t);
     v_flex()
         .id(name)
         .role(Role::Button)
@@ -118,23 +129,24 @@ fn swatch(
         .rounded(CARD_RADIUS)
         .cursor_pointer()
         .focus_visible(move |style| style.border_color(accent).bg(accent.opacity(FOCUS_OPACITY)))
-        .child(preview(palette, selected, cx))
+        .child(preview(palette, selected_t, cx))
         .child(
             h_flex()
                 .gap_1p5()
                 .text_xs()
-                .text_color(if selected { fg } else { caption_color(theme) })
+                .text_color(caption)
                 .font_weight(if selected {
                     FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
                 .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(div().size_3p5().flex_none().when(selected, |el| {
+                .child(div().size_3p5().flex_none().when(selected_t > 0., |el| {
                     el.child(
-                        Icon::new(IconName::CircleCheck)
-                            .size_3p5()
-                            .text_color(crate::ui::theme::readable(theme.warning, theme.group_box)),
+                        Icon::new(IconName::CircleCheck).size_3p5().text_color(
+                            crate::ui::theme::readable(theme.warning, theme.group_box)
+                                .opacity(selected_t),
+                        ),
                     )
                 })),
         )
@@ -143,7 +155,7 @@ fn swatch(
         .hover_bg(&hover, theme.transparent, theme.button)
 }
 
-fn preview(definition: &Definition, selected: bool, cx: &App) -> Div {
+fn preview(definition: &Definition, selected_t: f32, cx: &App) -> Div {
     let palette = definition.terminal();
     let ink = palette.foreground;
     let paper = palette.background;
@@ -166,11 +178,9 @@ fn preview(definition: &Definition, selected: bool, cx: &App) -> Div {
         .overflow_hidden()
         .rounded(PREVIEW_RADIUS)
         .border_1()
-        .border_color(ink.opacity(if selected {
-            SELECTED_EDGE
-        } else {
-            PREVIEW_BORDER_OPACITY
-        }))
+        .border_color(ink.opacity(
+            PREVIEW_BORDER_OPACITY + (SELECTED_EDGE - PREVIEW_BORDER_OPACITY) * selected_t,
+        ))
         .bg(paper)
         .text_color(ink)
         .text_size(SAMPLE_SIZE)

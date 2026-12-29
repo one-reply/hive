@@ -569,38 +569,64 @@ impl Render for FilesPanel {
                             }),
                     ),
             )
-            .child(self.search_field(available, window, cx))
-            .when(content_mode && target.is_some(), |body| {
-                body.child(self.replace_field(available, window, cx))
-            });
+            .child(self.search_field(available, window, cx));
+        let replace_open = crate::ui::disclosure::openness(
+            ElementId::from(("files-replace-open", self.files.entity_id())),
+            content_mode && target.is_some(),
+            window,
+            cx,
+        );
+        if replace_open > 0. && target.is_some() {
+            body = body.child(crate::ui::disclosure::reveal(
+                ("files-replace-reveal", self.files.entity_id()),
+                replace_open,
+                self.replace_field(available, window, cx),
+            ));
+        }
+        let mode_entered = crate::ui::entrance::entering(
+            ("files-search-mode", self.files.entity_id()),
+            content_mode,
+            window,
+            cx,
+        );
         if content_mode && target.is_some() {
             let hover = Hover::new("content-excerpts", window, cx);
             return body
-                .child(self.render_content_status(cx))
                 .child(
-                    Button::new("content-excerpts")
-                        .small()
-                        .cursor_pointer()
-                        .label("View with context")
-                        .disabled(!available || self.files.read(cx).content_query().text.is_empty())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let files = this.files.read(cx);
-                            if let Some(target) = files.target().cloned() {
-                                let query = files.content_query().clone();
-                                crate::ui::excerpts::open(
-                                    crate::state::excerpts::Query::Content(
-                                        query,
-                                        files.content_folder().map(Path::to_owned),
-                                    ),
-                                    target,
-                                    window,
-                                    cx,
-                                );
-                            }
-                        }))
-                        .smooth_hover(ButtonLook::Ghost, &hover, cx),
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .when(mode_entered < 1., |el| el.opacity(mode_entered))
+                        .child(self.render_content_status(cx))
+                        .child(
+                            Button::new("content-excerpts")
+                                .small()
+                                .cursor_pointer()
+                                .label("View with context")
+                                .disabled(
+                                    !available
+                                        || self.files.read(cx).content_query().text.is_empty(),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let files = this.files.read(cx);
+                                    if let Some(target) = files.target().cloned() {
+                                        let query = files.content_query().clone();
+                                        crate::ui::excerpts::open(
+                                            crate::state::excerpts::Query::Content(
+                                                query,
+                                                files.content_folder().map(Path::to_owned),
+                                            ),
+                                            target,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }))
+                                .smooth_hover(ButtonLook::Ghost, &hover, cx),
+                        )
+                        .child(self.render_results(cx)),
                 )
-                .child(self.render_results(cx))
                 .child(follow);
         }
         body = body.children(self.status_notices(truncated, window, cx));
@@ -633,6 +659,7 @@ impl Render for FilesPanel {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
+                .when(mode_entered < 1., |area| area.opacity(mode_entered))
                 .when(!renaming_inline, |area| {
                     area.on_action(cx.listener(
                         |this, _: &gpui_kit::component::input::Copy, _, cx| {
