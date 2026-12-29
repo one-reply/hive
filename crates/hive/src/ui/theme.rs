@@ -203,8 +203,9 @@ mod tests {
     fn a_program_asking_for_terminal_colors_hears_the_theme_hex_values() {
         let reported = reported_palette(&catalog::dark(DarkTheme::Hive).terminal());
         let rgb = |r, g, b| hive_core::terminal::Rgb { r, g, b };
-        assert_eq!(reported.background, rgb(0x0a, 0x0a, 0x0a));
-        assert_eq!(reported.foreground, rgb(0xfa, 0xfa, 0xfa));
+        assert_eq!(reported.background, rgb(0x15, 0x15, 0x16));
+        assert_eq!(reported.foreground, rgb(0xe5, 0xe5, 0xe6));
+        assert_eq!(reported.cursor, reported.foreground);
         assert_eq!(reported.ansi[1], rgb(0xe0, 0x55, 0x61));
         assert_eq!(reported.ansi[12], rgb(0x4d, 0xc4, 0xff));
     }

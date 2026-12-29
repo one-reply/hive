@@ -67,7 +67,19 @@ fn hive_palettes_keep_stock_roles_and_distinct_jsx_colors() {
             style.syntax.style("link_uri"),
             stock.style.syntax.style("link_uri")
         );
-        assert_eq!(style.editor_background, stock.style.editor_background);
+        assert_eq!(style.editor_invisible, stock.style.editor_invisible);
+        if definition.config.mode.is_dark() {
+            assert_eq!(
+                style.editor_background,
+                Some(definition.terminal.background)
+            );
+            assert_eq!(
+                style.editor_foreground,
+                Some(definition.terminal.foreground)
+            );
+        } else {
+            assert_eq!(style.editor_background, stock.style.editor_background);
+        }
         let roles = [
             "type",
             "tag",
@@ -115,4 +127,48 @@ fn malformed_and_truncated_palettes_fail_without_panicking() {
     }
     let source = SOURCES[0].2.replace("#ffffff", "invalid-color");
     assert!(parse(&source, ThemeMode::Light).is_err());
+}
+
+#[test]
+fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
+    let carbon = dark(DarkTheme::Hive);
+    assert!(std::ptr::eq(carbon, named("Carbon").unwrap()));
+    assert!(named("Hive Dark").is_none());
+    let mut theme = Theme::default();
+    theme.apply_config(&Rc::new(carbon.config.clone()));
+    let style = &theme.highlight_theme.style;
+    for background in [
+        theme.title_bar,
+        theme.sidebar,
+        theme.background,
+        theme.secondary,
+        theme.list_active,
+        theme.tab_active,
+        style.editor_active_line.unwrap(),
+        style.diff_added_background.unwrap(),
+        style.diff_removed_background.unwrap(),
+    ] {
+        for ink in [
+            theme.foreground,
+            theme.muted_foreground,
+            theme.secondary_foreground,
+            theme.success,
+            theme.danger,
+            theme.warning,
+            style.editor_line_number.unwrap(),
+        ] {
+            assert!(
+                contrast(ink, background) >= 4.5,
+                "{ink:?} on {background:?}"
+            );
+        }
+        assert!(contrast(theme.ring, background) >= 3.);
+    }
+    for background in [
+        theme.button_primary,
+        theme.button_primary_hover,
+        theme.button_primary_active,
+    ] {
+        assert!(contrast(theme.button_primary_foreground, background) >= 4.5);
+    }
 }

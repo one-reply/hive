@@ -1829,7 +1829,13 @@ fn code_line(
         .text_size(code.font_size)
         .line_height(code.row_height)
         .when(changed && code.change_background, |this| {
-            this.bg(status.opacity(0.12))
+            let style = &cx.theme().highlight_theme.style;
+            let background = match (conflict_part, side) {
+                (Some(_), _) => None,
+                (_, DiffSide::Original) => style.diff_removed_background,
+                (_, DiffSide::Modified) => style.diff_added_background,
+            };
+            this.bg(background.unwrap_or_else(|| status.opacity(0.12)))
         })
         // An overlay, so the change background shows through a translucent fill.
         .when_some(decoration, |this, background| {
