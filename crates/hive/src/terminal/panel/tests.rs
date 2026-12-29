@@ -98,6 +98,51 @@ fn has_keyboard(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> bool
 }
 
 #[gpui::test]
+fn only_the_focused_pane_in_a_visible_split_has_a_marker(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+
+    let (panel, [left, right], cx) = setup(cx);
+    let marker_positions = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let theme = cx.theme();
+            let accent = crate::ui::theme::readable(theme.ring, theme.background);
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == accent.into())
+                .map(|quad| quad.bounds.center().x)
+                .collect::<Vec<_>>()
+        })
+    };
+
+    let before = marker_positions(cx);
+    assert_eq!(before.len(), 1);
+    assert!(has_keyboard(&left, cx));
+    press(FocusPaneRight, cx);
+    let after = marker_positions(cx);
+    assert_eq!(after.len(), 1);
+    assert!(has_keyboard(&right, cx));
+    assert!(after[0] > before[0]);
+
+    press(ToggleZoom, cx);
+    assert!(marker_positions(cx).is_empty());
+    press(ToggleZoom, cx);
+    assert_eq!(marker_positions(cx), after);
+    cx.simulate_click(point(px(50.), px(50.)), Modifiers::none());
+    draw(cx);
+    assert!(has_keyboard(&left, cx));
+    assert_eq!(marker_positions(cx), before);
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.close_pane(&left, Reveal::Requested, window, cx)
+        })
+    });
+    draw(cx);
+    assert!(has_keyboard(&right, cx));
+    assert!(marker_positions(cx).is_empty());
+}
+
+#[gpui::test]
 fn resize_keys_move_the_divider_beside_the_pane_and_the_sizes_are_saved(cx: &mut TestAppContext) {
     let (panel, [_, right], cx) = setup(cx);
     let before = widths(&panel, cx);

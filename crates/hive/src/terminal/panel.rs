@@ -71,11 +71,6 @@ const PANE_LABEL_WIDTH: Pixels = px(160.);
 /// The icon in the status badge of a pane's agent. The badge is the size of the close button's
 /// box and stands left of it, so hovering the pane moves neither.
 const PANE_STATUS_ICON: Pixels = px(14.);
-/// The focused pane among several glows inward from its edges: this far, and this strong at
-/// the edge itself (a blurred inset shadow shows about half its color there).
-const FOCUS_GLOW_DEPTH: Pixels = px(4.);
-const FOCUS_GLOW_OPACITY: f32 = 0.32;
-const FOCUS_GLOW_DURATION: std::time::Duration = std::time::Duration::from_millis(160);
 
 pub struct TerminalPanel {
     host: Host,

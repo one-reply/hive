@@ -1,8 +1,13 @@
 //! Resizable terminal tiles and their close controls.
 use super::*;
-use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+
+/// Keep the outline inside the grid padding, clear of the divider and the file-drop border.
+const FOCUS_INSET: Pixels = px(2.);
+const OUTLINE_OPACITY: f32 = 0.32;
+const MARKER_WIDTH: Pixels = px(40.);
+const MARKER_HEIGHT: Pixels = px(2.);
 
 impl TerminalPanel {
     /// Splits become resizable groups. The group id is the split's own key and its child count,
@@ -67,11 +72,8 @@ impl TerminalPanel {
         }
     }
 
-    /// One pane. Among split panes, the focused one glows inward from its edges, hovering one
-    /// fades in a close button in its top-right corner, a named one shows its name there and one
-    /// whose agent asks for the user or has ended its turn wears that status. A lone pane has
-    /// nothing to be told apart from: it is closed with its tab, which also names it and shows
-    /// its agent's status. A zoomed pane is alone on screen, so it does not glow.
+    /// A lone pane uses its tab for the name, status and close button. A zoomed pane
+    /// keeps its controls but needs no outline while its neighbours are hidden.
     pub(super) fn render_leaf(
         &self,
         view: &Entity<TerminalView>,
@@ -89,14 +91,7 @@ impl TerminalPanel {
         }
         let hover = Hover::new(pane_id.clone(), window, cx);
         let close_hover = Hover::new((ElementId::from(pane_id.clone()), "close"), window, cx);
-        let focused = view.read(cx).focus_handle().contains_focused(window, cx);
-        let glow = transition(
-            (ElementId::from(pane_id.clone()), "focus-glow"),
-            if focused && !self.zoomed { 1. } else { 0. },
-            Transition::new(FOCUS_GLOW_DURATION).ease(ease_in_out),
-            window,
-            cx,
-        );
+        let focused = !self.zoomed && view.read(cx).focus_handle().contains_focused(window, cx);
         // The find bar takes this corner while it is open.
         let (label, searching) = {
             let view = view.read(cx);
@@ -115,7 +110,6 @@ impl TerminalPanel {
         let theme = cx.theme();
         let (background, border) = (theme.secondary, theme.border);
         let muted = theme.muted_foreground;
-        let glow_color = focus_glow_color(theme.foreground, glow);
         let close = Button::new(("close-pane", view.entity_id()))
             .cursor_pointer()
             .xsmall()
@@ -131,15 +125,7 @@ impl TerminalPanel {
             }))
             .smooth_hover(ButtonLook::Ghost, &close_hover, cx);
         pane.on_hover(hover.listener())
-            .when(glow > 0., |pane| {
-                // Drawn over the terminal, which paints its own opaque background; it has no
-                // listeners, so the terminal under it still gets the pointer.
-                pane.child(div().absolute().inset_0().shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), glow_color)
-                        .blur_radius(FOCUS_GLOW_DEPTH)
-                        .inset(),
-                ]))
-            })
+            .when(focused, |pane| pane.child(focus_outline(cx)))
             .child(
                 h_flex()
                     .absolute()
@@ -193,33 +179,28 @@ impl TerminalPanel {
     }
 }
 
-/// The glow of the focused pane, `strength` of the way in. The theme's text color is light
-/// on a dark theme and dark on a light one, which is the contrast a glow over the terminal
-/// background needs.
-fn focus_glow_color(foreground: Hsla, strength: f32) -> Hsla {
-    foreground.opacity(FOCUS_GLOW_OPACITY * strength.clamp(0., 1.))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{FOCUS_GLOW_OPACITY, focus_glow_color};
-    use gpui_kit::{black, white};
-
-    #[test]
-    fn glow_takes_the_text_color_so_it_contrasts_with_either_theme() {
-        let dark_theme = focus_glow_color(white(), 1.);
-        let light_theme = focus_glow_color(black(), 1.);
-        assert_eq!(dark_theme.l, 1.);
-        assert_eq!(light_theme.l, 0.);
-        assert_eq!(dark_theme.a, FOCUS_GLOW_OPACITY);
-        assert_eq!(light_theme.a, FOCUS_GLOW_OPACITY);
-    }
-
-    #[test]
-    fn glow_fades_with_its_strength_and_never_exceeds_its_ceiling() {
-        assert_eq!(focus_glow_color(white(), 0.).a, 0.);
-        assert_eq!(focus_glow_color(white(), 0.5).a, FOCUS_GLOW_OPACITY / 2.);
-        assert_eq!(focus_glow_color(white(), 3.).a, FOCUS_GLOW_OPACITY);
-        assert_eq!(focus_glow_color(white(), -1.).a, 0.);
-    }
+/// Paint above the opaque terminal without moving its cells or intercepting clicks.
+fn focus_outline(cx: &App) -> Div {
+    let theme = cx.theme();
+    let accent = crate::ui::theme::readable(theme.ring, theme.background);
+    div()
+        .absolute()
+        .inset(FOCUS_INSET)
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(accent.opacity(OUTLINE_OPACITY)),
+        )
+        .child(
+            div()
+                .w(MARKER_WIDTH)
+                .h(MARKER_HEIGHT)
+                .rounded_full()
+                .bg(accent),
+        )
 }
