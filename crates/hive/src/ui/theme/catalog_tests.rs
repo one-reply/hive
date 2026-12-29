@@ -164,6 +164,11 @@ fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
         }
         assert!(contrast(theme.ring, background) >= 3.);
     }
+    for track in [theme.switch, theme.primary] {
+        assert!(contrast(theme.switch_thumb, track) >= 3.);
+        assert!(contrast(track, theme.group_box) >= 3.);
+        assert!(contrast(track, theme.sidebar) >= 3.);
+    }
     for background in [
         theme.button_primary,
         theme.button_primary_hover,

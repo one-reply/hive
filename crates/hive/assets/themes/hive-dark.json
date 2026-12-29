@@ -39,6 +39,8 @@
     "overlay": "#00000080",
     "ring": "#ADBDDA",
     "primary.background": "#ADBDDA",
+    "switch.background": "#747479",
+    "switch.thumb.background": "#151516",
     "drag.border": "#ADBDDA",
     "selection.background": "#ADBDDA4D",
     "button.primary.background": "#29292B",
