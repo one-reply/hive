@@ -798,21 +798,17 @@ impl ThemeColor {
         let active_darken = if config.mode.is_dark() { 0.2 } else { 0.1 };
         let hover_opacity = 0.9;
         let transparent = gpui::transparent_black();
-        let button_background = if config.mode.is_dark() {
-            self.input.mix_oklab(transparent, 0.3)
+        // The same control can sit on the page, a card or a sidebar. Tint its
+        // actual surface so a field can never disappear into a matching fill.
+        let tint = if config.mode.is_dark() {
+            gpui::white()
         } else {
-            self.background
+            gpui::black()
         };
-        apply_background_color!(button, fallback = button_background);
+        apply_background_color!(button, fallback = tint.opacity(0.055));
         apply_color!(button_foreground, fallback = self.foreground);
-        apply_background_color!(
-            button_hover,
-            fallback = self.input.mix_oklab(transparent, 0.5)
-        );
-        apply_background_color!(
-            button_active,
-            fallback = self.input.mix_oklab(transparent, 0.7)
-        );
+        apply_background_color!(button_hover, fallback = tint.opacity(0.09));
+        apply_background_color!(button_active, fallback = tint.opacity(0.13));
         apply_background_color!(primary);
         apply_color!(primary_foreground, fallback = self.foreground);
         apply_background_color!(

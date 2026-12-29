@@ -295,28 +295,12 @@ pub(super) fn repositories(host: &Host, cx: &App) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
-/// An outlined dropdown trigger, so every choice on the form reads as editable. Icon and
-/// label travel as one child: the button spreads separate parts apart, which would float
-/// the label in the middle of a wide field instead of next to its icon.
 pub(super) fn dropdown(
     id: impl Into<ElementId>,
     icon: Lucide,
     label: impl Into<SharedString>,
 ) -> Button {
-    let label = label.into();
-    Button::new(id)
-        .small()
-        .outline()
-        .cursor_pointer()
-        .dropdown_caret(true)
-        .accessibility_label(label.clone())
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap_1p5()
-                .child(Icon::new(icon).size_3p5().flex_none())
-                .child(div().min_w_0().truncate().child(label)),
-        )
+    choice_trigger(id, label).icon(icon)
 }
 
 #[cfg(test)]

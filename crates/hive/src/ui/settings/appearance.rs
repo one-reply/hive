@@ -4,7 +4,7 @@ mod theme_picker;
 
 use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
-use gpui_kit::component::{IndexPath, Sizable as _, v_flex};
+use gpui_kit::component::{IndexPath, v_flex};
 use gpui_kit::*;
 use hive_core::settings::{
     DarkTheme, LightTheme, Scrollbars, ThemeChoice, UI_FONT_SIZE_DEFAULT, UI_FONT_SIZE_MAX,
@@ -241,7 +241,6 @@ impl Render for AppearancePage {
 
 fn font_select(picker: &FontPicker, label: &'static str) -> impl IntoElement {
     Select::new(picker)
-        .small()
         .w(FONT_PICKER_WIDTH)
         .accessibility_label(label)
         .search_placeholder("Search fonts")

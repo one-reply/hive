@@ -169,6 +169,22 @@ fn carbon_keeps_text_and_focus_readable_on_work_and_selected_surfaces() {
         assert!(contrast(track, theme.group_box) >= 3.);
         assert!(contrast(track, theme.sidebar) >= 3.);
     }
+    for surface in [
+        theme.sidebar,
+        theme.background,
+        theme.group_box,
+        theme.popover,
+    ] {
+        let idle = surface.blend(theme.button);
+        let hover = surface.blend(theme.button_hover);
+        let pressed = surface.blend(theme.button_active);
+        assert!(surface.l < idle.l && idle.l < hover.l && hover.l < pressed.l);
+        assert!(contrast(theme.muted_foreground, idle) >= 4.5);
+        assert!(contrast(theme.ring, idle) >= 3.);
+        for fill in [idle, hover, pressed] {
+            assert!(contrast(theme.button_foreground, fill) >= 4.5);
+        }
+    }
     for background in [
         theme.button_primary,
         theme.button_primary_hover,

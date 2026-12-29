@@ -588,15 +588,23 @@ fn area(
 }
 fn field(label: &'static str, input: &Entity<InputState>, cx: &App) -> Div {
     v_flex()
-        .gap_1()
+        .gap_1p5()
         .child(subtle(label, cx))
         .child(TextField::input(Input::new(input), input, cx))
 }
 fn paragraph(label: &'static str, input: &Entity<TextareaState>, cx: &App) -> Div {
     v_flex()
-        .gap_1()
+        .gap_1p5()
         .child(subtle(label, cx))
         .child(TextField::textarea(Textarea::new(input), input, cx))
+}
+
+/// Menu-backed fields share the default height of Input and searchable Select.
+fn choice_trigger(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .cursor_pointer()
+        .dropdown_caret(true)
+        .label(label)
 }
 
 fn choice<V: 'static, T: Clone + PartialEq + 'static>(
@@ -624,14 +632,7 @@ fn icon_choice<V: 'static, T: Clone + PartialEq + 'static>(
         .find(|(v, _)| v == current)
         .map(|(_, s)| s.clone())
         .unwrap_or_else(|| "Select…".into());
-    // Full width and outlined, so it lines up with the model picker as one form.
-    let trigger = Button::new(id)
-        .small()
-        .outline()
-        .w_full()
-        .cursor_pointer()
-        .dropdown_caret(true)
-        .label(label);
+    let trigger = choice_trigger(id, label).w_full();
     let options = options
         .into_iter()
         .map(|(v, label)| (label, &v == current, v))

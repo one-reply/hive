@@ -85,7 +85,6 @@ pub(super) fn render(window: &mut Window, cx: &mut App) -> impl IntoElement {
     );
     let scrollback_menu = Button::new("terminal-scrollback")
         .cursor_pointer()
-        .small()
         .label(lines_label(scrollback))
         .accessibility_label(SCROLLBACK.title)
         .dropdown_caret(true)

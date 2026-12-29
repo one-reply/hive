@@ -3,16 +3,9 @@ impl TemplateEditor {
     pub(super) fn agent_settings(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let form = &self.inspector;
         let agent = form.agent;
-        let trigger = Button::new("stage-agent")
-            .small()
-            .outline()
-            .w_full()
-            .cursor_pointer()
-            .dropdown_caret(true)
-            .icon(
-                crate::ui::agent_logo::icon(agent, cx).text_color(cx.theme().secondary_foreground),
-            )
-            .label(agent.name());
+        let trigger = choice_trigger("stage-agent", agent.name()).w_full().icon(
+            crate::ui::agent_logo::icon(agent, cx).text_color(cx.theme().secondary_foreground),
+        );
         let provider = options_menu(
             trigger,
             AGENTS
@@ -106,8 +99,9 @@ impl TemplateEditor {
                 h_flex()
                     .gap_2()
                     .items_start()
-                    .child(reasoning.flex_1().min_w_0())
-                    .child(self.mode_setting(cx).flex_1().min_w_0()),
+                    .flex_wrap()
+                    .child(reasoning.flex_auto().min_w_0())
+                    .child(self.mode_setting(cx).flex_auto().min_w_0()),
             )
             .child(self.mode_note(cx))
     }

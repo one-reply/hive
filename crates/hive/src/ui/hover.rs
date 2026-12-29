@@ -152,6 +152,7 @@ impl<E: StatefulInteractiveElement + Styled> SmoothHoverBg for E {}
 #[derive(Clone, Copy)]
 pub(crate) enum ButtonLook {
     Ghost,
+    /// The neutral action uses the same fill as fields, including when disabled.
     Outline,
     Primary,
     Danger,
@@ -188,12 +189,12 @@ impl ButtonLook {
                 border: None,
             },
             Self::Outline => ButtonColors {
-                idle_bg: theme.input_background(),
-                hover_bg: theme.input.mix_oklab(theme.transparent, 0.5),
+                idle_bg: theme.button,
+                hover_bg: theme.button_hover,
                 idle_fg: theme.button_foreground,
                 hover_fg: theme.button_foreground,
-                active_bg: theme.input.mix_oklab(theme.transparent, 0.7),
-                border: Some(theme.input),
+                active_bg: theme.button_active,
+                border: None,
             },
             Self::Info => ButtonColors {
                 idle_bg: theme.button_info,
@@ -274,7 +275,7 @@ impl ButtonLook {
     fn library(self, button: Button) -> Button {
         match self {
             Self::Ghost => button.ghost(),
-            Self::Outline => button.outline(),
+            Self::Outline => button,
             Self::Primary => button.primary(),
             Self::Danger => button.danger(),
             Self::Info => button.info(),
@@ -339,8 +340,7 @@ fn styled_button(button: Button, look: ButtonLook, hover: &Hover, cx: &App) -> B
     let colors = look.colors(cx);
     let bg = hover.mix(colors.idle_bg, colors.hover_bg);
     let fg = hover.mix(colors.idle_fg, colors.hover_fg);
-    // A non-outline custom variant draws no border and uses `color` for it; the outline
-    // look adds the border back with the same color in both states.
+    // Segments and semantic pills keep their edge as the fill changes.
     let variant = ButtonCustomVariant::new(cx)
         .color(colors.border.unwrap_or(colors.idle_bg))
         .foreground(fg)

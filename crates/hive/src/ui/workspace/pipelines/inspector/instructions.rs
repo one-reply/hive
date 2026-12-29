@@ -144,7 +144,6 @@ impl PromptPicker {
 
     fn render(&self) -> AnyElement {
         Select::new(&self.select)
-            .small()
             .w_full()
             .accessibility_label("Prompt")
             .search_placeholder("Search prompts")
