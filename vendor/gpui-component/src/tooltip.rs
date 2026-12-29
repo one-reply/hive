@@ -14,11 +14,12 @@ pub use gpui_base::TooltipDefaults;
 use gpui_base::{
     Tooltip as BaseTooltip, TooltipOverlay as BaseTooltipOverlay,
     TooltipRequest as BaseTooltipRequest, TooltipTransition as BaseTooltipTransition,
+    motion::{Presence, Transition},
 };
 
 use crate::{
     ActiveTheme, Placement, StyledExt, ThemeStyled as _,
-    animation::{EffectTransition, ease_in_out_cubic, ease_out_cubic},
+    animation::{EffectTransition, ease_out_cubic},
     kbd::Kbd,
     text::Text,
 };
@@ -151,46 +152,92 @@ pub fn window_overlay(window: &Window, cx: &App) -> Option<Entity<BaseTooltipOve
     WindowState::tooltip_overlay(window, cx)
 }
 
-/// Duration of the slide-down enter animation.
-const ENTER_DURATION: Duration = Duration::from_millis(150);
-/// Duration of the position-slide animation when switching tooltips.
-const SLIDE_DURATION: Duration = Duration::from_millis(200);
+/// Requests hiding the window's shared tooltip with its exit fade before the grace period ends.
+pub fn hide_window_overlay(window: &mut Window, cx: &mut App) {
+    WindowState::mark_tooltip_leaving(window, cx);
+    if let Some(overlay) = window_overlay(window, cx) {
+        overlay.update(cx, |overlay, cx| {
+            overlay.request_hide(window, cx);
+            cx.notify();
+        });
+    }
+}
+
+/// Duration of the fade-and-settle enter and exit transitions.
+const ENTER_DURATION: Duration = Duration::from_millis(140);
+/// Duration of the 2D glide when moving between nearby triggers.
+const SLIDE_DURATION: Duration = Duration::from_millis(170);
+/// Vertical settle offset on enter and exit.
+const RISE: Pixels = px(4.);
+/// Maximum trigger separation that glides across instead of fading in afresh.
+const MAX_GLIDE_X: Pixels = px(240.);
+const MAX_GLIDE_Y: Pixels = px(120.);
+/// Caps the visual travel so wide toolbar jumps still feel composed.
+const MAX_SLIDE_X: Pixels = px(120.);
+const MAX_SLIDE_Y: Pixels = px(32.);
+
 pub(crate) fn render_tooltip(
     content_view: AnyView,
     transition: BaseTooltipTransition,
-    _: &mut Window,
-    _: &mut App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
-    div().child(content_view).map(|element| match transition {
+    let epoch = match transition {
+        BaseTooltipTransition::Enter { epoch } | BaseTooltipTransition::Switch { epoch, .. } => {
+            epoch
+        }
+    };
+    let leaving = WindowState::sync_tooltip_epoch(epoch, window, cx);
+    let visibility = Presence::new("tooltip-visibility", !leaving)
+        .transition(Transition::new(ENTER_DURATION).ease(ease_out_cubic))
+        .sample(window, cx);
+    if leaving && !visibility.should_render() {
+        return div().into_any_element();
+    }
+
+    let surface = div()
+        .relative()
+        .top(RISE * (1. - visibility.progress))
+        .opacity(visibility.progress)
+        .child(content_view);
+
+    match transition {
         BaseTooltipTransition::Switch {
             epoch,
             previous,
             current,
         } => {
-            let same_row = (current.origin.y - previous.origin.y).abs() < px(10.);
-            if !same_row {
-                return element.into_any_element();
-            }
             let dx = current.center().x - previous.center().x;
-            EffectTransition::new(SLIDE_DURATION)
-                .ease(ease_in_out_cubic)
-                .slide_x(-dx, px(0.))
-                .apply(
-                    element,
-                    ElementId::NamedInteger("tooltip-slide".into(), epoch as u64),
-                )
-                .into_any_element()
+            let dy = current.center().y - previous.center().y;
+            let nearby = dx.abs() <= MAX_GLIDE_X && dy.abs() <= MAX_GLIDE_Y;
+            if nearby && (dx != px(0.) || dy != px(0.)) {
+                let from_x = (-dx).clamp(-MAX_SLIDE_X, MAX_SLIDE_X);
+                let from_y = (-dy).clamp(-MAX_SLIDE_Y, MAX_SLIDE_Y);
+                EffectTransition::new(SLIDE_DURATION)
+                    .ease(ease_out_cubic)
+                    .slide_x(from_x, px(0.))
+                    .slide_y(from_y, px(0.))
+                    .apply(
+                        div().relative().child(surface),
+                        ElementId::NamedInteger("tooltip-slide".into(), epoch as u64),
+                    )
+                    .into_any_element()
+            } else if !nearby {
+                EffectTransition::new(ENTER_DURATION)
+                    .ease(ease_out_cubic)
+                    .slide_y(RISE, px(0.))
+                    .fade(0.0, 1.0)
+                    .apply(
+                        div().relative().child(surface),
+                        ElementId::NamedInteger("tooltip-switch-enter".into(), epoch as u64),
+                    )
+                    .into_any_element()
+            } else {
+                surface.into_any_element()
+            }
         }
-        BaseTooltipTransition::Enter { epoch } => EffectTransition::new(ENTER_DURATION)
-            .ease(ease_out_cubic)
-            .slide_y(px(4.), px(0.))
-            .fade(0.0, 1.0)
-            .apply(
-                element,
-                ElementId::NamedInteger("tooltip-enter".into(), epoch as u64),
-            )
-            .into_any_element(),
-    })
+        BaseTooltipTransition::Enter { .. } => surface.into_any_element(),
+    }
 }
 
 // ── Extension trait for managed tooltips ─────────────────────────────────────
@@ -268,6 +315,16 @@ pub(crate) trait ManagedTooltipExt:
         show_delay: Option<Duration>,
         build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
     ) -> Self {
+        self.managed_tooltip_and_hover(preferred_placement, show_delay, None, build_tooltip)
+    }
+
+    fn managed_tooltip_and_hover(
+        self,
+        preferred_placement: Option<Placement>,
+        show_delay: Option<Duration>,
+        extra_hover: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+        build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+    ) -> Self {
         let build_tooltip = Rc::new(build_tooltip);
         let trigger = Rc::new(RefCell::new(TooltipTrigger::default()));
         let trigger_writer = trigger.clone();
@@ -290,6 +347,9 @@ pub(crate) trait ManagedTooltipExt:
             let trigger = trigger.clone();
             let build_tooltip = build_tooltip.clone();
             move |hovered, window, cx| {
+                if let Some(extra_hover) = &extra_hover {
+                    extra_hover(hovered, window, cx);
+                }
                 let trigger = trigger.borrow();
                 let Some(id) = trigger.id.as_ref() else {
                     return;
@@ -327,6 +387,7 @@ pub(crate) trait ManagedTooltipExt:
                     } else {
                         overlay.update(cx, |o: &mut BaseTooltipOverlay, cx| {
                             o.request_hide(window, cx);
+                            cx.notify();
                         });
                     }
                 }

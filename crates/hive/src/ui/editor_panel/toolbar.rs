@@ -4,7 +4,7 @@
 //! Git changes) is in the status bar (`status`); Prepare agent draft is in the editor's
 //! context menu.
 use super::*;
-use crate::ui::segmented::{SEGMENT_RADIUS, segment_track};
+use crate::ui::segmented::{Segment, custom_segmented};
 
 /// `None` when there is nothing to put in the bar: the breadcrumbs are off and the file has
 /// no controls of its own.
@@ -81,37 +81,27 @@ fn preview_mode_switch(
     window: &mut Window,
     cx: &mut Context<EditorPanel>,
 ) -> Div {
-    let track = segment_track(cx).flex_none();
-
-    [PreviewMode::Preview, PreviewMode::Code]
-        .into_iter()
-        .fold(track, |track, mode| {
-            let (id, label) = match mode {
-                PreviewMode::Preview => ("file-preview", "Preview"),
-                PreviewMode::Code => ("file-code", "Code"),
-            };
-            let selected = current == mode;
-            let enabled = mode == PreviewMode::Preview || ready;
-            let hover = Hover::new(id, window, cx).enabled(enabled);
-            track.child(
-                Button::new(id)
-                    .small()
-                    .rounded(SEGMENT_RADIUS)
-                    .cursor_pointer()
-                    .label(label)
-                    .selected(selected)
-                    .toggled(selected)
-                    .disabled(!enabled)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.document
-                            .update(cx, |d, cx| d.set_preview_mode(mode, window, cx));
-                        if mode == PreviewMode::Preview {
-                            this.image_focus.focus(window, cx);
-                        }
-                    }))
-                    .smooth_hover(ButtonLook::Segment { selected }, &hover, cx),
-            )
-        })
+    let panel = cx.entity();
+    custom_segmented(
+        "editor-preview-mode",
+        [
+            Segment::new(PreviewMode::Preview, "Preview"),
+            Segment::new(PreviewMode::Code, "Code").enabled(ready),
+        ],
+        current,
+        move |mode, window, cx| {
+            panel.update(cx, |this, cx| {
+                this.document
+                    .update(cx, |d, cx| d.set_preview_mode(mode, window, cx));
+                if mode == PreviewMode::Preview {
+                    this.image_focus.focus(window, cx);
+                }
+            });
+        },
+        window,
+        cx,
+    )
+    .flex_none()
 }
 
 #[cfg(test)]

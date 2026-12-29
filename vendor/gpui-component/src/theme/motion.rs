@@ -1,7 +1,58 @@
 use std::time::Duration;
 
-use gpui::{Rems, rems};
+use gpui::{Background, Hsla, Rems, Rgba, ease_in_out, rems};
 use gpui_base::{Easing, Spring, Transition};
+
+pub(crate) const HOVER_DURATION: Duration = Duration::from_millis(140);
+
+pub(crate) fn hover_transition() -> Transition {
+    Transition::new(HOVER_DURATION).ease(ease_in_out)
+}
+
+/// Mixes two [`Hsla`] colors in RGB space so gray-to-accent fades never pass through
+/// unrelated hues, returning the exact endpoints at rest.
+pub(crate) fn mix_hsla(idle: Hsla, hovered: Hsla, progress: f32) -> Hsla {
+    let idle = if idle.a == 0. {
+        hovered.alpha(0.)
+    } else {
+        idle
+    };
+    let hovered = if hovered.a == 0. {
+        idle.alpha(0.)
+    } else {
+        hovered
+    };
+    if progress <= 0. {
+        return idle;
+    }
+    if progress >= 1. {
+        return hovered;
+    }
+    let (from, to) = (Rgba::from(idle), Rgba::from(hovered));
+    let channel = |from: f32, to: f32| from + (to - from) * progress;
+    Rgba {
+        r: channel(from.r, to.r),
+        g: channel(from.g, to.g),
+        b: channel(from.b, to.b),
+        a: channel(from.a, to.a),
+    }
+    .into()
+}
+
+/// Mixes two solid [`Background`] fills, returning the exact endpoints at `0.` and `1.`.
+pub(crate) fn mix_background(idle: Background, hovered: Background, progress: f32) -> Background {
+    if progress <= 0. {
+        return idle;
+    }
+    if progress >= 1. {
+        return hovered;
+    }
+    match (idle.as_solid(), hovered.as_solid()) {
+        (Some(from), Some(to)) => mix_hsla(from, to, progress).into(),
+        _ if progress < 0.5 => idle,
+        _ => hovered,
+    }
+}
 
 /// Semantic motion policy shared by styled components.
 #[derive(Clone, Debug)]

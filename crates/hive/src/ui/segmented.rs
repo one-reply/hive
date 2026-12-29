@@ -6,7 +6,8 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{
-    ActiveTheme as _, Colorize as _, Icon, Selectable as _, Sizable as _, h_flex,
+    ActiveTheme as _, Colorize as _, Disableable as _, ElementExt as _, Icon, Selectable as _,
+    Sizable as _, h_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,14 +19,56 @@ use crate::ui::hover::{
 /// The track and its inset segments have concentric corners.
 const TRACK_PADDING: Pixels = px(2.);
 const SEGMENT_GAP: Pixels = px(2.);
-pub(super) const SEGMENT_RADIUS: Pixels = px(12.);
+const SEGMENT_RADIUS: Pixels = px(12.);
 /// How long the raised backdrop takes to slide under a new choice.
 const SLIDE: Duration = Duration::from_millis(220);
+
+/// One choice in a [`custom_segmented`] control, optionally carrying a badge or disabled state.
+pub(crate) struct Segment<T> {
+    choice: T,
+    icon: Option<Lucide>,
+    label: &'static str,
+    tint: Option<Hsla>,
+    badge: Option<AnyElement>,
+    enabled: bool,
+    compact: bool,
+}
+
+impl<T> Segment<T> {
+    pub(crate) fn new(choice: T, label: &'static str) -> Self {
+        Self {
+            choice,
+            icon: None,
+            label,
+            tint: None,
+            badge: None,
+            enabled: true,
+            compact: false,
+        }
+    }
+
+    pub(crate) fn badge(mut self, badge: impl IntoElement) -> Self {
+        self.badge = Some(badge.into_any_element());
+        self
+    }
+
+    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    pub(crate) fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+}
 
 /// What a track remembers between frames to slide its backdrop.
 #[derive(Default)]
 struct Track {
-    /// Each segment's bounds within the track, as last laid out.
+    /// Each segment's raw window bounds, as last laid out.
+    raw: Vec<Bounds<Pixels>>,
+    /// Each segment's bounds relative to the first segment.
     segments: Vec<Bounds<Pixels>>,
     chosen: Option<usize>,
     /// The segment the backdrop slides away from.
@@ -34,8 +77,7 @@ struct Track {
     moves: usize,
 }
 
-/// The preview switch in the editor also uses this track with its own buttons.
-pub(super) fn segment_track(cx: &App) -> Div {
+fn segment_track(cx: &App) -> Div {
     h_flex()
         .relative()
         .flex_wrap()
@@ -62,7 +104,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
 ) -> Div {
     let choices = choices
         .into_iter()
-        .map(|(choice, label)| (choice, None, label, None));
+        .map(|(choice, label)| Segment::new(choice, label));
     track(id, choices.collect(), current, set, window, cx)
 }
 
@@ -75,9 +117,10 @@ pub(crate) fn icon_segmented<T: Copy + PartialEq + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
-    let choices = choices
-        .into_iter()
-        .map(|(choice, icon, label)| (choice, Some(icon), label, None));
+    let choices = choices.into_iter().map(|(choice, icon, label)| Segment {
+        icon: Some(icon),
+        ..Segment::new(choice, label)
+    });
     track(id, choices.collect(), current, set, window, cx)
 }
 
@@ -93,8 +136,24 @@ pub(crate) fn tinted_segmented<T: Copy + PartialEq + 'static>(
 ) -> Div {
     let choices = choices
         .into_iter()
-        .map(|(choice, icon, label, tint)| (choice, Some(icon), label, Some(tint)));
+        .map(|(choice, icon, label, tint)| Segment {
+            icon: Some(icon),
+            tint: Some(tint),
+            ..Segment::new(choice, label)
+        });
     track(id, choices.collect(), current, set, window, cx)
+}
+
+/// A [`segmented`] control whose choices carry custom badges or enabled flags.
+pub(crate) fn custom_segmented<T: Copy + PartialEq + 'static>(
+    id: impl Into<SharedString>,
+    choices: impl IntoIterator<Item = Segment<T>>,
+    current: T,
+    set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Div {
+    track(id, choices.into_iter().collect(), current, set, window, cx)
 }
 
 /// The raised backdrop is drawn apart from the buttons, under them, so it can slide from
@@ -102,18 +161,20 @@ pub(crate) fn tinted_segmented<T: Copy + PartialEq + 'static>(
 /// button raises itself instead.
 fn track<T: Copy + PartialEq + 'static>(
     id: impl Into<SharedString>,
-    choices: Vec<(T, Option<Lucide>, &'static str, Option<Hsla>)>,
+    choices: Vec<Segment<T>>,
     current: T,
     set: impl Fn(T, &mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> Div {
     let id: SharedString = id.into();
-    let chosen = choices.iter().position(|(choice, ..)| *choice == current);
+    let chosen = choices.iter().position(|segment| segment.choice == current);
+    let count = choices.len();
     let state = window.use_keyed_state(SharedString::from(format!("{id}-track")), cx, |_, _| {
         Track::default()
     });
     let (laid_out, previous, moves) = state.update(cx, |track, _| {
+        track.raw.resize(count, Bounds::default());
         if track.chosen != chosen {
             track.previous = track.chosen;
             track.chosen = chosen;
@@ -121,121 +182,147 @@ fn track<T: Copy + PartialEq + 'static>(
         }
         (track.segments.clone(), track.previous, track.moves)
     });
-    let tints: Vec<_> = choices.iter().map(|(.., tint)| *tint).collect();
+    let tints: Vec<_> = choices.iter().map(|segment| segment.tint).collect();
     let target = chosen.and_then(|ix| laid_out.get(ix).copied());
+    let theme = cx.theme();
+    let mut backdrop = target.map(|to| {
+        let from = previous
+            .and_then(|ix| laid_out.get(ix).copied())
+            .unwrap_or(to);
+        let tint_of = |ix: Option<usize>| ix.and_then(|ix| tints.get(ix).copied().flatten());
+        let to_tint = tint_of(chosen);
+        let from_tint = tint_of(previous).or(to_tint);
+        let background = theme.button_hover;
+        div()
+            .absolute()
+            .rounded(SEGMENT_RADIUS)
+            .with_animation(
+                SharedString::from(format!("{id}-backdrop-{moves}")),
+                Animation::new(SLIDE).with_easing(ease_out_quint()),
+                move |backdrop, t| {
+                    let at = slide(from, to, t);
+                    let (fill, edge) = match (from_tint, to_tint) {
+                        (Some(from), Some(to)) => {
+                            // The factor weighs the receiver: `to` grows as the slide ends.
+                            let tint = to.mix_oklab(from, t);
+                            (
+                                tint.opacity(SOFT_IDLE_OPACITY),
+                                Some(tint.opacity(SOFT_BORDER_OPACITY)),
+                            )
+                        }
+                        _ => (background, None),
+                    };
+                    backdrop
+                        .left(at.origin.x)
+                        .top(at.origin.y)
+                        .w(at.size.width)
+                        .h(at.size.height)
+                        .bg(fill)
+                        .when_some(edge, |backdrop, color| {
+                            backdrop.border_1().border_color(color)
+                        })
+                },
+            )
+            .into_any_element()
+    });
+    let view = window.current_view();
     let segments: Vec<_> = choices
         .into_iter()
         .enumerate()
-        .map(|(ix, (choice, icon, label, tint))| {
-            let hover = Hover::new((id.clone(), ix), window, cx);
-            let set = set.clone();
-            let selected = choice == current;
-            let look = match (tint, selected) {
-                (Some(tint), true) => ButtonLook::SegmentOnTint(tint),
-                (None, true) if target.is_some() => ButtonLook::SegmentOnBackdrop,
-                _ => ButtonLook::Segment { selected },
-            };
-            let mut button = Button::new((id.clone(), ix))
-                .cursor_pointer()
-                .small()
-                .rounded(SEGMENT_RADIUS)
-                .font_weight(FontWeight::MEDIUM)
-                .label(label)
-                .selected(selected)
-                .toggled(selected);
-            if selected {
-                button = button.text_color(selected_ink(cx.theme(), tint));
-            }
-            if let Some(icon) = icon {
-                let icon = Icon::new(icon);
-                button = button.icon(match tint {
-                    Some(tint) => icon.text_color(tint),
-                    None => icon,
-                });
-            }
-            let segment = button
-                .on_click(move |_, window, cx| set(choice, window, cx))
-                .smooth_hover(look, &hover, cx);
-            // A border on the first frame would change the width measured for the backdrop.
-            match tint {
-                Some(color) if selected && target.is_none() => segment
+        .map(
+            |(
+                ix,
+                Segment {
+                    choice,
+                    icon,
+                    label,
+                    tint,
+                    badge,
+                    enabled,
+                    compact,
+                },
+            )| {
+                let hover = Hover::new((id.clone(), ix), window, cx).enabled(enabled);
+                let set = set.clone();
+                let selected = choice == current;
+                let look = match (tint, selected) {
+                    (Some(tint), true) => ButtonLook::SegmentOnTint(tint),
+                    (None, true) if target.is_some() => ButtonLook::SegmentOnBackdrop,
+                    _ => ButtonLook::Segment { selected },
+                };
+                let mut button = Button::new((id.clone(), ix))
+                    .cursor_pointer()
+                    .small()
+                    .when(compact, |b| b.px_1p5())
                     .rounded(SEGMENT_RADIUS)
-                    .bg(color.opacity(SOFT_IDLE_OPACITY)),
-                _ => segment,
-            }
-        })
-        .collect();
-    let theme = cx.theme();
-    let backdrop = match target {
-        Some(to) => {
-            let from = previous
-                .and_then(|ix| laid_out.get(ix).copied())
-                .unwrap_or(to);
-            let tint_of = |ix: Option<usize>| ix.and_then(|ix| tints.get(ix).copied().flatten());
-            let to_tint = tint_of(chosen);
-            let from_tint = tint_of(previous).or(to_tint);
-            let background = theme.button_hover;
-            div()
-                .absolute()
-                .rounded(SEGMENT_RADIUS)
-                .with_animation(
-                    SharedString::from(format!("{id}-backdrop-{moves}")),
-                    Animation::new(SLIDE).with_easing(ease_out_quint()),
-                    move |backdrop, t| {
-                        let at = slide(from, to, t);
-                        let (fill, edge) = match (from_tint, to_tint) {
-                            (Some(from), Some(to)) => {
-                                // The factor weighs the receiver: `to` grows as the slide ends.
-                                let tint = to.mix_oklab(from, t);
-                                (
-                                    tint.opacity(SOFT_IDLE_OPACITY),
-                                    Some(tint.opacity(SOFT_BORDER_OPACITY)),
-                                )
+                    .font_weight(FontWeight::MEDIUM)
+                    .label(label)
+                    .selected(selected)
+                    .toggled(selected)
+                    .disabled(!enabled);
+                if selected {
+                    button = button.text_color(selected_ink(cx.theme(), tint));
+                }
+                if let Some(icon) = icon {
+                    let icon = Icon::new(icon);
+                    button = button.icon(match tint {
+                        Some(tint) => icon.text_color(tint),
+                        None => icon,
+                    });
+                }
+                if let Some(badge) = badge {
+                    button = button.child(badge);
+                }
+                let segment = button
+                    .on_click(move |_, window, cx| set(choice, window, cx))
+                    .smooth_hover(look, &hover, cx);
+                // A border on the first frame would change the width measured for the backdrop.
+                let segment = match tint {
+                    Some(color) if selected && target.is_none() => segment
+                        .rounded(SEGMENT_RADIUS)
+                        .bg(color.opacity(SOFT_IDLE_OPACITY)),
+                    _ => segment,
+                };
+                let state = state.clone();
+                // Keep the backdrop inside the first segment slot so only logical segments are
+                // direct children of the track, while the backdrop still paints underneath all of
+                // them.
+                div()
+                    .relative()
+                    .flex_none()
+                    .when(ix == 0, |slot| slot.children(backdrop.take()))
+                    .child(segment)
+                    .on_prepaint(move |bounds, window, cx| {
+                        let moved = state.update(cx, |track, _| {
+                            if let Some(slot) = track.raw.get_mut(ix) {
+                                *slot = bounds;
                             }
-                            _ => (background, None),
-                        };
-                        backdrop
-                            .left(at.origin.x)
-                            .top(at.origin.y)
-                            .w(at.size.width)
-                            .h(at.size.height)
-                            .bg(fill)
-                            .when_some(edge, |backdrop, color| {
-                                backdrop.border_1().border_color(color)
-                            })
-                    },
-                )
-                .into_any_element()
-        }
-        None => div().into_any_element(),
-    };
-    segment_track(cx)
-        // The frame the backdrop is placed in: absolute children start where this one does.
-        .child(div().absolute().inset_0())
-        .child(backdrop)
-        .children(segments)
-        .on_children_prepainted(move |bounds, window, cx| {
-            let segments = segment_bounds(&bounds);
-            let moved = state.update(cx, |track, _| {
-                let moved = track.segments != segments;
-                track.segments = segments;
-                moved
-            });
-            if moved {
-                window.refresh();
-            }
-        })
+                            if ix + 1 < count {
+                                return false;
+                            }
+                            let segments = segment_bounds(&track.raw);
+                            let moved = track.segments != segments;
+                            track.segments = segments;
+                            moved
+                        });
+                        if moved {
+                            window.on_next_frame(move |_, cx| cx.notify(view));
+                        }
+                    })
+            },
+        )
+        .collect();
+    segment_track(cx).children(segments)
 }
 
-/// The segments' bounds relative to the track, from the bounds of all its children: the
-/// frame marker, the backdrop, then one per segment.
+/// The segments' bounds relative to the first segment.
 fn segment_bounds(children: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
-    let Some((frame, rest)) = children.split_first() else {
+    let Some(first) = children.first() else {
         return Vec::new();
     };
-    rest.iter()
-        .skip(1)
-        .map(|b| Bounds::new(b.origin - frame.origin, b.size))
+    children
+        .iter()
+        .map(|b| Bounds::new(b.origin - first.origin, b.size))
         .collect()
 }
 
@@ -319,14 +406,13 @@ mod tests {
     }
 
     #[test]
-    fn segment_bounds_are_relative_to_the_track_and_skip_the_backdrop() {
+    fn segment_bounds_are_relative_to_the_first_segment() {
         use gpui_kit::{Bounds, point, size};
         let at = |x: f32, w: f32| Bounds::new(point(px(x), px(10.)), size(px(w), px(20.)));
-        // The frame marker, the backdrop, then two segments.
-        let children = [at(50., 200.), at(0., 0.), at(53., 90.), at(145., 70.)];
+        let children = [at(53., 90.), at(145., 70.)];
         let segments = super::segment_bounds(&children);
         let within = |x: f32, w: f32| Bounds::new(point(px(x), px(0.)), size(px(w), px(20.)));
-        assert_eq!(segments, [within(3., 90.), within(95., 70.)]);
+        assert_eq!(segments, [within(0., 90.), within(92., 70.)]);
         assert!(super::segment_bounds(&[]).is_empty());
     }
 

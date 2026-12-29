@@ -222,7 +222,23 @@ impl TabGroupRenderer for CenterTabs {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        self.skin.render_active_panel(panel, group, window, cx)
+        if group.is_collapsed() {
+            return Empty.into_any_element();
+        }
+        let entered = crate::ui::entrance::entering(
+            SharedString::from(format!("center-panel:{:?}", group.node())),
+            panel.entity_id(),
+            window,
+            cx,
+        );
+        div()
+            .id("tab-content")
+            .overflow_y_scroll()
+            .overflow_x_hidden()
+            .flex_1()
+            .when(entered < 1., |el| el.opacity(entered))
+            .child(panel.cached(StyleRefinement::default().absolute().size_full()))
+            .into_any_element()
     }
 
     fn render_drop_indicator(

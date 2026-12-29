@@ -95,11 +95,18 @@ impl GitPanel {
         let stage_id: SharedString = format!("stage-group-{label}").into();
         let header_hover = Hover::new(header_id.clone(), window, cx);
         let stage_hover = Hover::new(stage_id.clone(), window, cx).enabled(!busy);
-        let chevron = if !self.collapsed.contains(label) {
-            Lucide::ChevronDown
-        } else {
-            Lucide::ChevronRight
-        };
+        let unfolded = gpui_kit::base::motion::transition(
+            (header_id.clone(), "chevron"),
+            if !self.collapsed.contains(label) {
+                std::f32::consts::FRAC_PI_2
+            } else {
+                0.
+            },
+            gpui_kit::base::motion::Transition::new(std::time::Duration::from_millis(160))
+                .ease(ease_in_out),
+            window,
+            cx,
+        );
         h_flex()
             .id(header_id)
             .w_full()
@@ -117,7 +124,12 @@ impl GitPanel {
                 cx.theme().foreground.opacity(0.),
                 cx.theme().foreground.opacity(0.04),
             )
-            .child(Icon::new(chevron).size_3().text_color(muted))
+            .child(
+                Icon::new(Lucide::ChevronRight)
+                    .rotate(radians(unfolded))
+                    .size_3()
+                    .text_color(muted),
+            )
             .child(
                 div()
                     .text_size(META_TEXT)
