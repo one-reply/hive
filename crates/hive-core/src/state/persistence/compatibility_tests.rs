@@ -149,6 +149,8 @@ fn every_released_schema_loads_whole_with_nothing_reset_or_dropped() {
         // This release wrote the stock dictation prompt even for an unconfigured microphone.
         if release == "1.0.39" {
             written["settings"]["dictation"]["prompt"] = crate::dictation::DEFAULT_PROMPT.into();
+            assert!(written["settings"]["dictation"]["language"].is_null());
+            written["settings"]["dictation"]["language"] = "Auto".into();
         }
         assert_reads_as_written(&read["settings"], &written["settings"], release, "settings");
         let runs = |state: &Value| -> Vec<(u64, String)> {

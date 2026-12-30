@@ -259,6 +259,9 @@ fn moving_drawer_changes_the_hit_area_but_only_settled_columns_reflow_the_pty(
         assert!(visible.in_unfilled_columns(width.bounds.bottom_right()));
         assert_eq!(rightmost(visible), usize::from(columns) - 1);
 
+        // The last frame of motion must reach the screen before history reflows.
+        assert!(view.set_grid(width, false, cx));
+        assert_eq!(current_size(cx).cols, columns);
         assert!(!view.set_grid(width, false, cx));
         assert_eq!(current_size(cx).cols, width.cols);
         assert_eq!(rightmost(view.grid.unwrap()), usize::from(width.cols) - 1);
@@ -307,6 +310,7 @@ fn unfilled_columns_ignore_new_selection_and_application_wheel_but_allow_history
             let terminal = session.read(cx).terminal().unwrap();
             assert_eq!(terminal.term().lock().grid().display_offset(), 1);
 
+            assert!(view.set_grid(viewport, false, cx));
             assert!(!view.set_grid(viewport, false, cx));
             view.mouse_down(&click, window, cx);
             assert!(view.selecting);

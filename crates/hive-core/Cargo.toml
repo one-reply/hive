@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["desktop"]
-desktop = ["dep:alacritty_terminal", "dep:rustix-openpty", "dep:polling", "dep:ureq", "dep:async-channel", "dep:security-framework", "dep:markdown", "dep:similar", "dep:tree-sitter-json", "dep:node-semver", "dep:serde-saphyr", "dep:serde_json_lenient", "dep:yarn-lock-parser"]
+desktop = ["dep:alacritty_terminal", "dep:rustix-openpty", "dep:polling", "dep:ureq", "dep:tinyasr", "dep:flate2", "dep:async-channel", "dep:security-framework", "dep:markdown", "dep:similar", "dep:tree-sitter-json", "dep:node-semver", "dep:serde-saphyr", "dep:serde_json_lenient", "dep:yarn-lock-parser"]
 remote-helper = ["dep:notify", "dep:async-channel", "dep:rustix-openpty", "dep:vt100"]
 # Exposes `git::testing`, the hermetic Git environment, to the tests of other crates. It adds
 # functions only: nothing behaves differently until a test calls them.
@@ -31,6 +31,8 @@ sha2.workspace = true
 lsp-types.workspace = true
 markdown = { workspace = true, optional = true }
 ureq = { workspace = true, optional = true }
+tinyasr = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 base64.workspace = true
 chrono.workspace = true
 thiserror.workspace = true

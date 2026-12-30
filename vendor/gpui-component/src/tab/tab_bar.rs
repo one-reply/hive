@@ -688,7 +688,7 @@ impl RenderOnce for TabBar {
                             // Room for the end tabs' curves inside the viewport.
                             .px(overhang)
                             .pt(tabs_top_padding)
-                            .gap(gap)
+                            .gap(self.style.gap.width.unwrap_or(gap.into()))
                             .overflow_x_scroll()
                             .lock_scroll_axis()
                             .track_scroll(&scroll_handle)

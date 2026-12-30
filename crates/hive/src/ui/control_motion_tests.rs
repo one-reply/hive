@@ -145,6 +145,7 @@ impl Render for SidebarTabs {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         TabBar::new("sidebar")
             .bg(gpui::transparent_black())
+            .gap_0p5()
             .selected_index(self.0)
             .child("Git")
             .child("Files")
@@ -194,6 +195,8 @@ fn tab_fill_slides_and_resizes_from_its_current_position(cx: &mut TestAppContext
     cx.update(|_, cx| cx.set_reduce_motion(true));
     assert_eq!(select(1, cx), 0);
     let files = tab_fill(cx);
+    let gap = cx.update(|window, _| gpui::px(2.).scale(window.scale_factor()));
+    assert_eq!(files.left() - git.right(), gap);
     assert!(git.left() < moving.left() && moving.left() < files.left());
     assert!(git.size.width < moving.size.width && moving.size.width < files.size.width);
 }

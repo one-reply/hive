@@ -136,17 +136,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The outer column clips the fixed-width content as the sidebar slides in and out.
-    pub(super) fn render_right_sidebar(
-        &self,
-        openness: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn render_right_sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let selected_files = RightTab::selected(cx).is_files();
         let entered = entering("right-sidebar-tab", selected_files, window, cx);
         let git_absent = AppState::get(cx).git.read(cx).has_no_repository();
-        let width = self.git_width;
         let tab =
             |label: &'static str, icon: Lucide, choice, enabled: bool| {
                 Tab::new()
@@ -170,15 +163,13 @@ impl Workspace {
                     .flex_1()
                     .h_full()
                     .px_2()
+                    .gap_0p5()
                     .selected_index(usize::from(selected_files))
                     .child(tab("Git", Lucide::GitBranch, RightTab::Git, !git_absent))
                     .child(tab("Files", Lucide::Folder, RightTab::Files, true)),
             );
-        let content = v_flex()
+        v_flex()
             .track_focus(&self.inspector_focus)
-            .h_full()
-            .w(width)
-            .flex_none()
             .bg(cx.theme().sidebar)
             .child(header)
             .child(div().flex_1().min_h_0().child(if selected_files {
@@ -186,16 +177,7 @@ impl Workspace {
             } else {
                 self.sync_git_file(cx);
                 super::cached_at_rest(&self.git_panel, entered)
-            }));
-        // Right-aligned so the content's left edge moves while its right edge stays put.
-        v_flex()
-            .h_full()
-            .w(width * openness)
-            .flex_shrink_0()
-            .items_end()
-            .overflow_hidden()
-            .child(content)
-            .into_any_element()
+            }))
     }
 
     fn finish_git_resize(&mut self, cx: &mut Context<Self>) {

@@ -1,9 +1,10 @@
 //! The editor header bar: compact file/symbol breadcrumbs, when Settings → Editor shows them,
-//! then the controls of what kind of file this is (Preview and Code of an SVG or Markdown).
+//! then image zoom and the Preview / Code switch for SVG and Markdown.
 //! Everything about the file's tools (problems, language server, dependency versions, Format,
 //! Git changes) is in the status bar (`status`); Prepare agent draft is in the editor's
 //! context menu.
 use super::*;
+use crate::state::documents::PreviewState;
 use crate::ui::segmented::{Segment, custom_segmented};
 
 /// `None` when there is nothing to put in the bar: the breadcrumbs are off and the file has
@@ -18,22 +19,30 @@ pub(super) fn render(
         .shows_breadcrumbs()
         .then(|| navigation::breadcrumbs(document, cx));
     let ready = document.base.is_some() && !document.path_busy;
+    let zoomable = document.content.shows_image()
+        && document
+            .content
+            .preview()
+            .is_some_and(|preview| matches!(preview.state, PreviewState::Ready { .. }));
     let controls = file_controls(&panel.document, ready, window, cx);
-    if breadcrumbs.is_none() && controls.is_none() {
+    let zoom_only = breadcrumbs.is_none() && controls.is_none();
+    if zoom_only && !zoomable {
         return None;
     }
-    let changes = status::change_choice(panel.changes).map(|choose| {
-        let hover = Hover::new("toolbar-show-changes", window, cx);
-        Button::new("toolbar-show-changes")
-            .cursor_pointer()
-            .small()
-            .icon(Lucide::GitCompareArrows)
-            .label("Show changes")
-            .on_click(
-                cx.listener(move |panel, _, window, cx| panel.show_changes(choose, window, cx)),
-            )
-            .smooth_hover(ButtonLook::Ghost, &hover, cx)
-    });
+    let changes = status::change_choice(panel.changes)
+        .filter(|_| !zoom_only)
+        .map(|choose| {
+            let hover = Hover::new("toolbar-show-changes", window, cx);
+            Button::new("toolbar-show-changes")
+                .cursor_pointer()
+                .small()
+                .icon(Lucide::GitCompareArrows)
+                .label("Show changes")
+                .on_click(
+                    cx.listener(move |panel, _, window, cx| panel.show_changes(choose, window, cx)),
+                )
+                .smooth_hover(ButtonLook::Ghost, &hover, cx)
+        });
     Some(
         h_flex()
             .id("file-toolbar")
@@ -54,6 +63,9 @@ pub(super) fn render(
             .when(breadcrumbs.is_none(), |bar| bar.justify_end())
             .children(breadcrumbs)
             .children(changes)
+            .when(zoomable, |bar| {
+                bar.child(image_preview::controls(&panel.image_zoom, window, cx))
+            })
             .children(controls),
     )
 }
@@ -109,7 +121,7 @@ mod tests {
     use super::render;
     use crate::{
         state::{
-            documents::{Documents, OpenFile},
+            documents::{Content, Documents, OpenFile, PreviewState},
             git::Git,
             projects::Projects,
             store::Store,
@@ -119,7 +131,10 @@ mod tests {
     use gpui_kit::{
         self as gpui,
         prelude::*,
-        {Context, Entity, Pixels, TestAppContext, WeakEntity, Window, div, px},
+        {
+            Context, Entity, PinchEvent, Pixels, RenderImage, ScrollDelta, ScrollEvent,
+            TestAppContext, WeakEntity, Window, div, point, px,
+        },
     };
     use hive_core::{files::Snapshot, host::Host, projects::Target};
     use std::path::Path;
@@ -141,6 +156,18 @@ mod tests {
         breadcrumbs: bool,
         cx: &'a mut TestAppContext,
     ) -> (Entity<ToolbarHost>, &'a mut gpui::VisualTestContext) {
+        let panel = make_panel(path, breadcrumbs, cx);
+        cx.add_window_view(|window, cx| ToolbarHost {
+            width: px(1000.),
+            panel: cx.new(|cx| panel(window, cx)),
+        })
+    }
+
+    fn make_panel(
+        path: &'static str,
+        breadcrumbs: bool,
+        cx: &mut TestAppContext,
+    ) -> impl FnOnce(&mut Window, &mut Context<EditorPanel>) -> EditorPanel + use<> {
         cx.update(gpui::init);
         let store = cx.new(|cx| {
             let mut store = Store::with_held_recovery(cx);
@@ -150,7 +177,7 @@ mod tests {
         let projects = cx.new(|cx| Projects::new(&store, cx));
         let git = cx.new(|cx| Git::new(projects, cx));
         let documents = cx.new(|cx| Documents::new(store, Default::default(), cx));
-        cx.add_window_view(|window, cx| {
+        move |window, cx| {
             let path = Path::new(path);
             let request = OpenFile {
                 target: Target {
@@ -167,17 +194,60 @@ mod tests {
             let document = documents.update(cx, |documents, cx| {
                 documents.open_edited_for_test(request, base, "{ }\n", window, cx)
             });
-            ToolbarHost {
-                width: px(1000.),
-                panel: cx.new(|cx| {
-                    EditorPanel::with_document(document, git, WeakEntity::new_invalid(), window, cx)
-                }),
-            }
-        })
+            EditorPanel::with_document(document, git, WeakEntity::new_invalid(), window, cx)
+        }
     }
 
     fn draw(cx: &mut gpui::VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    #[gpui::test]
+    fn image_buttons_pinch_and_wheel_control_the_same_preview(cx: &mut TestAppContext) {
+        let panel = make_panel("image.png", false, cx);
+        let (panel, cx) = cx.add_window_view(panel);
+        let document = cx.read(|cx| panel.read(cx).document.clone());
+        draw(cx);
+        assert!(cx.debug_bounds("image-zoom-in").is_none());
+        document.update(cx, |doc, cx| {
+            let Content::Raster(preview) = &mut doc.content else {
+                panic!("expected a raster")
+            };
+            preview.state = PreviewState::Ready {
+                image: RenderImage::new(vec![::image::Frame::new(::image::RgbaImage::new(1, 1))])
+                    .into(),
+                omitted_resources: false,
+            };
+            cx.notify();
+        });
+        let scale = |cx: &gpui::VisualTestContext| cx.read(|cx| panel.read(cx).image_zoom.scale());
+        let click = |id, cx: &mut gpui::VisualTestContext| {
+            draw(cx);
+            let center = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(center, Default::default());
+        };
+        click("image-zoom-in", cx);
+        assert!(scale(cx) > 1.);
+        click("image-fit", cx);
+        assert_eq!(scale(cx), 1.);
+        click("image-zoom-out", cx);
+        assert!(scale(cx) < 1.);
+        click("image-fit", cx);
+        draw(cx);
+        let position = cx.debug_bounds("file-image").unwrap().center();
+        cx.simulate_mouse_move(position, None, Default::default());
+        cx.simulate_event(PinchEvent {
+            position,
+            delta: 1.,
+            ..Default::default()
+        });
+        assert_eq!(scale(cx), 2.);
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        assert!(scale(cx) < 2.);
     }
 
     #[gpui::test]

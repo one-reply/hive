@@ -13,7 +13,7 @@ use objc2::runtime::AnyObject;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ptr::NonNull;
 
-use crate::state::dictation::{Availability, Phase};
+use crate::state::dictation::Phase;
 use crate::state::global_dictation::{GlobalDictation, Outcome, Stage};
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 
@@ -173,15 +173,9 @@ fn outcome_text(outcome: &Outcome) -> SharedString {
         Outcome::Pasted => "Pasted".into(),
         Outcome::Copied => "Copied to the clipboard".into(),
         Outcome::NothingHeard => "Nothing heard".into(),
-        Outcome::Unavailable(Availability::Unconfigured | Availability::Ready) => {
-            "Choose a model in Settings → Dictation".into()
-        }
-        Outcome::Unavailable(Availability::MissingKey(provider)) => {
-            format!("{provider} has no API key").into()
-        }
-        Outcome::Unavailable(Availability::Unbundled) => {
-            "Dictation records only in the Hive app".into()
-        }
+        Outcome::PastedWithoutFormatting => "AI formatting failed. Pasted original text.".into(),
+        Outcome::CopiedWithoutFormatting => "AI formatting failed. Copied original text.".into(),
+        Outcome::Unbundled => "Dictation records only in the Hive app".into(),
         Outcome::Blocked => "macOS does not let Hive use the microphone".into(),
         Outcome::Failed(message) => message.clone(),
     }
@@ -271,6 +265,8 @@ impl Render for Overlay {
                 phase => {
                     let status = if global.stage() == Stage::Delivering {
                         "Inserting…"
+                    } else if matches!(phase, Phase::Formatting) {
+                        "Formatting…"
                     } else if matches!(phase, Phase::Transcribing) {
                         "Transcribing…"
                     } else {

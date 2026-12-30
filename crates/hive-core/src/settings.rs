@@ -692,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn dictation_defaults_to_unconfigured_and_round_trips() {
+    fn dictation_defaults_to_local_and_round_trips() {
         use crate::llm::Provider;
         // A settings object as 1.0.33 wrote it: the field is absent.
         let mut settings: Settings =
@@ -704,11 +704,10 @@ mod tests {
             crate::dictation::DEFAULT_PROMPT
         );
 
-        settings
-            .dictation
-            .set_provider(Some(Provider::OpenAi))
-            .expect("an audio provider");
-        settings.dictation.set_model(Some("gpt-audio".into()));
+        assert!(!settings.dictation.formatting_enabled());
+        settings.dictation.set_provider(Some(Provider::OpenAi));
+        settings.dictation.set_model(Some("text-model".into()));
+        settings.dictation.set_formatting_enabled(true);
         settings
             .dictation
             .set_prompt("Transcribe.".into())

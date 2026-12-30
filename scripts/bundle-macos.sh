@@ -47,6 +47,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 mkdir -p "$app/Contents/Frameworks"
 ditto "$sparkle/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
 cp "$executable" "$app/Contents/MacOS/hive"
+python3 scripts/install-tinyasr.py "$app/Contents/Resources/tinyasr"
 if [[ -f target/remote/manifest.json ]]; then
     cp -R target/remote "$app/Contents/Resources/remote"
 elif [[ "${1:-debug}" == release ]]; then

@@ -3080,7 +3080,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hive"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
@@ -3110,12 +3110,13 @@ dependencies = [
 
 [[package]]
 name = "hive-core"
-version = "2.0.1"
+version = "2.0.2"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
  "base64 0.23.1",
  "chrono",
+ "flate2",
  "globset",
  "image",
  "libc",
@@ -3139,6 +3140,7 @@ dependencies = [
  "shlex",
  "similar 3.2.1",
  "thiserror 2.0.21",
+ "tinyasr",
  "tracing",
  "tracing-subscriber",
  "tree-sitter",
@@ -7199,6 +7201,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyasr"
+version = "0.1.0"
+
+[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7954,9 +7960,7 @@ checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64 0.23.1",
  "flate2",
- "getrandom 0.4.3",
  "log",
- "mime_guess",
  "percent-encoding",
  "rustls",
  "rustls-pki-types",

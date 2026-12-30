@@ -172,12 +172,20 @@ impl GitPanel {
                     this.manual_refresh = false;
                 }
                 let target = state.target.clone();
+                let busy = state.is_busy();
                 let draft = target
                     .as_ref()
                     .map(|t| state.draft(t).to_string())
                     .unwrap_or_default();
+                // A folding filter stays mounted while its section is already gone.
+                let active = this.active_filter(state);
+                for field in [&this.filter, &this.commit_filter] {
+                    if active != Some(field) && field.focus_handle(cx).is_focused(window) {
+                        window.blur(cx);
+                    }
+                }
                 // The menu lists what this worktree allowed while it was idle.
-                if this.draft_target != target || state.is_busy() {
+                if this.draft_target != target || busy {
                     this.close_actions_menu(window, cx);
                 }
                 if this.draft_target != target {
@@ -260,6 +268,23 @@ impl GitPanel {
         }
     }
 
+    fn active_filter(&self, git: &Git) -> Option<&Entity<InputState>> {
+        if git.target.is_none() || git.has_no_repository() {
+            return None;
+        }
+        match git.section {
+            Section::Changes => git
+                .status
+                .as_ref()
+                .is_some_and(|s| !s.files.is_empty())
+                .then_some(&self.filter),
+            Section::History if git.selected_commit.is_none() => {
+                (!git.commits.is_empty()).then_some(&self.commit_filter)
+            }
+            Section::Compare | Section::History => (!git.files.is_empty()).then_some(&self.filter),
+        }
+    }
+
     fn toggle_group(&mut self, group: &'static str, cx: &mut Context<Self>) {
         if !self.collapsed.remove(group) {
             self.collapsed.insert(group);
@@ -314,14 +339,9 @@ impl Render for GitPanel {
         let busy = state.is_busy();
         let section = state.section;
         let error: Option<SharedString> = state.error.clone().map(Into::into);
-        let has_files = match section {
-            Section::Changes => status.as_ref().is_some_and(|s| !s.files.is_empty()),
-            Section::Compare => !state.files.is_empty(),
-            Section::History => state.selected_commit.is_some() && !state.files.is_empty(),
-        };
-        let has_commits = section == Section::History
-            && state.selected_commit.is_none()
-            && !state.commits.is_empty();
+        let active = self.active_filter(state);
+        let has_files = active == Some(&self.filter);
+        let has_commits = active == Some(&self.commit_filter);
         let changes = status.as_ref().map(|s| s.files.len()).unwrap_or(0);
         let banner =
             operation::Banner::new(state.operation_context(), state.conflicted_paths().len());
@@ -378,6 +398,7 @@ impl Render for GitPanel {
                     files_filter_open,
                     div().px_3().py_2().child(TextField::input(
                         Input::new(&self.filter)
+                            .readonly(!has_files)
                             .prefix(Icon::new(Lucide::Search).size_3p5())
                             .cleanable(true),
                         &self.filter,
@@ -391,6 +412,7 @@ impl Render for GitPanel {
                     commits_filter_open,
                     div().px_3().py_2().child(TextField::input(
                         Input::new(&self.commit_filter)
+                            .readonly(!has_commits)
                             .prefix(Icon::new(Lucide::Search).size_3p5())
                             .cleanable(true),
                         &self.commit_filter,

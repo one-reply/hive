@@ -39,9 +39,7 @@ pub(crate) enum Models {
 }
 
 impl Models {
-    /// The loaded models that generate plain text, or `None` while there is no catalog. The
-    /// catalog also holds the audio-only models dictation offers; those cannot write a commit
-    /// message.
+    /// Models that can format a transcript or write a commit message.
     pub(crate) fn text(&self) -> Option<Vec<&llm::Model>> {
         match self {
             Self::Ready(models) => Some(models.iter().filter(|m| m.generates_text()).collect()),
