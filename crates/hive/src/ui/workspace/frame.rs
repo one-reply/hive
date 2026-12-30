@@ -9,6 +9,39 @@ pub(super) fn sidebar_layout(width: Pixels, openness: f32) -> (Pixels, Pixels) {
     (width * openness, WORKSPACE_MARGIN * (1. - openness))
 }
 
+pub(super) fn sidebar_slot(
+    content: impl IntoElement,
+    width: Pixels,
+    visible_width: Pixels,
+    background: Hsla,
+) -> Div {
+    // GPUI keys cached views by their clip. Keep it fixed and cover the hidden rows.
+    let cover = visible_width < width && background.a == 1.;
+    div()
+        .h_full()
+        .w(visible_width)
+        .flex_none()
+        .when(background.a < 1., |slot| slot.overflow_hidden())
+        .child(
+            div()
+                .relative()
+                .w(width)
+                .h_full()
+                .overflow_hidden()
+                .child(content)
+                .when(cover, |panel| {
+                    panel.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .left(visible_width)
+                            .bg(background)
+                            .occlude(),
+                    )
+                }),
+        )
+}
+
 /// GPUI clips children to a rectangle. Paint the window background outside the curve
 /// after the dock and drawers, before GPUI draws the frame's own translucent border.
 pub(super) fn workspace_frame(content: Div, window: &Window, cx: &App) -> Div {
@@ -52,6 +85,68 @@ mod tests {
             previous = sidebar + margin;
         }
         assert_eq!(previous, WORKSPACE_MARGIN);
+    }
+
+    #[gpui::test]
+    fn sliding_sidebar_reuses_its_contents_and_only_accepts_visible_clicks(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::{Entity, Pixels, blue, point};
+
+        #[derive(Default)]
+        struct Panel {
+            builds: usize,
+            clicks: usize,
+        }
+        impl Render for Panel {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                self.builds += 1;
+                div()
+                    .id("row")
+                    .size_full()
+                    .bg(red())
+                    .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+            }
+        }
+
+        struct Drawer(Entity<Panel>, Pixels);
+        impl Render for Drawer {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let panel = super::super::cached(&self.0);
+                div()
+                    .size_full()
+                    .flex()
+                    .child(super::sidebar_slot(panel, px(200.), self.1, blue()))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (drawer, cx) =
+            cx.add_window_view(|_, cx| Drawer(cx.new(|_| Panel::default()), px(200.)));
+        let panel = drawer.read_with(cx, |drawer, _| drawer.0.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let builds = panel.read_with(cx, |panel, _| panel.builds);
+        drawer.update(cx, |drawer, cx| {
+            drawer.1 = px(100.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(panel.read(cx).builds, builds);
+            let quads = window.painted_quads();
+            let row = quads.iter().find(|q| q.background == red().into()).unwrap();
+            let mask = quads
+                .iter()
+                .find(|q| q.background == blue().into())
+                .unwrap();
+            assert!(row.order < mask.order);
+            assert_eq!(mask.bounds.left(), row.bounds.center().x);
+            assert_eq!(mask.bounds.right(), row.bounds.right());
+        });
+        cx.simulate_click(point(px(150.), px(10.)), Default::default());
+        assert_eq!(panel.read_with(cx, |panel, _| panel.clicks), 0);
+        cx.simulate_click(point(px(50.), px(10.)), Default::default());
+        assert_eq!(panel.read_with(cx, |panel, _| panel.clicks), 1);
     }
 
     struct Dock;

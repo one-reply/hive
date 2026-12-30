@@ -146,14 +146,14 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let (search, sample) = self.search.shown("terminal-search-card", window, cx)?;
+        let (input, missed) = (search.input.clone(), search.missed);
         let covered = self.covered_rows(window);
         let rows = self
             .session
             .read(cx)
             .terminal()
             .and_then(Terminal::selection_rows);
-        let (search, sample) = self.search.shown("terminal-search-card", window, cx)?;
-        let (input, missed) = (search.input.clone(), search.missed);
         let older = Hover::new("terminal-search-older", window, cx);
         let newer = Hover::new("terminal-search-newer", window, cx);
         let close = Hover::new("terminal-search-close", window, cx);

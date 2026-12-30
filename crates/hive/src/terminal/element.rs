@@ -413,22 +413,24 @@ impl Element for TerminalElement {
                 }
             });
             let line_height = prepaint.line_height;
-            let (plain, decorated): (Vec<_>, Vec<_>) = prepaint
-                .glyphs
-                .drain(..)
-                .partition(|(_, _, decoration)| !glyph_cache::has_lines(decoration));
+            // Borrow the prepared glyphs instead of copying a screenful into two new buffers.
             window.paint_layer(bounds, |window| {
-                for (origin, layout, decoration) in &plain {
-                    paint_glyphs(*origin, layout, line_height, decoration.color, window);
+                for (origin, layout, decoration) in &prepaint.glyphs {
+                    if !glyph_cache::has_lines(decoration) {
+                        paint_glyphs(*origin, layout, line_height, decoration.color, window);
+                    }
                 }
             });
-            for (origin, layout, decoration) in decorated {
+            for (origin, layout, decoration) in &prepaint.glyphs {
+                if !glyph_cache::has_lines(decoration) {
+                    continue;
+                }
                 let _ = layout.paint(
-                    origin,
+                    *origin,
                     line_height,
                     TextAlign::Left,
                     None,
-                    std::slice::from_ref(&decoration),
+                    std::slice::from_ref(decoration),
                     window,
                     cx,
                 );

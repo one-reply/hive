@@ -55,6 +55,7 @@ pub struct TerminalView {
     /// Fractional scroll-wheel lines not yet applied.
     scroll_remainder: f32,
     grid: Option<GridGeometry>,
+    drawer_was_moving: bool,
     glyph_cache: GlyphCache,
     /// Blink steps since the cursor was last lit by input or a focus change.
     cursor_step: usize,
@@ -173,6 +174,7 @@ impl TerminalView {
             shell: None,
             scroll_remainder: 0.,
             grid: None,
+            drawer_was_moving: false,
             glyph_cache: GlyphCache::default(),
             cursor_step: 0,
             cursor_tick: None,
@@ -252,7 +254,9 @@ impl TerminalView {
         drawer_moving: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        let columns = if drawer_moving {
+        // Draw the final panel position before a long scrollback reflow can block it.
+        let was_moving = std::mem::replace(&mut self.drawer_was_moving, drawer_moving);
+        let columns = if drawer_moving || was_moving {
             self.session
                 .read(cx)
                 .terminal()

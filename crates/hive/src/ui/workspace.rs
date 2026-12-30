@@ -737,18 +737,13 @@ impl Render for Workspace {
         self.drawers_moving = (left > 0. && left < 1.) || (right > 0. && right < 1.);
         let width = self.sidebar_width;
         let (visible_width, left_margin) = frame::sidebar_layout(width, left);
-        let left_el = div()
-            .track_focus(&self.sidebar_focus)
-            .h_full()
-            .w(visible_width)
-            .flex_none()
-            .overflow_hidden()
-            .when(left > 0., |el| {
-                let navigation = self
-                    .pipeline_sidebar()
-                    .unwrap_or_else(|| cached(&self.sidebar).into_any_element());
-                el.child(div().w(width).h_full().child(navigation))
-            });
+        let left_el = (left > 0.).then(|| {
+            let navigation = self
+                .pipeline_sidebar()
+                .unwrap_or_else(|| cached(&self.sidebar).into_any_element());
+            frame::sidebar_slot(navigation, width, visible_width, bg)
+                .track_focus(&self.sidebar_focus)
+        });
         let center_el = v_flex()
             .flex_1()
             .min_w_0()
@@ -776,7 +771,7 @@ impl Render for Workspace {
             .relative()
             .flex_1()
             .min_h_0()
-            .child(left_el)
+            .children(left_el)
             .child(frame::workspace_frame(content, window, cx))
             .when(open && left >= 1., |el| {
                 el.child(self.render_sidebar_resize_handle(cx))
