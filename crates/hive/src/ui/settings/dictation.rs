@@ -14,6 +14,7 @@ use super::search::Findable;
 pub(super) fn findables() -> Vec<Findable> {
     [
         &transcription::TRANSCRIPTION,
+        &transcription::FORMATTING,
         &anywhere::ANYWHERE,
         &keys::HOLD,
         &keys::TOGGLE,

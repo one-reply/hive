@@ -17,8 +17,24 @@ impl TerminalSession {
         self.enqueue_input(Input::Bytes(bytes), cx);
     }
 
-    pub(crate) fn paste_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.enqueue_input(Input::Text(text), cx);
+    pub(crate) fn paste_transcript(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(terminal) = self.terminal().filter(|_| !self.exited) else {
+            return false;
+        };
+        let input = if text.chars().any(char::is_control) {
+            // Plain paste turns newlines into Enter. A pending image can outlast bracketed mode.
+            if self.paste_task.is_some() || !self.pending_input.is_empty() {
+                return false;
+            }
+            let Some(bytes) = hive_core::agent::draft::paste_bytes(text, terminal.mode()) else {
+                return false;
+            };
+            Input::Bytes(bytes)
+        } else {
+            Input::Text(text.to_owned())
+        };
+        self.enqueue_input(input, cx);
+        true
     }
 
     pub(crate) fn paste(&mut self, cx: &mut Context<Self>) {
@@ -240,8 +256,34 @@ fn submits(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit as gpui;
     use gpui_kit::{ExternalPaths, Image, ImageFormat};
     use hive_core::agent::reference::Version;
+
+    #[gpui::test]
+    fn multiline_dictation_cannot_wait_behind_an_image_paste(cx: &mut gpui::TestAppContext) {
+        use alacritty_terminal::vte::ansi::Processor;
+        use gpui::AppContext as _;
+        use hive_core::terminal::{Terminal, TerminalSize};
+
+        let terminal = Terminal::spawn(None, Some("/bin/cat"), TerminalSize::new(80, 24)).unwrap();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *terminal.term().lock(), b"\x1b[?2004h");
+        let session = cx.new(|_| TerminalSession::for_test(terminal));
+        session.update(cx, |session, cx| {
+            session.paste_task = Some(gpui::Task::ready(()));
+            assert!(!session.paste_transcript("one\ntwo", cx));
+            assert!(session.paste_transcript("plain", cx));
+            assert!(session.written.is_empty());
+            parser.advance(
+                &mut *session.terminal().unwrap().term().lock(),
+                b"\x1b[?2004l",
+            );
+            session.paste_task = None;
+            session.flush_input(cx);
+            assert_eq!(session.written, b"plain");
+        });
+    }
 
     #[test]
     fn file_drops_only_target_the_same_local_worktree() {

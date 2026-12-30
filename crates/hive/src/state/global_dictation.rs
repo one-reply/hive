@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use gpui_kit::*;
 
-use super::dictation::{Availability, Dictation, Phase, Transcribed};
+use super::dictation::{Dictation, Phase, Transcribed};
 use super::store::Store;
 use crate::hotkey::{self, Edge};
 use crate::modifier_hold;
@@ -29,6 +29,7 @@ pub(crate) enum Stage {
     Opening,
     Recording,
     Transcribing,
+    Formatting,
     Delivering,
 }
 
@@ -39,6 +40,7 @@ impl Stage {
             Phase::Starting => Stage::Opening,
             Phase::Recording { .. } => Stage::Recording,
             Phase::Transcribing => Stage::Transcribing,
+            Phase::Formatting => Stage::Formatting,
         }
     }
 }
@@ -49,9 +51,10 @@ impl Stage {
 pub(crate) enum Outcome {
     Pasted,
     Copied,
+    PastedWithoutFormatting,
+    CopiedWithoutFormatting,
     NothingHeard,
-    /// It could not start; this is what to set up first.
-    Unavailable(Availability),
+    Unbundled,
     /// macOS does not let Hive use the microphone.
     Blocked,
     Failed(SharedString),
@@ -61,7 +64,11 @@ impl Outcome {
     fn shown_for(&self) -> Duration {
         match self {
             Outcome::Pasted | Outcome::Copied | Outcome::NothingHeard => NOTICE_TIME,
-            Outcome::Unavailable(_) | Outcome::Blocked | Outcome::Failed(_) => PROBLEM_TIME,
+            Outcome::Unbundled
+            | Outcome::Blocked
+            | Outcome::Failed(_)
+            | Outcome::PastedWithoutFormatting
+            | Outcome::CopiedWithoutFormatting => PROBLEM_TIME,
         }
     }
 }
@@ -80,26 +87,27 @@ enum Action {
     Start,
     Release,
     Cancel,
-    Refuse(Availability),
+    Refuse,
     Ignore,
 }
 
-/// Hold: press records, release sends. Toggle: a press records, the next sends. Cancel drops
+/// Hold: press records, release transcribes. Toggle: press to start or stop. Cancel drops
 /// what is under way. A press that would start while a dictation is under way does nothing,
 /// so a second one never starts before the first has delivered.
-fn action(key: Key, edge: Edge, stage: Stage, availability: Availability) -> Action {
-    let starts = |availability| match availability {
-        Availability::Ready => Action::Start,
-        other => Action::Refuse(other),
-    };
+fn action(key: Key, edge: Edge, stage: Stage, bundled: bool) -> Action {
     match (key, edge, stage) {
-        (Key::Hold | Key::Toggle, Edge::Pressed, Stage::Rest) => starts(availability),
+        (Key::Hold | Key::Toggle, Edge::Pressed, Stage::Rest) if bundled => Action::Start,
+        (Key::Hold | Key::Toggle, Edge::Pressed, Stage::Rest) => Action::Refuse,
         (Key::Hold, Edge::Released, Stage::Opening | Stage::Recording) => Action::Release,
         (Key::Toggle, Edge::Pressed, Stage::Opening | Stage::Recording) => Action::Release,
         (
             Key::Cancel,
             Edge::Pressed,
-            Stage::Opening | Stage::Recording | Stage::Transcribing | Stage::Delivering,
+            Stage::Opening
+            | Stage::Recording
+            | Stage::Transcribing
+            | Stage::Formatting
+            | Stage::Delivering,
         ) => Action::Cancel,
         _ => Action::Ignore,
     }
@@ -175,7 +183,7 @@ impl GlobalDictation {
         let subscriptions = vec![
             cx.observe(&dictation, |this, _, cx| this.follow(cx)),
             cx.subscribe(&dictation, |this, _, text: &Transcribed, cx| {
-                this.deliver(&text.0, cx)
+                this.deliver(text, cx)
             }),
         ];
         Self {
@@ -250,7 +258,7 @@ impl GlobalDictation {
         &self.slot(key).status
     }
 
-    /// Whether the last request failed with its recording kept, so it can be sent again.
+    /// Whether the last recognition failure kept the recording for a retry.
     pub(crate) fn can_retry(&self, cx: &App) -> bool {
         self.stage == Stage::Rest
             && matches!(
@@ -276,7 +284,7 @@ impl GlobalDictation {
         self.on_edge(Key::Toggle, Edge::Pressed, cx);
     }
 
-    /// Sends the recording of a failed request again.
+    /// Retries local recognition with the same recording.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
         self.clear_notice();
         self.dictation.update(cx, Dictation::retry);
@@ -319,8 +327,8 @@ impl GlobalDictation {
     }
 
     fn on_edge(&mut self, key: Key, edge: Edge, cx: &mut Context<Self>) {
-        let availability = self.dictation.read(cx).availability(cx);
-        match action(key, edge, self.stage(), availability) {
+        let bundled = self.dictation.read(cx).is_bundled();
+        match action(key, edge, self.stage(), bundled) {
             Action::Start => {
                 self.clear_notice();
                 self.refresh_access(cx);
@@ -328,7 +336,7 @@ impl GlobalDictation {
             }
             Action::Release => self.dictation.update(cx, Dictation::release),
             Action::Cancel => self.cancel(cx),
-            Action::Refuse(availability) => self.show(Outcome::Unavailable(availability), cx),
+            Action::Refuse => self.show(Outcome::Unbundled, cx),
             Action::Ignore => {}
         }
     }
@@ -356,19 +364,20 @@ impl GlobalDictation {
         }
     }
 
-    fn deliver(&mut self, text: &str, cx: &mut Context<Self>) {
+    fn deliver(&mut self, transcript: &Transcribed, cx: &mut Context<Self>) {
+        let text = &transcript.text;
         if text.trim().is_empty() {
             return self.show(Outcome::NothingHeard, cx);
         }
         if self.store.read(cx).state.settings.global_dictation.paste {
             if let Some(inserted) = target::insert_in_hive(text, cx) {
-                return self.finish_delivery(text, inserted, cx);
+                return self.finish_delivery(transcript, inserted, cx);
             }
             if self.can_paste
                 && let Some(pid) = crate::paste::frontmost_pid()
                 && pid as u32 != std::process::id()
             {
-                let text = text.to_owned();
+                let transcript = transcript.clone();
                 let target = cx
                     .background_executor()
                     .spawn(async move { crate::paste::has_focused_field(pid) });
@@ -376,8 +385,8 @@ impl GlobalDictation {
                     let editable = target.await;
                     let _ = this.update(cx, |this, cx| {
                         this.delivery = None;
-                        let inserted = editable && crate::paste::insert(pid, &text);
-                        this.finish_delivery(&text, inserted, cx);
+                        let inserted = editable && crate::paste::insert(pid, &transcript.text);
+                        this.finish_delivery(&transcript, inserted, cx);
                         this.sync_shortcuts(cx);
                     });
                 }));
@@ -386,15 +395,23 @@ impl GlobalDictation {
                 return;
             }
         }
-        self.finish_delivery(text, false, cx);
+        self.finish_delivery(transcript, false, cx);
     }
 
-    fn finish_delivery(&mut self, text: &str, inserted: bool, cx: &mut Context<Self>) {
-        let outcome = if inserted {
-            Outcome::Pasted
-        } else {
-            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-            Outcome::Copied
+    fn finish_delivery(
+        &mut self,
+        transcript: &Transcribed,
+        inserted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !inserted {
+            cx.write_to_clipboard(ClipboardItem::new_string(transcript.text.clone()));
+        }
+        let outcome = match (inserted, transcript.formatting_failed) {
+            (true, false) => Outcome::Pasted,
+            (false, false) => Outcome::Copied,
+            (true, true) => Outcome::PastedWithoutFormatting,
+            (false, true) => Outcome::CopiedWithoutFormatting,
         };
         self.show(outcome, cx);
     }
@@ -537,8 +554,8 @@ fn register(keys: &str, key: Key, cx: &mut Context<GlobalDictation>) -> Result<G
 mod tests {
     // Not `super::*`: the `gpui_kit::*` glob brings in GPUI's own `test` macro.
     use super::{
-        Action, Availability, Edge, GlobalDictation, Key, NOTICE_TIME, Outcome, Stage, Transcribed,
-        action, hotkey_id, key_of,
+        Action, Edge, GlobalDictation, Key, NOTICE_TIME, Outcome, Stage, Transcribed, action,
+        hotkey_id, key_of,
     };
     use crate::state::store::Store;
     use gpui_kit as gpui;
@@ -546,93 +563,91 @@ mod tests {
 
     #[test]
     fn hold_starts_on_the_press_and_sends_on_the_release() {
-        let ready = Availability::Ready;
         assert_eq!(
-            action(Key::Hold, Edge::Pressed, Stage::Rest, ready),
+            action(Key::Hold, Edge::Pressed, Stage::Rest, true),
             Action::Start
         );
         assert_eq!(
-            action(Key::Hold, Edge::Released, Stage::Recording, ready),
+            action(Key::Hold, Edge::Released, Stage::Recording, true),
             Action::Release
         );
         // Let go while the microphone opens: `release` drops the dictation.
         assert_eq!(
-            action(Key::Hold, Edge::Released, Stage::Opening, ready),
+            action(Key::Hold, Edge::Released, Stage::Opening, true),
             Action::Release
         );
     }
 
     #[test]
     fn toggle_starts_on_one_press_sends_on_the_next_and_ignores_releases() {
-        let ready = Availability::Ready;
         assert_eq!(
-            action(Key::Toggle, Edge::Pressed, Stage::Rest, ready),
+            action(Key::Toggle, Edge::Pressed, Stage::Rest, true),
             Action::Start
         );
         assert_eq!(
-            action(Key::Toggle, Edge::Released, Stage::Recording, ready),
+            action(Key::Toggle, Edge::Released, Stage::Recording, true),
             Action::Ignore
         );
         assert_eq!(
-            action(Key::Toggle, Edge::Pressed, Stage::Recording, ready),
+            action(Key::Toggle, Edge::Pressed, Stage::Recording, true),
             Action::Release
         );
         assert_eq!(
-            action(Key::Toggle, Edge::Pressed, Stage::Transcribing, ready),
+            action(Key::Toggle, Edge::Pressed, Stage::Transcribing, true),
             Action::Ignore
         );
     }
 
     #[test]
     fn cancel_drops_only_a_dictation_under_way() {
-        let ready = Availability::Ready;
         for stage in [
             Stage::Opening,
             Stage::Recording,
             Stage::Transcribing,
+            Stage::Formatting,
             Stage::Delivering,
         ] {
             assert_eq!(
-                action(Key::Cancel, Edge::Pressed, stage, ready),
+                action(Key::Cancel, Edge::Pressed, stage, true),
                 Action::Cancel
             );
         }
         assert_eq!(
-            action(Key::Cancel, Edge::Pressed, Stage::Rest, ready),
+            action(Key::Cancel, Edge::Pressed, Stage::Rest, true),
             Action::Ignore
         );
     }
 
     #[test]
     fn a_hold_press_while_a_dictation_is_under_way_is_ignored() {
-        let ready = Availability::Ready;
         for stage in [
             Stage::Opening,
             Stage::Recording,
             Stage::Transcribing,
+            Stage::Formatting,
             Stage::Delivering,
         ] {
             assert_eq!(
-                action(Key::Hold, Edge::Pressed, stage, ready),
+                action(Key::Hold, Edge::Pressed, stage, true),
                 Action::Ignore
             );
         }
         assert_eq!(
-            action(Key::Hold, Edge::Released, Stage::Rest, ready),
+            action(Key::Hold, Edge::Released, Stage::Rest, true),
             Action::Ignore
         );
         assert_eq!(
-            action(Key::Hold, Edge::Released, Stage::Transcribing, ready),
+            action(Key::Hold, Edge::Released, Stage::Transcribing, true),
             Action::Ignore
         );
     }
 
     #[test]
-    fn a_press_without_a_ready_dictation_says_what_to_set_up() {
+    fn an_unbundled_app_refuses_to_record() {
         for key in [Key::Hold, Key::Toggle] {
             assert_eq!(
-                action(key, Edge::Pressed, Stage::Rest, Availability::Unconfigured),
-                Action::Refuse(Availability::Unconfigured)
+                action(key, Edge::Pressed, Stage::Rest, false),
+                Action::Refuse
             );
         }
     }
@@ -659,7 +674,12 @@ mod tests {
 
     fn transcribe(global: &Entity<GlobalDictation>, text: &str, cx: &mut TestAppContext) {
         let dictation = global.read_with(cx, |global, _| global.dictation().clone());
-        dictation.update(cx, |_, cx| cx.emit(Transcribed(text.to_owned())));
+        dictation.update(cx, |_, cx| {
+            cx.emit(Transcribed {
+                text: text.to_owned(),
+                formatting_failed: false,
+            })
+        });
         cx.run_until_parked();
     }
 
@@ -677,6 +697,27 @@ mod tests {
         cx.executor().advance_clock(NOTICE_TIME);
         cx.run_until_parked();
         global.read_with(cx, |global, _| assert_eq!(global.notice(), None));
+    }
+
+    #[gpui::test]
+    fn a_copied_original_warns_when_formatting_failed_and_offers_no_retry(cx: &mut TestAppContext) {
+        let global = global(cx);
+        let dictation = global.read_with(cx, |global, _| global.dictation().clone());
+        dictation.update(cx, |_, cx| {
+            cx.emit(Transcribed {
+                text: "original".into(),
+                formatting_failed: true,
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("original")
+        );
+        global.read_with(cx, |global, cx| {
+            assert_eq!(global.notice(), Some(&Outcome::CopiedWithoutFormatting));
+            assert!(!global.can_retry(cx));
+        });
     }
 
     #[gpui::test]

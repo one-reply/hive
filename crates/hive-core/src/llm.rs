@@ -7,13 +7,12 @@ use crate::keychain;
 mod completion;
 mod models;
 mod request;
-pub(crate) use completion::transcribe_in_language;
-pub use completion::{generate, transcribe};
+pub use completion::generate;
+pub(crate) use completion::generate_with_instructions;
 pub use models::{Capability, Model, list_models};
 pub use request::RequestError;
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(10);
-pub(crate) const OPENAI_FILE_TRANSCRIPTION_MODEL: &str = "gpt-transcribe";
 
 /// Providers supported by Hive's AI settings, independently of CLI logins.
 #[derive(
@@ -50,11 +49,6 @@ impl Provider {
         }
     }
 
-    /// Whether dictation sends the recording to the dedicated file transcription API.
-    pub fn uses_file_transcription(self, model: &str) -> bool {
-        self == Self::OpenAi && model == OPENAI_FILE_TRANSCRIPTION_MODEL
-    }
-
     pub(crate) fn account(self) -> &'static str {
         match self {
             Self::GoogleAi => "google-ai",
@@ -73,11 +67,6 @@ impl Provider {
         }
     }
 }
-
-/// Providers `transcribe` can send a recording to, in the order dictation settings offer
-/// them. Anthropic's API takes no audio.
-pub const AUDIO_PROVIDERS: [Provider; 3] =
-    [Provider::GoogleAi, Provider::OpenRouter, Provider::OpenAi];
 
 impl fmt::Display for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

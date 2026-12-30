@@ -36,6 +36,13 @@ The JSON files in `crates/hive/assets/themes/` are embedded in the executable.
 | Solarized Light | [Solarized, Ethan Schoonover](https://ethanschoonover.com/solarized/) | [MIT, Ethan Schoonover](licenses/solarized-MIT.txt) |
 | Dracula | [Dracula color palette](https://draculatheme.com/contribute) | [MIT, Dracula Theme](licenses/dracula-MIT.txt) |
 
+## Offline dictation
+
+Hive includes the [TinyASR library and models](https://github.com/dkaraush/tinyasr/tree/c2e03f26442ab2e4b9e14c3919a85eede2f86d84)
+under the [Apache License 2.0](LICENSE). The bundle contains the English, Russian and
+Ukrainian model, TinyLID and [Silero VAD](https://github.com/snakers4/silero-vad)
+([MIT license, Silero Team](licenses/silero-MIT.txt)).
+
 ## Rust dependencies
 
 The macOS bundle includes [Sparkle 2.10.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.10.1)

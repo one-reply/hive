@@ -20,19 +20,19 @@ use crate::ui::settings::shortcuts::{key_chip, keys_label};
 
 pub(in crate::ui::settings) const HOLD: Item = Item::new(
     "Hold to dictate",
-    "Hold to record in any app and release to send. The default key is Fn.",
+    "Hold to record in any app and release to transcribe. The default key is Fn.",
 )
 .keywords(&["hotkey", "keys", "global", "push to talk"]);
 
 pub(in crate::ui::settings) const TOGGLE: Item = Item::new(
     "Start or stop dictation",
-    "Press once in any app to record, again to send. For long dictation.",
+    "Press once in any app to record and again to transcribe.",
 )
 .keywords(&["hotkey", "keys", "global", "hands free"]);
 
 pub(in crate::ui::settings) const CANCEL: Item = Item::new(
     "Cancel dictation",
-    "Drops the dictation under way without sending it. Taken only while one is.",
+    "Stop dictation without inserting or copying text. Active only during dictation.",
 )
 .keywords(&["hotkey", "keys", "escape", "discard"]);
 

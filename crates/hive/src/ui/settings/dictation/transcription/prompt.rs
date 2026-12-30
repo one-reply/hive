@@ -17,7 +17,7 @@ impl TranscriptionCard {
 
     fn finish_prompt(&mut self, cx: &mut Context<Self>) {
         self.save_prompt(cx);
-        self.editing_prompt = false;
+        self.editing_prompt = self.prompt_error.is_some();
         cx.notify();
     }
 
@@ -64,13 +64,9 @@ impl TranscriptionCard {
                 .on_click(cx.listener(|card, _, window, cx| card.edit_prompt(window, cx)))
                 .smooth_hover(ButtonLook::Ghost, &toggle_hover, cx)
         };
-        let file_transcription = saved
-            .provider()
-            .zip(saved.model())
-            .is_some_and(|(provider, model)| provider.uses_file_transcription(model));
         let body = if self.editing_prompt {
             TextField::textarea(
-                Textarea::new(&self.prompt).aria_label("Dictation prompt"),
+                Textarea::new(&self.prompt).aria_label("AI formatting prompt"),
                 &self.prompt,
                 cx,
             )
@@ -90,19 +86,13 @@ impl TranscriptionCard {
                     .child(h_flex().gap_1().child(reset).child(toggle)),
             )
             .child(body)
-            .when(file_transcription, |section| {
-                section.child(div().text_xs().text_color(muted).child(
-                    "Use the prompt to give context, such as project names and technical terms \
-                     you expect to say.",
-                ))
+            .when_some(self.prompt_error.clone(), |section, error| {
+                section.child(div().text_sm().text_color(cx.theme().danger).child(error))
             })
             .when(self.editing_prompt, |section| {
-                section.child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child("Saves when you click Done or leave the field."),
-                )
+                section.child(div().text_xs().text_color(muted).child(
+                    "Describe the style and edits you want. Click Done or leave the field to save.",
+                ))
             })
     }
 

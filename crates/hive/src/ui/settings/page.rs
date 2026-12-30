@@ -67,7 +67,9 @@ impl Page {
             Page::Editor => "Editing and code intelligence in open files.",
             Page::Git => "Hosting accounts and commit generation.",
             Page::Pipelines => "Reusable prompts for the stages of your templates.",
-            Page::Dictation => "Voice input: the model that writes down what you say.",
+            Page::Dictation => {
+                "Transcribe speech on your Mac and optionally format the text with AI."
+            }
             Page::Files => "The file tree and search of every local worktree.",
             Page::Updates => "Your version of Hive and software updates.",
             Page::Ai => {

@@ -1,7 +1,6 @@
 //! Dictating the task: the microphone of the Task toolbar and holding Space in the field.
 //! The button and the panel that slides over the field are shared, in `ui::dictation`.
 use super::*;
-use crate::state::dictation::Availability;
 use crate::ui::dictation::{self as shared, Microphone};
 
 const MICROPHONE: Microphone = Microphone {
@@ -11,7 +10,7 @@ const MICROPHONE: Microphone = Microphone {
 };
 
 /// Holding Space in the Task field. A tap types a space as usual; once the key repeats, the
-/// hold records, and letting go sends the recording.
+/// hold records, and letting go starts local recognition.
 #[derive(Default)]
 pub(super) enum SpaceHold {
     #[default]
@@ -59,9 +58,7 @@ impl LaunchForm {
     /// Whether the microphone can start a dictation now.
     fn can_dictate(&self, cx: &App) -> bool {
         let dictation = self.dictation.read(cx);
-        dictation.availability(cx) == Availability::Ready
-            && !dictation.is_active()
-            && !self.is_starting()
+        dictation.is_bundled() && !dictation.is_active() && !self.is_starting()
     }
 
     /// Space in the Task field: types as usual until the key repeats, then records instead.
@@ -95,7 +92,7 @@ impl LaunchForm {
         }
     }
 
-    /// Letting go of Space sends what the hold recorded.
+    /// Letting go of Space ends the recording.
     pub(super) fn space_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) {
         if event.keystroke.key != "space" {
             return;
@@ -120,16 +117,6 @@ impl LaunchForm {
             task.set_selected_range(space, cx);
             task.replace(replaced, window, cx);
         });
-    }
-
-    /// Puts a finished dictation where the caret is.
-    pub(super) fn insert_dictated(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        shared::insert(&self.task, text, window, cx);
     }
 
     /// The microphone of the toolbar.

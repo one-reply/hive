@@ -1,15 +1,17 @@
 //! Dictating into a text field: the microphone button, and the panel that slides up over the
 //! bottom of the field while a dictation is under way. The New run form and the agent draft
 //! dialog each own a `Dictation` and put what it transcribes into their field with [`insert`].
-use crate::state::dictation::{Availability, Dictation, LEVELS, Phase};
+use crate::state::dictation::{Dictation, LEVELS, Phase, Transcribed};
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::input::{InputBaseState, InputModeKind};
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::button::Button;
-use gpui_kit::component::hover_card::HoverCard;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::dictation::MAX_RECORDING;
@@ -28,8 +30,6 @@ const BAR_MIN_HEIGHT: Pixels = px(3.);
 /// about the number a panel of the form's width shows.
 const OLDEST_BAR_OPACITY: f32 = 0.3;
 const FADE_BARS: usize = 100;
-/// Wide enough for the reason on two lines above its button.
-const SETUP_CARD_WIDTH: Pixels = px(240.);
 
 /// What a microphone records into: names its element and says what it does.
 pub(crate) struct Microphone {
@@ -58,16 +58,25 @@ fn dictated(text: &str, before: Option<char>) -> String {
 /// Puts a finished dictation where the caret of `field` is.
 pub(crate) fn insert<M: InputModeKind>(
     field: &Entity<InputBaseState<M>>,
-    text: &str,
+    transcript: &Transcribed,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if transcript.text.trim().is_empty() {
+        return;
+    }
     field.update(cx, |field, cx| {
         let before = field.value()[..field.selected_range().start]
             .chars()
             .next_back();
-        field.replace(dictated(text, before), window, cx);
+        field.replace(dictated(&transcript.text, before), window, cx);
     });
+    if transcript.formatting_failed {
+        window.push_notification(
+            Notification::warning("AI formatting failed. Inserted the original transcript."),
+            cx,
+        );
+    }
 }
 
 /// Height of the bar for a loudness between 0 and 1.
@@ -110,9 +119,7 @@ pub(crate) fn waveform(levels: &std::collections::VecDeque<f32>, color: Hsla) ->
         }))
 }
 
-/// The microphone, outlined so it stands apart from icons around it. `ready` says it can
-/// start now; what keeps it from recording is explained on hover, with the way to fix it
-/// where there is one.
+/// The microphone button, shared by both Task fields.
 pub(crate) fn button(
     microphone: &Microphone,
     dictation: &Entity<Dictation>,
@@ -120,7 +127,6 @@ pub(crate) fn button(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let availability = dictation.read(cx).availability(cx);
     let hover = Hover::new(microphone.id, window, cx).enabled(ready);
     let button = Button::new(microphone.id)
         .cursor_pointer()
@@ -128,54 +134,16 @@ pub(crate) fn button(
         .icon(Lucide::Mic)
         .accessibility_label(microphone.label)
         .disabled(!ready);
-    let (reason, action, open): (SharedString, _, fn(&mut App)) = match availability {
-        Availability::Ready => {
-            let dictation = dictation.clone();
-            return button
-                .tooltip(microphone.tooltip)
-                .on_click(move |_, _, cx| dictation.update(cx, |dictation, cx| dictation.start(cx)))
-                .smooth_hover(ButtonLook::Outline, &hover, cx)
-                .into_any_element();
-        }
-        Availability::Unbundled => {
-            return button
-                .tooltip("Dictation records only in the Hive app, not under cargo run.")
-                .smooth_hover(ButtonLook::Outline, &hover, cx)
-                .into_any_element();
-        }
-        Availability::Unconfigured => (
-            "Choose a provider and a model to dictate.".into(),
-            "Configure in Settings",
-            crate::ui::settings::open_dictation,
-        ),
-        Availability::MissingKey(provider) => (
-            format!("{provider} has no API key, so it cannot transcribe.").into(),
-            "Add API key",
-            crate::ui::settings::open_ai,
-        ),
+    let button = if dictation.read(cx).is_bundled() {
+        let dictation = dictation.clone();
+        button
+            .tooltip(microphone.tooltip)
+            .on_click(move |_, _, cx| dictation.update(cx, Dictation::start))
+    } else {
+        button.tooltip("Dictation records only in the Hive app, not under cargo run.")
     };
-    let configure = SharedString::from(format!("{}-configure", microphone.id));
-    // A tooltip cannot hold a button; a hover card stays open while the pointer is on it.
-    HoverCard::new(SharedString::from(format!("{}-setup", microphone.id)))
-        .trigger(button.smooth_hover(ButtonLook::Outline, &hover, cx))
-        .content(move |_, window, cx| {
-            let hover = Hover::new(configure.clone(), window, cx);
-            v_flex()
-                .w(SETUP_CARD_WIDTH)
-                .gap_2()
-                .child(div().text_sm().child(reason.clone()))
-                .child(
-                    h_flex().child(
-                        Button::new(configure.clone())
-                            .cursor_pointer()
-                            .small()
-                            .icon(Lucide::Settings)
-                            .label(action)
-                            .on_click(move |_, _, cx| open(cx))
-                            .smooth_hover(ButtonLook::Primary, &hover, cx),
-                    ),
-                )
-        })
+    button
+        .smooth_hover(ButtonLook::Outline, &hover, cx)
         .into_any_element()
 }
 
@@ -285,6 +253,10 @@ fn panel(dictation: &Entity<Dictation>, window: &mut Window, cx: &mut App) -> Di
             .child(Spinner::new().small())
             .child(status("Turning the recording into text…".into()).text_color(muted))
             .child(cancel("Cancel", window, cx)),
+        Phase::Formatting => bar
+            .child(Spinner::new().small())
+            .child(status("Formatting…".into()).text_color(muted))
+            .child(cancel("Cancel", window, cx)),
         Phase::Blocked => {
             let hover = Hover::new("dictation-permission", window, cx);
             bar.child(status("macOS does not let Hive use the microphone.".into()))
@@ -322,7 +294,39 @@ mod tests {
         BAR_MIN_HEIGHT, FADE_BARS, LEVELS, OLDEST_BAR_OPACITY, WAVE_HEIGHT, bar_height,
         bar_opacity, clock, dictated,
     };
+    use super::{Transcribed, insert};
+    use gpui_kit as gpui;
+    use gpui_kit::{
+        AppContext as _, TestAppContext,
+        component::{WindowExt as _, input::TextareaState},
+    };
     use std::time::Duration;
+
+    #[gpui::test]
+    fn task_insert_preserves_selection_on_silence_and_warns_only_on_fallback(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = crate::ui::destructive::testing::window(cx);
+        cx.update(|window, cx| {
+            let field = cx.new(|cx| TextareaState::new(window, cx).default_value("old"));
+            field.update(cx, |field, cx| field.set_selected_range(0..3, cx));
+            let mut result = Transcribed {
+                text: String::new(),
+                formatting_failed: false,
+            };
+            insert(&field, &result, window, cx);
+            assert_eq!(field.read(cx).value(), "old");
+            result.text = "first".into();
+            insert(&field, &result, window, cx);
+            assert_eq!(field.read(cx).value(), "first");
+            assert!(window.notifications(cx).is_empty());
+            result.text = "second".into();
+            result.formatting_failed = true;
+            insert(&field, &result, window, cx);
+            assert_eq!(field.read(cx).value(), "first second");
+            assert_eq!(window.notifications(cx).len(), 1);
+        });
+    }
 
     #[test]
     fn a_recording_is_timed_in_minutes_and_two_digit_seconds() {

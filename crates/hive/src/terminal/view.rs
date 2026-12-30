@@ -444,13 +444,9 @@ impl Render for TerminalView {
                         // Speech aimed at the find bar is not for the program.
                         if !this.focus_handle.is_focused(window) {
                             cx.propagate();
-                        } else if this.session.read(cx).is_running()
-                            && let Some(text) = action.take(cx)
-                        {
+                        } else if action.paste_into(&this.session, cx) {
                             this.restart_cursor_blink(cx);
                             this.stop_selection();
-                            this.session
-                                .update(cx, |session, cx| session.paste_text(text, cx));
                         }
                     }))
                     .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))

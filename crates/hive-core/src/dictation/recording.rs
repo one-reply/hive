@@ -1,7 +1,6 @@
-//! What a recorded WAV holds, read before it is sent. A model given silence or a broken
-//! file does not fail: it invents a transcription.
+//! Decode the recorder's WAV once for the silence check and local recognition.
 
-/// Shortest recording worth sending; less holds no word.
+/// Shortest recording that can hold a word.
 const MIN_SECONDS: f32 = 0.3;
 /// Loudness is measured in windows this long: a key click or a pop fills one or two of them,
 /// a spoken syllable several.
@@ -9,7 +8,7 @@ const WINDOW_SECONDS: f32 = 0.02;
 /// RMS level of a window that holds speech: -42 dBFS. Room noise on a laptop microphone sits
 /// near -60 dBFS, and speech at arm's length well above -35 dBFS.
 const SPEECH_LEVEL: f32 = 0.008;
-/// Least speech worth sending, about one short word. A key click, a pop or a breath is louder
+/// At least one short word. A key click, a pop or a breath is louder
 /// than speech, but for a few windows only.
 const MIN_SPEECH_SECONDS: f32 = 0.2;
 /// Most characters a transcription holds per second of recording: fast speech is about 20,
@@ -17,20 +16,16 @@ const MIN_SPEECH_SECONDS: f32 = 0.2;
 const MAX_CHARACTERS_PER_SECOND: f32 = 30.;
 /// Characters allowed on top of the rate, so a short phrase with a long identifier passes.
 const CHARACTER_ALLOWANCE: f32 = 40.;
-/// `WAVE_FORMAT_PCM`: integer samples, the only format whose loudness is read here.
+/// `WAVE_FORMAT_PCM`: integer samples.
 const PCM: u16 = 1;
 
 /// The audio of a WAV file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(super) struct Audio {
-    pub(super) sample_rate: u32,
-    pub(super) channels: u16,
-    pub(super) bits: u16,
+    pub(super) samples: Vec<f32>,
     pub(super) seconds: f32,
-    /// Loudest sample, from 0 to 1; `None` for a sample format this reader does not decode.
-    pub(super) peak: Option<f32>,
-    /// Seconds of windows loud enough to be speech; `None` like `peak`.
-    pub(super) speech_seconds: Option<f32>,
+    pub(super) peak: f32,
+    pub(super) speech_seconds: f32,
 }
 
 impl Audio {
@@ -45,20 +40,27 @@ impl Audio {
 /// Reads the format and the samples of a WAV file, skipping the chunks around them: Apple's
 /// recorders pad the header with a `FLLR` chunk. `None` for anything that is not a WAV with
 /// samples in it.
-pub(super) fn inspect(wav: &[u8]) -> Option<Audio> {
+fn inspect(wav: &[u8]) -> Option<Audio> {
     let mut rest = wav.strip_prefix(b"RIFF")?.get(4..)?.strip_prefix(b"WAVE")?;
-    let mut format = None;
+    let mut supported = false;
     while let (Some(id), Some(size)) = (rest.get(..4), rest.get(4..8)) {
         let size = u32::from_le_bytes(size.try_into().ok()?) as usize;
         let content = &rest[8..];
         if id == b"data" {
             // A recorder cut short leaves a size that runs past the end of the file.
             let samples = &content[..size.min(content.len())];
-            return audio(format?, samples);
+            return supported.then(|| audio(samples));
         }
         let chunk = content.get(..size)?;
         if id == b"fmt " {
-            format = Some(Format::read(chunk)?);
+            let word =
+                |at: usize| Some(u16::from_le_bytes(chunk.get(at..at + 2)?.try_into().ok()?));
+            let rate = u32::from_le_bytes(chunk.get(4..8)?.try_into().ok()?);
+            supported = word(0)? == PCM
+                && word(2)? == 1
+                && rate == tinyasr::SAMPLE_RATE
+                && word(12)? == 2
+                && word(14)? == 16;
         }
         // Chunks are aligned to two bytes.
         rest = content.get(size + size % 2..).unwrap_or_default();
@@ -66,54 +68,22 @@ pub(super) fn inspect(wav: &[u8]) -> Option<Audio> {
     None
 }
 
-#[derive(Clone, Copy)]
-struct Format {
-    tag: u16,
-    channels: u16,
-    sample_rate: u32,
-    bits: u16,
-}
-
-impl Format {
-    fn read(chunk: &[u8]) -> Option<Self> {
-        let word = |at: usize| Some(u16::from_le_bytes(chunk.get(at..at + 2)?.try_into().ok()?));
-        Some(Self {
-            tag: word(0)?,
-            channels: word(2)?,
-            sample_rate: u32::from_le_bytes(chunk.get(4..8)?.try_into().ok()?),
-            bits: word(14)?,
-        })
-    }
-}
-
-fn audio(format: Format, samples: &[u8]) -> Option<Audio> {
-    let frame = usize::from(format.channels) * usize::from(format.bits / 8);
-    if frame == 0 || format.sample_rate == 0 {
-        return None;
-    }
-    let loudness = (format.tag == PCM && format.bits == 16).then(|| loudness(format, samples));
-    Some(Audio {
-        sample_rate: format.sample_rate,
-        channels: format.channels,
-        bits: format.bits,
-        seconds: (samples.len() / frame) as f32 / format.sample_rate as f32,
-        peak: loudness.map(|(peak, _)| peak),
-        speech_seconds: loudness.map(|(_, speech)| speech),
-    })
-}
-
-/// The loudest sample, from 0 to 1 of full scale, and the seconds of speech in 16-bit
-/// samples. A window is speech when its RMS reaches [`SPEECH_LEVEL`]; the peak alone cannot
+/// A window is speech when its RMS reaches [`SPEECH_LEVEL`]. The peak alone cannot
 /// tell a word from a key click.
-fn loudness(format: Format, samples: &[u8]) -> (f32, f32) {
-    let channels = usize::from(format.channels);
-    let window = (format.sample_rate as f32 * WINDOW_SECONDS) as usize * channels;
+fn audio(bytes: &[u8]) -> Audio {
+    let samples: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32_768.)
+        .collect();
+    let rate = tinyasr::SAMPLE_RATE as f32;
+    let window = (rate * WINDOW_SECONDS) as usize;
     let mut peak = 0_f32;
     let mut spoken = 0;
-    for window in samples.as_chunks::<2>().0.chunks(window.max(1)) {
+    for window in samples.chunks(window) {
         let mut sum_of_squares = 0_f32;
-        for sample in window {
-            let sample = f32::from(i16::from_le_bytes(*sample)) / f32::from(i16::MAX);
+        for &sample in window {
             peak = peak.max(sample.abs());
             sum_of_squares += sample * sample;
         }
@@ -121,21 +91,21 @@ fn loudness(format: Format, samples: &[u8]) -> (f32, f32) {
             spoken += window.len();
         }
     }
-    let rate = format.sample_rate as f32 * f32::from(format.channels);
-    (peak, spoken as f32 / rate)
+    Audio {
+        seconds: samples.len() as f32 / rate,
+        samples,
+        peak,
+        speech_seconds: spoken as f32 / rate,
+    }
 }
 
-/// The audio of a recording a model can transcribe, or why it must not be sent, worded for
-/// the user.
+/// Reject silence and malformed recordings before loading the models.
 pub(super) fn usable(wav: &[u8]) -> Result<Audio, &'static str> {
     let audio = inspect(wav).ok_or("The recording could not be read. Record again.")?;
     if audio.seconds < MIN_SECONDS {
         return Err("The recording is too short. Record again.");
     }
-    if audio
-        .speech_seconds
-        .is_some_and(|speech| speech < MIN_SPEECH_SECONDS)
-    {
+    if audio.speech_seconds < MIN_SPEECH_SECONDS {
         return Err(
             "No speech was heard in the recording. Check the input device in System Settings → Sound.",
         );
@@ -171,13 +141,24 @@ pub(super) mod tests {
     #[test]
     fn a_recording_is_described_past_the_filler_chunk_of_its_header() {
         let audio = inspect(&wav(&[0, -16_384, 8_192, 0].repeat(4_000))).unwrap();
-        assert_eq!(
-            (audio.sample_rate, audio.channels, audio.bits),
-            (16_000, 1, 16)
-        );
+        assert_eq!(&audio.samples[..4], &[0., -0.5, 0.25, 0.]);
         assert_eq!(audio.seconds, 1.);
-        let peak = audio.peak.unwrap();
+        let peak = audio.peak;
         assert!((peak - 0.5).abs() < 0.001, "{peak}");
+    }
+
+    #[test]
+    fn only_mono_16_bit_pcm_at_16_khz_is_passed_to_the_recognizer() {
+        for (offset, value) in [(20, 3), (22, 2), (24, 0), (32, 4), (34, 8)] {
+            let mut other = speech();
+            other[offset] = value;
+            assert!(
+                usable(&other).is_err(),
+                "accepted invalid format at byte {offset}"
+            );
+        }
+        let audio = inspect(&wav(&[i16::MIN, i16::MAX])).unwrap();
+        assert_eq!(audio.samples, [-1., 32767. / 32768.]);
     }
 
     #[test]
@@ -239,13 +220,13 @@ pub(super) mod tests {
         // 10 ms and 150 ms: louder than any speech, but too brief to be a word.
         for loud in [160, 2_400] {
             let audio = inspect(&noise_with(loud)).unwrap();
-            assert!(audio.peak.unwrap() > 0.2, "{loud}");
+            assert!(audio.peak > 0.2, "{loud}");
             let message = usable(&noise_with(loud)).unwrap_err();
             assert!(message.contains("No speech"), "{loud}: {message}");
         }
         // A quarter of a second is a short word.
         let word = usable(&noise_with(4_000)).unwrap();
-        let speech = word.speech_seconds.unwrap();
+        let speech = word.speech_seconds;
         assert!((speech - 0.25).abs() < 0.03, "{speech}");
     }
 

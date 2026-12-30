@@ -1,5 +1,6 @@
 //! Deliver to Hive's own focused input without a round trip through macOS Accessibility.
 
+use crate::state::terminal_session::TerminalSession;
 use gpui_kit as gpui;
 use gpui_kit::base::Root;
 use gpui_kit::base::input::{InputBaseState, InputModeKind};
@@ -22,9 +23,15 @@ impl PasteTranscript {
         request.0.read(cx).is_none()
     }
 
-    /// Taking the text acknowledges delivery to a running session.
-    pub(crate) fn take(&self, cx: &mut App) -> Option<String> {
-        self.0.update(cx, |text, _| text.take())
+    /// Leave rejected text unclaimed so the caller copies it to the clipboard.
+    pub(crate) fn paste_into(&self, session: &Entity<TerminalSession>, cx: &mut App) -> bool {
+        self.0.update(cx, |pending, cx| {
+            pending
+                .take_if(|text| {
+                    session.update(cx, |session, cx| session.paste_transcript(text, cx))
+                })
+                .is_some()
+        })
     }
 }
 
@@ -129,7 +136,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let deliver = |text: &str, outcome: Outcome, clipboard: &str, cx: &mut TestAppContext| {
-            dictation.update(cx, |_, cx| cx.emit(Transcribed(text.into())));
+            dictation.update(cx, |_, cx| {
+                cx.emit(Transcribed {
+                    text: text.into(),
+                    formatting_failed: false,
+                })
+            });
             cx.run_until_parked();
             assert_eq!(
                 global.read_with(cx, |global, _| global.notice().cloned()),
@@ -143,6 +155,22 @@ mod tests {
         cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
         deliver("слово 😀", Outcome::Pasted, "kept", cx);
         assert_eq!(cx.read(|cx| field.read(cx).value()), "before слово 😀");
+        dictation.update(cx, |_, cx| {
+            cx.emit(Transcribed {
+                text: " ok".into(),
+                formatting_failed: true,
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| field.read(cx).value()), "before слово 😀 ok");
+        assert_eq!(
+            global.read_with(cx, |global, _| global.notice().cloned()),
+            Some(Outcome::PastedWithoutFormatting)
+        );
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("kept")
+        );
         deliver("!", Outcome::Copied, "!", cx);
         store.update(cx, |store, cx| {
             store.edit_global_dictation(cx, |global| global.paste = false)
@@ -159,6 +187,6 @@ mod tests {
         deliver("read only", Outcome::Copied, "read only", cx);
         cx.update(|window, cx| window.blur(cx));
         deliver("no field", Outcome::Copied, "no field", cx);
-        assert_eq!(cx.read(|cx| field.read(cx).value()), "before слово 😀");
+        assert_eq!(cx.read(|cx| field.read(cx).value()), "before слово 😀 ok");
     }
 }

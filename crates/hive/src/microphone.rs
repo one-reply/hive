@@ -21,7 +21,7 @@ const SETTINGS_URL: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
 /// `kAudioFormatLinearPCM`, the four-character code `lpcm`.
 const LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
-/// Speech models work at 16 kHz mono; more only makes the upload larger.
+/// TinyASR expects 16 kHz mono PCM.
 const SAMPLE_RATE: f64 = 16_000.;
 const BIT_DEPTH: u32 = 16;
 /// The span of the meter that speech moves in, in decibels below full scale: room noise sits
