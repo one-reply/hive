@@ -757,9 +757,18 @@ impl Render for Workspace {
             .h_full()
             .mr(WORKSPACE_MARGIN)
             .ml(left_margin)
-            .when(!covered, |el| el.child(center_el))
-            .when(!covered && right > 0., |el| {
-                el.child(self.render_right_sidebar(right, window, cx))
+            .when(!covered, |el| {
+                if right <= 0. {
+                    return el.child(center_el);
+                }
+                frame::with_inspector(
+                    el,
+                    center_el,
+                    self.render_right_sidebar(window, cx),
+                    self.git_width,
+                    right,
+                    cx.theme().background,
+                )
             })
             .when(!covered && self.git_open && right >= 1., |el| {
                 el.child(self.render_git_resize_handle(cx))

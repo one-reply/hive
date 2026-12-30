@@ -42,6 +42,31 @@ pub(super) fn sidebar_slot(
         )
 }
 
+pub(super) fn with_inspector(
+    row: Div,
+    center: Div,
+    inspector: Div,
+    width: Pixels,
+    openness: f32,
+    background: Hsla,
+) -> Div {
+    let panel = inspector.h_full().w(width).flex_none().overflow_hidden();
+    let slot = v_flex()
+        .h_full()
+        .w(width * openness)
+        .flex_shrink_0()
+        .items_end();
+    if openness >= 1. || background.a < 1. {
+        return row.child(center).child(slot.overflow_hidden().child(panel));
+    }
+    // Keep the inspector's clip fixed for GPUI's cache. The dock covers its hidden
+    // part and takes pointer events there, even when the dock itself is fading in.
+    row.flex_row_reverse()
+        .justify_start()
+        .child(slot.child(panel))
+        .child(center.overflow_hidden().bg(background).occlude())
+}
+
 /// GPUI clips children to a rectangle. Paint the window background outside the curve
 /// after the dock and drawers, before GPUI draws the frame's own translucent border.
 pub(super) fn workspace_frame(content: Div, window: &Window, cx: &App) -> Div {
@@ -87,27 +112,27 @@ mod tests {
         assert_eq!(previous, WORKSPACE_MARGIN);
     }
 
+    #[derive(Default)]
+    struct Panel {
+        builds: usize,
+        clicks: usize,
+    }
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.builds += 1;
+            div()
+                .id("row")
+                .size_full()
+                .bg(red())
+                .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
+        }
+    }
+
     #[gpui::test]
     fn sliding_sidebar_reuses_its_contents_and_only_accepts_visible_clicks(
         cx: &mut TestAppContext,
     ) {
         use gpui_kit::{Entity, Pixels, blue, point};
-
-        #[derive(Default)]
-        struct Panel {
-            builds: usize,
-            clicks: usize,
-        }
-        impl Render for Panel {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                self.builds += 1;
-                div()
-                    .id("row")
-                    .size_full()
-                    .bg(red())
-                    .on_click(cx.listener(|this, _, _, _| this.clicks += 1))
-            }
-        }
 
         struct Drawer(Entity<Panel>, Pixels);
         impl Render for Drawer {
@@ -147,6 +172,92 @@ mod tests {
         assert_eq!(panel.read_with(cx, |panel, _| panel.clicks), 0);
         cx.simulate_click(point(px(50.), px(10.)), Default::default());
         assert_eq!(panel.read_with(cx, |panel, _| panel.clicks), 1);
+    }
+
+    #[gpui::test]
+    fn sliding_inspector_reuses_rows_and_leaves_the_dock_interactive(cx: &mut TestAppContext) {
+        use gpui_kit::{Entity, Hsla, Pixels, blue, point};
+
+        struct Workspace {
+            panel: Entity<Panel>,
+            width: Pixels,
+            openness: f32,
+            background: Hsla,
+            clicks: usize,
+        }
+        impl Render for Workspace {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let center = div()
+                    .id("center")
+                    .size_full()
+                    .on_click(cx.listener(|this, _, _, _| this.clicks += 1));
+                super::with_inspector(
+                    div().flex().w(self.width).h(px(100.)),
+                    div().flex_1().min_w_0().h_full().child(center),
+                    div().child(super::super::cached(&self.panel)),
+                    px(200.),
+                    self.openness,
+                    self.background,
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let (workspace, cx) = cx.add_window_view(|_, cx| Workspace {
+            panel: cx.new(|_| Panel::default()),
+            width: px(400.),
+            openness: 1.,
+            background: blue(),
+            clicks: 0,
+        });
+        let panel = workspace.read_with(cx, |ws, _| ws.panel.clone());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let builds = panel.read_with(cx, |panel, _| panel.builds);
+        workspace.update(cx, |ws, cx| {
+            ws.openness = 0.5;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(panel.read(cx).builds, builds);
+            let quads = window.painted_quads();
+            let row = quads.iter().find(|q| q.background == red().into()).unwrap();
+            let dock = quads
+                .iter()
+                .find(|q| q.background == blue().into())
+                .unwrap();
+            assert!(row.order < dock.order);
+            assert_eq!(dock.bounds.right(), row.bounds.center().x);
+        });
+        cx.simulate_click(point(px(250.), px(10.)), Default::default());
+        assert_eq!(panel.read_with(cx, |panel, _| panel.clicks), 0);
+        cx.simulate_click(point(px(350.), px(10.)), Default::default());
+        assert_eq!(workspace.read_with(cx, |ws, _| ws.clicks), 1);
+        assert_eq!(panel.read_with(cx, |panel, _| panel.clicks), 1);
+
+        workspace.update(cx, |ws, cx| {
+            ws.background.a = 0.5;
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            let row = quads.iter().find(|q| q.background == red().into()).unwrap();
+            assert_eq!(row.content_mask.bounds.left(), row.bounds.center().x);
+        });
+
+        // A slot wider than the workspace still starts at the same edge as at rest.
+        workspace.update(cx, |ws, cx| {
+            ws.background = blue();
+            ws.width = px(80.);
+            cx.notify();
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            let row = quads.iter().find(|q| q.background == red().into()).unwrap();
+            assert_eq!(row.bounds.center().x, Default::default());
+        });
     }
 
     struct Dock;
