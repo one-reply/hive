@@ -15,7 +15,7 @@ Hive is built in Rust with GPUI for Apple Silicon Macs. Work on your Mac or conn
 
 [Download for Apple Silicon](https://github.com/one-reply/hive/releases/latest) · [Project website](https://one-reply.github.io/hive/) · [Release notes](https://github.com/one-reply/hive/releases)
 
-![The Trail Atlas workspace with Git worktrees on the left, route.rs in the editor, and search results for “ascent” on the right](docs/images/hive-editor.png)
+![A demo Codex session above two terminals showing tests and Git status, with the staged files and draft commit on the right](docs/images/hive-terminals.png)
 
 ## Download
 
@@ -57,6 +57,8 @@ Type `hive --skill` for the full command guide. In **Settings → Agents**, you 
 **Pick up where you left off.** Hive restores your workspace layout, pinned files and terminal directories. Local Claude Code, Codex, OpenCode and Antigravity panes can continue their conversations after a restart. **⌘⇧H** opens conversation history for Claude Code, Codex and Antigravity CLI on the selected host. The status bar can keep your Mac awake during a long run. Hover over the usage bars for limits and reset times for Claude Code, Codex, Cursor Agent, and Antigravity.
 
 ## Files and editing
+
+![The Trail Atlas workspace with Git worktrees on the left, route.rs in the editor, and search results for “ascent” on the right](docs/images/hive-editor.png)
 
 Press **⌘P** to open a file by name or **⌘⇧F** to search contents on the selected host. Search includes unsaved editor text. Review individual replacements before applying **Replace All**. The Files tree distinguishes edits an agent reported from changes Hive observed through Git. Turn on **Follow** to preview changed files while keeping keyboard focus where you are working.
 
@@ -105,7 +107,7 @@ Enable Hive in **System Settings → Privacy & Security → Accessibility** so i
 
 The settings below show the Fn and clipboard behavior available from 1.0.78. Releases 1.0.76 and 1.0.77 use **Control** by default and copy the transcript before pasting. [1.0.78 release notes](docs/releases/v1.0.78.md)
 
-<img src="docs/images/hive-dictation.png" width="736" alt="Dictate anywhere settings in Carbon, with Fn assigned to Hold to dictate and Paste into the active app enabled">
+<img src="docs/images/hive-dictation.png" width="736" alt="Offline dictation settings with automatic language detection, vocabulary hints, the Fn shortcut and Paste into the active app enabled">
 
 ## Linux projects over SSH
 

@@ -2,18 +2,19 @@
 
 ## Carbon screenshots
 
-On December 29, 2026, we captured the redesigned workspace from a native development build at `fbc5992`. Hive used Carbon, a separate home and data directory, and disposable Git repositories without remotes. Local stand-ins supplied agent status in real terminal panes. No prompts or audio went to a provider.
+On December 30, 2026, we captured the Hive 2.0.3 workspace and settings from a native development build at `d8c760f`. Hive used Carbon, a separate home and data directory, and disposable Git repositories without remotes. Local stand-ins simulated the agent sessions. The split terminals show the demo project's Git changes and test results. No prompts or audio went to a provider.
 
 | Image | Visible in the capture | Size (px) |
 | --- | --- | --- |
+| [Split terminals](images/hive-terminals.png) | A demo Codex session above the test output and Git status, next to the Git sidebar. | 2912 × 1672 |
 | [Editor](images/hive-editor.png) | The selected match in `route.rs`, eight results across four files and three agent tabs. | 2720 × 1632 |
 | [New worktree](images/hive-create-worktree.png) | A task for Codex to plot a trail’s elevation profile, based on `main`. | 960 × 1110 |
-| [Git review](images/hive-review.png) | Two staged files, an unstaged README, an untracked example and a draft commit message. | 2720 × 1672 |
+| [Git review](images/hive-review.png) | Two staged files, an unstaged README, an untracked example and a draft commit message. | 2720 × 1728 |
 | [Pipelines](images/hive-pipelines.png) | The Release QA workflow with the Test plan stage selected. | 2720 × 1632 |
-| [Dictation](images/hive-dictation.png) | The Dictate anywhere shortcuts and paste setting. | 1472 × 670 |
-| [Recording](images/hive-recording.png) | The recording bar in an isolated build with simulated sound levels at four seconds. | 816 × 160 |
+| [Dictation](images/hive-dictation.png) | Local transcription, vocabulary hints, AI Formatting, shortcuts and paste settings. | 1472 × 1616 |
+| [Recording](images/hive-recording.png) | The unchanged recording bar at four seconds, captured on December 29 at `fbc5992` with simulated sound levels. | 816 × 160 |
 
-All six PNGs use the native 2× display resolution. The worktree and dictation captures show only the dialog and settings section. The website shares the first four images with the README.
+All seven PNGs use the native 2× display resolution. The worktree and dictation captures show only the dialog and settings section. The website shares the first five images with the README.
 
 ## Hive Dark screenshots
 
