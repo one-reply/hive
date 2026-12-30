@@ -3,11 +3,13 @@
 //! "Zoom In", and the center has no side docks to zoom away from, so our bar has no menu.
 //! Owning the bar also lets us place things (status badges, "+") where the library cannot.
 
+use std::any::TypeId;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::{PANEL_GAP, TerminalPanel, frame, workspace_frame};
 use crate::ui::list_motion::{Moved, moved_item};
 use crate::ui::stepped_spinner::SteppedSpinner;
 use gpui_kit::base::ResizeHandleContext;
@@ -19,7 +21,9 @@ use gpui_kit::component::dock::{
 };
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -120,7 +124,10 @@ struct CenterTabs {
 
 impl TabGroupRenderer for CenterTabs {
     fn frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        self.skin.frame(group, window, cx)
+        self.skin
+            .frame(group, window, cx)
+            .bg(cx.theme().title_bar)
+            .gap(PANEL_GAP)
     }
 
     fn content_frame(
@@ -206,7 +213,10 @@ impl TabGroupRenderer for CenterTabs {
 
         TabBar::new("tab-bar")
             .track_scroll(&self.scroll_handle)
-            .h(super::TAB_BAR_HEIGHT)
+            .h(super::TAB_BAR_HEIGHT + frame::FRAME_BORDER * 2.)
+            .rounded(frame::PANEL_RADIUS)
+            .border(frame::FRAME_BORDER)
+            .border_color(cx.theme().border)
             .px_3()
             .gap_0p5()
             .items_center()
@@ -232,14 +242,20 @@ impl TabGroupRenderer for CenterTabs {
             window,
             cx,
         );
-        div()
+        // The terminal owns its frames because one tab may contain several panes.
+        let terminal = panel.entity_type() == TypeId::of::<TerminalPanel>();
+        let content = div()
             .id("tab-content")
             .overflow_y_scroll()
             .overflow_x_hidden()
             .flex_1()
             .when(entered < 1., |el| el.opacity(entered))
-            .child(panel.cached(StyleRefinement::default().absolute().size_full()))
-            .into_any_element()
+            .child(panel.cached(StyleRefinement::default().absolute().size_full()));
+        if terminal {
+            return content.into_any_element();
+        }
+        let body = v_flex().flex_1().min_h_0().child(content);
+        workspace_frame(body, window, cx).into_any_element()
     }
 
     fn render_drop_indicator(

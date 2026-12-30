@@ -1,13 +1,15 @@
 //! Resizable terminal tiles and their close controls.
 use super::*;
+use crate::ui::hover::mix_colors;
+use crate::ui::workspace::{PANEL_GAP, workspace_frame};
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{
+    ResizablePanelGroup, resizable_panel, resize_grip_appearance,
+};
 use std::time::Duration;
 
-/// Keep the outline inside the grid padding, clear of the divider and the file-drop border.
-const FOCUS_INSET: Pixels = px(2.);
-const OUTLINE_OPACITY: f32 = 0.32;
+const OUTLINE_OPACITY: f32 = 0.44;
 const FOCUS_DURATION: Duration = Duration::from_millis(160);
 
 impl TerminalPanel {
@@ -27,10 +29,9 @@ impl TerminalPanel {
                 children,
             } => {
                 let id = Self::split_id(*key, children.len());
-                let group = match axis {
-                    Axis::Horizontal => h_resizable(id.clone()),
-                    Axis::Vertical => v_resizable(id.clone()),
-                };
+                let group = ResizablePanelGroup::new(id.clone())
+                    .axis(*axis)
+                    .with_handle_appearance(resize_grip_appearance());
                 let group = match self.split_states.get(&id) {
                     Some((state, _)) => group.with_state(state),
                     None => group,
@@ -40,7 +41,22 @@ impl TerminalPanel {
                     .iter()
                     .enumerate()
                     .map(|(index, child)| {
-                        resizable_panel()
+                        // The grip is centered on the first pixel of the next panel.
+                        let before = if index > 0 {
+                            (PANEL_GAP / 2.).ceil()
+                        } else {
+                            px(0.)
+                        };
+                        let after = if index + 1 < children.len() {
+                            (PANEL_GAP / 2.).floor()
+                        } else {
+                            px(0.)
+                        };
+                        let panel = match axis {
+                            Axis::Horizontal => resizable_panel().pl(before).pr(after),
+                            Axis::Vertical => resizable_panel().pt(before).pb(after),
+                        };
+                        panel
                             .when_some(
                                 sizes
                                     .and_then(|s| s.get(index))
@@ -82,24 +98,30 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pane_id = SharedString::from(format!("terminal-pane-{}", view.entity_id()));
-        let pane = div()
-            .id(pane_id.clone())
-            .relative()
-            .size_full()
-            .child(view.clone());
+        let pane =
+            workspace_frame(div().size_full().child(view.clone()), window, cx).id(pane_id.clone());
         if matches!(self.panes, PaneTree::Leaf(_)) {
             return pane.into_any_element();
         }
         let hover = Hover::new(pane_id.clone(), window, cx);
         let close_hover = Hover::new((ElementId::from(pane_id.clone()), "close"), window, cx);
-        let focused = view.read(cx).focus_handle().contains_focused(window, cx);
-        let focus_progress = transition(
-            (pane_id.clone(), "focus"),
-            if focused { 1. } else { 0. },
-            Transition::new(FOCUS_DURATION).ease(ease_in_out),
-            window,
-            cx,
-        );
+        let pane = pane.when(!self.zoomed, |pane| {
+            let focused = view.read(cx).focus_handle().contains_focused(window, cx);
+            let progress = transition(
+                (pane_id.clone(), "focus"),
+                if focused { 1. } else { 0. },
+                Transition::new(FOCUS_DURATION).ease(ease_in_out),
+                window,
+                cx,
+            );
+            let theme = cx.theme();
+            let accent = crate::ui::theme::readable(theme.ring, theme.background);
+            pane.border_color(mix_colors(
+                theme.border,
+                accent.opacity(OUTLINE_OPACITY),
+                progress,
+            ))
+        });
         // The find bar takes this corner while it is open.
         let (label, searching) = {
             let view = view.read(cx);
@@ -133,9 +155,6 @@ impl TerminalPanel {
             }))
             .smooth_hover(ButtonLook::Ghost, &close_hover, cx);
         pane.on_hover(hover.listener())
-            .when(!self.zoomed && focus_progress > 0., |pane| {
-                pane.child(focus_outline(focus_progress, cx))
-            })
             .child(
                 h_flex()
                     .absolute()
@@ -187,16 +206,4 @@ impl TerminalPanel {
             )
             .into_any_element()
     }
-}
-
-/// Paint above the opaque terminal without moving its cells or intercepting clicks.
-fn focus_outline(progress: f32, cx: &App) -> Div {
-    let theme = cx.theme();
-    let accent = crate::ui::theme::readable(theme.ring, theme.background);
-    div()
-        .absolute()
-        .inset(FOCUS_INSET)
-        .rounded_lg()
-        .border_1()
-        .border_color(accent.opacity(OUTLINE_OPACITY * progress))
 }

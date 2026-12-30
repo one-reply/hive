@@ -28,6 +28,7 @@ pub(crate) use overview::PipelinesOverview;
 
 actions!(pipelines, [SaveWorkflow]);
 const WORKFLOW_CONTEXT: &str = "PipelineEditor";
+const HEADER_HEIGHT: Pixels = px(44.);
 
 pub(crate) fn task_key_bindings() -> impl Iterator<Item = KeyBinding> {
     launch::task_key_bindings()
@@ -277,7 +278,7 @@ impl Render for PipelinePanel {
         let content = content.unwrap_or_else(|| self.library(cx));
         let home_hover = Hover::new("pipeline-home", window, cx);
         let bar = h_flex()
-            .h(TAB_BAR_HEIGHT)
+            .h(HEADER_HEIGHT)
             .flex_none()
             .px_3()
             .gap_2()

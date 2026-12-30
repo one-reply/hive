@@ -568,6 +568,7 @@ impl Render for TerminalPanel {
         };
         Self::arrange_actions(div(), cx)
             .size_full()
+            .bg(cx.theme().title_bar)
             .key_context(keymap::TERMINAL_CONTEXT)
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
                 this.split(Axis::Horizontal, window, cx)
