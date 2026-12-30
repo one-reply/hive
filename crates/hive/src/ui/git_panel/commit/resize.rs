@@ -5,11 +5,8 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-/// Grab area straddling the footer's top border.
-pub(super) const HANDLE_HEIGHT: Pixels = px(6.);
-
 /// Drag payload of the resize handle; it renders nothing under the pointer.
-pub(in crate::ui::git_panel) struct MessageResize;
+pub(super) struct MessageResize;
 
 impl Render for MessageResize {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -35,6 +32,10 @@ impl MessageSize {
         self.height
     }
 
+    pub(super) fn is_dragging(&self) -> bool {
+        self.start.is_some()
+    }
+
     /// An invisible overlay recording the box's bounds each frame.
     pub(super) fn measure(&self) -> impl IntoElement {
         let bounds = self.bounds.clone();
@@ -52,13 +53,14 @@ impl MessageSize {
     }
 
     /// Follows the pointer during a drag; returns whether the height changed.
-    pub(in crate::ui::git_panel) fn drag(&mut self, pointer_y: Pixels, panel: Pixels) -> bool {
+    pub(super) fn drag(&mut self, pointer_y: Pixels) -> bool {
         let Some((start_y, start_height)) = self.start else {
             return false;
         };
-        let height = dragged_height(start_height + start_y - pointer_y, self.natural, panel);
-        let changed = self.height != Some(height);
-        self.height = Some(height);
+        let height = dragged_height(start_height + start_y - pointer_y, self.natural);
+        let height = (height > self.natural).then_some(height);
+        let changed = self.height != height;
+        self.height = height;
         changed
     }
 
@@ -73,10 +75,8 @@ impl MessageSize {
     }
 }
 
-/// Never below the natural rows, never above half the Git panel (unless the natural rows
-/// already are).
-fn dragged_height(wanted: Pixels, natural: Pixels, panel: Pixels) -> Pixels {
-    wanted.clamp(natural, (panel / 2.).max(natural))
+fn dragged_height(wanted: Pixels, natural: Pixels) -> Pixels {
+    wanted.clamp(natural, natural * 3.)
 }
 
 #[cfg(test)]
@@ -86,12 +86,11 @@ mod tests {
     use gpui_kit::{Bounds, point, px, size};
 
     #[test]
-    fn height_stays_between_natural_rows_and_half_the_panel() {
-        let (natural, panel) = (px(72.), px(800.));
-        assert_eq!(dragged_height(px(200.), natural, panel), px(200.));
-        assert_eq!(dragged_height(px(10.), natural, panel), natural);
-        assert_eq!(dragged_height(px(700.), natural, panel), px(400.));
-        assert_eq!(dragged_height(px(300.), natural, px(100.)), natural);
+    fn height_stays_between_the_natural_height_and_three_times_that_height() {
+        let natural = px(72.);
+        assert_eq!(dragged_height(px(100.), natural), px(100.));
+        assert_eq!(dragged_height(px(10.), natural), natural);
+        assert_eq!(dragged_height(px(700.), natural), px(216.));
     }
 
     #[test]
@@ -101,12 +100,16 @@ mod tests {
             point(px(0.), px(600.)),
             size(px(300.), px(72.)),
         ));
-        assert!(!message.drag(px(500.), px(800.)), "no drag before begin");
+        assert!(!message.drag(px(500.)), "no drag before begin");
         message.begin(px(590.));
-        assert!(message.drag(px(490.), px(800.)));
-        assert_eq!(message.height(), Some(px(172.)));
+        assert!(message.drag(px(550.)));
+        assert_eq!(message.height(), Some(px(112.)));
         message.end();
-        assert!(!message.drag(px(100.), px(800.)), "no drag after end");
+        assert!(!message.drag(px(100.)), "no drag after end");
+        message.begin(px(550.));
+        assert!(message.drag(px(400.)));
+        assert_eq!(message.height(), Some(px(216.)));
+        assert!(!message.drag(px(390.)), "already at the maximum");
         assert!(message.reset());
         assert_eq!(message.height(), None);
     }
