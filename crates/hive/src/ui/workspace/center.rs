@@ -17,7 +17,7 @@ impl Workspace {
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Stateful<Div> {
         let shown = self.shown_center().filter(|center| !center.is_empty());
         let entered = crate::ui::entrance::entering(
             "workspace-center",
@@ -35,11 +35,11 @@ impl Workspace {
             .when(entered < 1., |center| center.opacity(entered));
         match shown {
             Some(shown) => center.child(div().size_full().child(shown.dock().clone())),
-            None => center.child(self.render_welcome(window, cx)),
+            None => center.child(workspace_frame(self.render_welcome(window, cx), window, cx)),
         }
     }
 
-    fn render_welcome(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_welcome(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let projects = self.projects.read(cx);
         let selection = projects.selection();
         let actions = welcome_actions(selection.is_some(), !projects.items.is_empty());

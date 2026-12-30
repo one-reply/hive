@@ -9,13 +9,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Side;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dock::{DockArea, DockPlacement, PanelId, panel_handle};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hive_core::host::Host;
-use hive_core::settings::clamp_sidebar_width;
 
 use crate::app::AppState;
 use crate::state::agents::{AgentSession, AgentsEvent};
@@ -46,11 +46,13 @@ mod persistence;
 mod pipelines;
 mod project_center;
 mod right_tab;
+mod sidebar_resize;
 pub(crate) mod switcher;
 mod tab_keys;
 mod title;
 
 use crate::state::store::SaveError;
+pub(crate) use frame::{PANEL_GAP, workspace_frame};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 pub(crate) use pipelines::{PipelinesOverview, task_key_bindings};
 use project_center::ProjectCenter;
@@ -87,8 +89,7 @@ pub struct Workspace {
     drawers_moving: bool,
     /// Live width while dragging; written to the `Store` once the drag ends.
     sidebar_width: Pixels,
-    /// The resize handle is held down; the next mouse-up persists `sidebar_width`.
-    resizing_sidebar: bool,
+    resizing_sidebar: Option<sidebar_resize::SidebarResize>,
     /// Mirrors `window.is_fullscreen()`; the title slides into the traffic lights' space.
     fullscreen: bool,
     /// Set by the first fullscreen change, so the title doesn't slide on launch.
@@ -110,7 +111,6 @@ pub struct Workspace {
     right_tabs: RightTabs,
     git_open: bool,
     git_width: Pixels,
-    resizing_git: bool,
     last_selection: Option<(Host, PathBuf)>,
     _observers: Vec<Subscription>,
 }
@@ -119,8 +119,8 @@ pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(40.);
 const TRAFFIC_LIGHT_LEFT: Pixels = px(17.);
 const TRAFFIC_LIGHT_SIZE: Pixels = px(14.);
 const WORKSPACE_MARGIN: Pixels = px(8.);
-const TAB_BAR_HEIGHT: Pixels = px(44.);
-/// Grab area straddling the sidebar's right border.
+const TAB_BAR_HEIGHT: Pixels = px(40.);
+/// Grab area on the Pipelines inspector's left edge.
 const RESIZE_HANDLE_WIDTH: Pixels = px(6.);
 /// `TitleBar`'s left padding that clears the macOS traffic lights.
 const TRAFFIC_LIGHTS_INSET: Pixels = px(80.);
@@ -396,7 +396,7 @@ impl Workspace {
             sidebar_open: true,
             drawers_moving: false,
             sidebar_width,
-            resizing_sidebar: false,
+            resizing_sidebar: None,
             fullscreen: window.is_fullscreen(),
             fullscreen_animate: false,
             status_bar: cx.new(|cx| StatusBarView::new(workspace, cx)),
@@ -410,7 +410,6 @@ impl Workspace {
             right_tabs: RightTabs::default(),
             git_open,
             git_width,
-            resizing_git: false,
             last_selection: None,
             _observers: observers,
         };
@@ -646,55 +645,6 @@ impl Workspace {
             )
             .into_any_element()
     }
-
-    fn finish_sidebar_resize(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.resizing_sidebar) {
-            return;
-        }
-        let width = f32::from(self.sidebar_width);
-        AppState::get(cx).store.clone().update(cx, |store, cx| {
-            if store.state.settings.sidebar_width() != width {
-                store.set_sidebar_width(width, cx);
-            }
-        });
-    }
-
-    /// Invisible band over the sidebar's right border that drags its width. Mouse-up is caught
-    /// both on and off the band because the pointer usually leaves it while dragging.
-    fn render_sidebar_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("sidebar-resize")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(self.sidebar_width - RESIZE_HANDLE_WIDTH / 2.)
-            .w(RESIZE_HANDLE_WIDTH)
-            .occlude()
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.resizing_sidebar = true),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_resize(cx)),
-            )
-            .on_drag(SidebarResize, |_, _, _, cx| cx.new(|_| SidebarResize))
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<SidebarResize>, _, cx| {
-                    // The sidebar starts at the window's left edge, so the pointer's x is its width.
-                    let width = px(clamp_sidebar_width(f32::from(event.event.position.x)));
-                    if width != this.sidebar_width {
-                        this.sidebar_width = width;
-                        cx.notify();
-                    }
-                }),
-            )
-    }
 }
 
 fn workspace_in(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
@@ -744,14 +694,12 @@ impl Render for Workspace {
             frame::sidebar_slot(navigation, width, visible_width, bg)
                 .track_focus(&self.sidebar_focus)
         });
-        let center_el = v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(self.render_center(window, cx));
+        let center_el = self.render_center(window, cx);
         let overlay = self.pipeline_overlay(window, cx);
         let covered = overlay.as_ref().is_some_and(|(covered, _)| *covered);
         let mut content = h_flex()
+            .relative()
+            .overflow_hidden()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -764,14 +712,15 @@ impl Render for Workspace {
                 frame::with_inspector(
                     el,
                     center_el,
-                    self.render_right_sidebar(window, cx),
+                    workspace_frame(self.render_right_sidebar(window, cx), window, cx)
+                        .bg(cx.theme().sidebar),
                     self.git_width,
                     right,
-                    cx.theme().background,
+                    bg,
                 )
             })
             .when(!covered && self.git_open && right >= 1., |el| {
-                el.child(self.render_git_resize_handle(cx))
+                el.child(self.render_sidebar_resize_handle(Side::Right, cx))
             });
         if let Some((_, overlay)) = overlay {
             content = content.child(overlay);
@@ -781,9 +730,9 @@ impl Render for Workspace {
             .flex_1()
             .min_h_0()
             .children(left_el)
-            .child(frame::workspace_frame(content, window, cx))
+            .child(content)
             .when(open && left >= 1., |el| {
-                el.child(self.render_sidebar_resize_handle(cx))
+                el.child(self.render_sidebar_resize_handle(Side::Left, cx))
             });
         Self::tab_actions(v_flex(), cx)
             .size_full()
@@ -937,12 +886,3 @@ fn cached_at_rest<V: Render>(view: &Entity<V>, entered: f32) -> AnyElement {
 
 #[cfg(test)]
 mod cached_tests;
-
-/// Drag payload of the sidebar resize handle; renders nothing under the pointer.
-struct SidebarResize;
-
-impl Render for SidebarResize {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
-    }
-}

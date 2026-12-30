@@ -225,17 +225,13 @@ impl Workspace {
         if t <= 0. && !open {
             return None;
         }
-        let overlay = div()
+        // The drawer covers the entire dock and keeps its own corners while sliding.
+        let overlay = workspace_frame(div().size_full().child(cached(&slot.view)), window, cx)
             .id("pipeline-drawer")
             .absolute()
             .left_0()
             .top(relative(1. - t))
-            .size_full()
-            .occlude()
-            .bg(cx.theme().background)
-            // Cached like the side panels: a frame another view asks for (a terminal, the
-            // spinner of a working agent) reuses the panel instead of rebuilding it.
-            .child(cached(&slot.view));
+            .occlude();
         Some((open && t >= 1., overlay.into_any_element()))
     }
 }

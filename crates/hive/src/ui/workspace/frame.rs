@@ -1,8 +1,9 @@
-//! The shared frame around the dock, inspectors and Pipelines.
+//! Frames and spacing for individual workspace panels.
 use super::*;
 
-const WORKSPACE_RADIUS: Rems = rems(0.75);
-const WORKSPACE_BORDER: Pixels = px(1.);
+pub(crate) const PANEL_GAP: Pixels = px(5.);
+pub(super) const PANEL_RADIUS: Rems = rems(9. / 16.);
+pub(super) const FRAME_BORDER: Pixels = px(1.);
 
 // Applying the full margin before the sidebar moves resizes every PTY twice.
 pub(super) fn sidebar_layout(width: Pixels, openness: f32) -> (Pixels, Pixels) {
@@ -44,12 +45,19 @@ pub(super) fn sidebar_slot(
 
 pub(super) fn with_inspector(
     row: Div,
-    center: Div,
+    center: Stateful<Div>,
     inspector: Div,
     width: Pixels,
     openness: f32,
     background: Hsla,
 ) -> Div {
+    // Keep the gap inside the slot so it can shrink to zero in a narrow window.
+    let center = v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .overflow_hidden()
+        .child(center.mr(PANEL_GAP * openness));
     let panel = inspector.h_full().w(width).flex_none().overflow_hidden();
     let slot = v_flex()
         .h_full()
@@ -64,27 +72,26 @@ pub(super) fn with_inspector(
     row.flex_row_reverse()
         .justify_start()
         .child(slot.child(panel))
-        .child(center.overflow_hidden().bg(background).occlude())
+        .child(center.bg(background).occlude())
 }
 
-/// GPUI clips children to a rectangle. Paint the window background outside the curve
-/// after the dock and drawers, before GPUI draws the frame's own translucent border.
-pub(super) fn workspace_frame(content: Div, window: &Window, cx: &App) -> Div {
-    let radius = WORKSPACE_RADIUS.to_pixels(window.rem_size());
+/// GPUI clips children to a rectangle. Cover their corners before the frame's border is drawn.
+pub(crate) fn workspace_frame(content: Div, window: &Window, cx: &App) -> Div {
+    let radius = PANEL_RADIUS.to_pixels(window.rem_size());
     // GPUI snaps stroke widths. Keep the fractional part of the radius in the curve.
     let mask_width = radius.ceil();
     content
         .relative()
         .rounded(radius)
         .bg(cx.theme().background)
-        .border(WORKSPACE_BORDER)
+        .border(FRAME_BORDER)
         .border_color(cx.theme().border)
         .overflow_hidden()
         .child(
             div()
                 .absolute()
                 // Align the mask's inner edge with the outer edge of the frame.
-                .inset(-(mask_width + WORKSPACE_BORDER))
+                .inset(-(mask_width + FRAME_BORDER))
                 .rounded(radius + mask_width)
                 .border(mask_width)
                 .border_color(cx.theme().title_bar),
@@ -176,7 +183,7 @@ mod tests {
 
     #[gpui::test]
     fn sliding_inspector_reuses_rows_and_leaves_the_dock_interactive(cx: &mut TestAppContext) {
-        use gpui_kit::{Entity, Hsla, Pixels, blue, point};
+        use gpui_kit::{Entity, Hsla, Pixels, blue, green, point};
 
         struct Workspace {
             panel: Entity<Panel>,
@@ -189,11 +196,12 @@ mod tests {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let center = div()
                     .id("center")
-                    .size_full()
+                    .flex_1()
+                    .bg(green())
                     .on_click(cx.listener(|this, _, _, _| this.clicks += 1));
                 super::with_inspector(
                     div().flex().w(self.width).h(px(100.)),
-                    div().flex_1().min_w_0().h_full().child(center),
+                    center,
                     div().child(super::super::cached(&self.panel)),
                     px(200.),
                     self.openness,
@@ -211,7 +219,19 @@ mod tests {
             clicks: 0,
         });
         let panel = workspace.read_with(cx, |ws, _| ws.panel.clone());
-        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            let dock = quads
+                .iter()
+                .find(|q| q.background == green().into())
+                .unwrap();
+            let inspector = quads.iter().find(|q| q.background == red().into()).unwrap();
+            assert_eq!(
+                dock.bounds.right() + super::PANEL_GAP.scale(window.scale_factor()),
+                inspector.bounds.left()
+            );
+        });
         let builds = panel.read_with(cx, |panel, _| panel.builds);
         workspace.update(cx, |ws, cx| {
             ws.openness = 0.5;

@@ -38,8 +38,11 @@ class UpdateSiteTests(unittest.TestCase):
             self.assertIn('href="https://github.com/example/hive/releases/latest"', page)
             self.assertIn('href="appcast.xml"', page)
             self.assertIn('href="https://example.github.io/hive/"', page)
-            self.assertIn('content="https://example.github.io/hive/images/hive-editor.png"', page)
-            for name in ("hive-editor.png", "hive-create-worktree.png", "hive-pipelines.png",
+            self.assertIn('content="https://example.github.io/hive/images/hive-terminals.png"', page)
+            self.assertIn('href="images/hive-editor.png"', page)
+            self.assertEqual((site / "images/hive-editor.png").read_bytes(),
+                             Path("docs/images/hive-editor.png").read_bytes())
+            for name in ("hive-terminals.png", "hive-create-worktree.png", "hive-pipelines.png",
                          "hive-review.png", "hive-logo.png"):
                 self.assertIn(f'src="images/{name}"', page)
                 self.assertTrue((site / "images" / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))

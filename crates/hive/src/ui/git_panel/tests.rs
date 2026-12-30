@@ -138,6 +138,55 @@ fn a_long_compare_base_uses_the_sidebar_width_without_overflow(cx: &mut TestAppC
     assert_eq!(picker.size.width, px(280.));
 }
 
+#[gpui::test]
+fn dragging_the_top_edge_can_triple_the_commit_message_height(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton::Left, base::Root, point, px, size};
+
+    let (git, panel, cx) = open(Some(&worktree("/unused/project")), cx);
+    git.update(cx, |git, _| git.status = Some(staged_file_status()));
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(true);
+        window.replace_root(cx, |window, cx| Root::new(panel, window, cx));
+        window.draw(cx).clear(cx);
+    });
+
+    let field = cx.debug_bounds("commit-message").unwrap();
+    let start = point(field.left() + px(40.), field.top());
+    let height = field.size.height;
+    cx.simulate_mouse_move(start, None, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let grip = cx.debug_bounds("commit-message-grip").unwrap();
+    assert_eq!(grip.size, size(px(20.), px(3.)));
+    assert_eq!(grip.center().x, field.center().x);
+    assert!(grip.bottom() <= field.top());
+
+    cx.simulate_mouse_down(start, Left, Default::default());
+    cx.simulate_mouse_move(start - point(px(0.), px(8.)), Left, Default::default());
+    for (delta, expected) in [
+        (height / 2., height * 1.5),
+        (height * 3., height * 3.),
+        (-height, height),
+    ] {
+        cx.simulate_mouse_move(start - point(px(0.), delta), Left, Default::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let resized = cx.debug_bounds("commit-message").unwrap();
+        assert_eq!(resized.size.height, expected);
+        assert_eq!(resized.bottom(), field.bottom());
+    }
+    cx.simulate_mouse_up(start + point(px(0.), height), Left, Default::default());
+
+    // One move starts a drag but delivers no DragMoveEvent before release.
+    let end = grip.center() - point(px(0.), height);
+    cx.simulate_mouse_down(grip.center(), Left, Default::default());
+    cx.simulate_mouse_move(end, Left, Default::default());
+    cx.simulate_mouse_up(end, Left, Default::default());
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        cx.debug_bounds("commit-message").unwrap().size.height,
+        height * 2.
+    );
+}
+
 /// Makes `target` the worktree `git` shows, as following the project selection does.
 fn show(git: &Entity<Git>, target: &Target, cx: &mut VisualTestContext) {
     git.update(cx, |git, cx| {

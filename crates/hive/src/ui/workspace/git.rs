@@ -4,7 +4,6 @@ use crate::state::git::{ConflictRequest, DiffRequest, GitEvent};
 use crate::ui::entrance::entering;
 use gpui_kit::component::tab::{Tab, TabBar};
 use hive_core::projects::Target;
-use hive_core::settings::clamp_git_panel_width;
 
 impl Workspace {
     pub(super) fn sync_git_file(&self, cx: &mut Context<Self>) {
@@ -170,7 +169,6 @@ impl Workspace {
             );
         v_flex()
             .track_focus(&self.inspector_focus)
-            .bg(cx.theme().sidebar)
             .child(header)
             .child(div().flex_1().min_h_0().child(if selected_files {
                 super::cached_at_rest(&self.files_panel, entered)
@@ -178,58 +176,5 @@ impl Workspace {
                 self.sync_git_file(cx);
                 super::cached_at_rest(&self.git_panel, entered)
             }))
-    }
-
-    fn finish_git_resize(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.resizing_git) {
-            AppState::get(cx).store.clone().update(cx, |s, cx| {
-                s.set_git_panel_width(f32::from(self.git_width), cx)
-            });
-        }
-    }
-
-    pub(super) fn render_git_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("git-resize")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(self.git_width - RESIZE_HANDLE_WIDTH / 2.)
-            .w(RESIZE_HANDLE_WIDTH)
-            .occlude()
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.resizing_git = true),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_git_resize(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_git_resize(cx)),
-            )
-            .on_drag(GitResize, |_, _, _, cx| cx.new(|_| GitResize))
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<GitResize>, window, cx| {
-                    let width = px(clamp_git_panel_width(f32::from(
-                        window.viewport_size().width
-                            - super::WORKSPACE_MARGIN
-                            - event.event.position.x,
-                    )));
-                    if width != this.git_width {
-                        this.git_width = width;
-                        cx.notify();
-                    }
-                }),
-            )
-    }
-}
-
-struct GitResize;
-impl Render for GitResize {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Empty
     }
 }

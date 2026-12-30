@@ -11,7 +11,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
-SCREENSHOTS = ("hive-editor.png", "hive-create-worktree.png", "hive-pipelines.png", "hive-review.png")
+SCREENSHOTS = ("hive-terminals.png", "hive-editor.png", "hive-create-worktree.png",
+               "hive-pipelines.png", "hive-review.png")
 
 
 def latest_release(releases):

@@ -8,7 +8,7 @@ use crate::state::terminal_session::TerminalSession;
 use gpui_kit as gpui;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Axis, Bounds, Context, Entity, Modifiers, MouseButton, ScaledPixels, TestAppContext,
+    Axis, Bounds, Context, Entity, Hsla, Modifiers, MouseButton, ScaledPixels, TestAppContext,
     VisualTestContext, WeakEntity, Window, div, point, px,
 };
 use hive_core::host::Host;
@@ -97,40 +97,86 @@ fn has_keyboard(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> bool
     cx.update(|window, cx| view.read(cx).focus_handle().is_focused(window))
 }
 
-fn marker(cx: &mut VisualTestContext) -> Option<Bounds<ScaledPixels>> {
+/// One border per visible tile, in reading order.
+fn frames(cx: &mut VisualTestContext) -> Vec<(Bounds<ScaledPixels>, Hsla)> {
     use gpui_kit::component::ActiveTheme as _;
 
     cx.update(|window, cx| {
         let theme = cx.theme();
         let accent = crate::ui::theme::readable(theme.ring, theme.background);
-        let mut markers = window
-            .painted_quads()
-            .into_iter()
-            .filter(|quad| quad.background == accent.into());
-        let bounds = markers.next().map(|quad| quad.bounds);
-        assert!(markers.next().is_none(), "two panes claim the keyboard");
-        bounds
+        let mut frames = Vec::new();
+        for quad in window.painted_quads() {
+            assert_ne!(quad.background, accent.into(), "unexpected focus bar");
+            if quad.border_widths.top == px(1.).scale(window.scale_factor())
+                && quad.corner_radii.top_left == px(9.).scale(window.scale_factor())
+            {
+                let radius = quad.corner_radii.top_left;
+                assert_eq!(quad.corner_radii.top_right, radius);
+                assert_eq!(quad.corner_radii.bottom_left, radius);
+                assert_eq!(quad.corner_radii.bottom_right, radius);
+                frames.push((quad.bounds, quad.border_color));
+            }
+        }
+        frames.sort_by_key(|(bounds, _)| (bounds.top(), bounds.left()));
+        // GPUI paints each side of a rounded border with the same bounds and color.
+        frames.dedup();
+        frames
     })
 }
 
 #[gpui::test]
-fn only_the_focused_pane_in_a_visible_split_has_a_marker(cx: &mut TestAppContext) {
+fn nested_splits_leave_one_gap_between_tiles_on_both_axes(cx: &mut TestAppContext) {
+    let (panel, _, cx) = setup(cx);
+    cx.update(|window, cx| {
+        let bottom = pane(window, cx);
+        panel.update(cx, |panel, cx| {
+            panel.insert_pane(bottom, Axis::Vertical, window, cx)
+        });
+    });
+    draw(cx);
+    draw(cx);
+    let tiles = frames(cx);
+    let [(top, _), (right, _), (bottom, _)] = tiles.as_slice() else {
+        panic!("expected three tiles: {tiles:?}");
+    };
+    let gap = cx.update(|window, _| px(5.).scale(window.scale_factor()));
+    assert_eq!(top.left(), ScaledPixels(0.));
+    assert_eq!(top.top(), ScaledPixels(0.));
+    assert_eq!(top.right() + gap, right.left());
+    assert_eq!(top.bottom() + gap, bottom.top());
+    assert_eq!(bottom.right(), top.right());
+    assert_eq!(right.top(), top.top());
+    assert_eq!(right.bottom(), bottom.bottom());
+}
+
+#[gpui::test]
+fn focus_changes_the_tile_border_without_moving_it(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme as _;
+
     let (panel, [left, right], cx) = setup(cx);
-    let before = marker(cx).unwrap().center();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let before = frames(cx);
+    let [(first, active), (second, idle)] = before.as_slice() else {
+        panic!("expected two tiles: {before:?}");
+    };
+    assert_eq!(*idle, cx.read(|cx| cx.theme().border));
+    assert_ne!(active, idle);
     assert!(has_keyboard(&left, cx));
     press(FocusPaneRight, cx);
-    let after = marker(cx).unwrap().center();
     assert!(has_keyboard(&right, cx));
-    assert!(after.x > before.x);
+    let moved = [(*first, *idle), (*second, *active)];
+    assert_eq!(frames(cx), moved);
 
     press(ToggleZoom, cx);
-    assert!(marker(cx).is_none());
+    let single = frames(cx);
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].1, *idle);
     press(ToggleZoom, cx);
-    assert_eq!(marker(cx).unwrap().center(), after);
+    assert_eq!(frames(cx), moved);
     cx.simulate_click(point(px(50.), px(50.)), Modifiers::none());
     draw(cx);
     assert!(has_keyboard(&left, cx));
-    assert_eq!(marker(cx).unwrap().center(), before);
+    assert_eq!(frames(cx), before);
     cx.update(|window, cx| {
         panel.update(cx, |p, cx| {
             p.close_pane(&left, Reveal::Requested, window, cx)
@@ -138,31 +184,34 @@ fn only_the_focused_pane_in_a_visible_split_has_a_marker(cx: &mut TestAppContext
     });
     draw(cx);
     assert!(has_keyboard(&right, cx));
-    assert!(marker(cx).is_none());
+    assert_eq!(frames(cx), single);
 }
 
 #[gpui::test]
-fn the_focus_marker_grows_in_place_and_skips_motion_when_requested(cx: &mut TestAppContext) {
+fn the_focus_outline_crossfades_unless_motion_is_reduced(cx: &mut TestAppContext) {
     use std::time::Duration;
 
     let (_, [left, right], cx) = setup(cx);
-    let full = marker(cx).unwrap().size.width;
+    let before = frames(cx);
     press(FocusPaneRight, cx);
     assert!(has_keyboard(&right, cx));
-    let start = marker(cx).unwrap();
     cx.executor().advance_clock(Duration::from_millis(80));
     draw(cx);
-    let middle = marker(cx).unwrap();
-    assert!(start.size.width < middle.size.width && middle.size.width < full);
-    assert_eq!(middle.center(), start.center());
+    let middle = frames(cx);
+    assert_eq!(middle.len(), 2);
+    for (_, color) in middle {
+        assert_ne!(color, before[0].1);
+        assert_ne!(color, before[1].1);
+    }
     cx.executor().advance_clock(Duration::from_millis(80));
     draw(cx);
-    assert_eq!(marker(cx).unwrap().size.width, full);
+    assert_eq!(frames(cx)[1].1, before[0].1);
+    assert_eq!(frames(cx)[0].1, before[1].1);
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
     press(FocusPaneLeft, cx);
     assert!(has_keyboard(&left, cx));
-    assert_eq!(marker(cx).unwrap().size.width, full);
+    assert_eq!(frames(cx), before);
 }
 
 #[gpui::test]

@@ -352,18 +352,7 @@ impl Render for GitPanel {
             .bg(cx.theme().sidebar)
             .on_action(cx.listener(|this, _: &CommitChanges, window, cx| {
                 this.perform(Entry::Commit, window, cx)
-            }))
-            // The panel's bounds cap the message box at half its height.
-            .on_drag_move(cx.listener(
-                |this, event: &DragMoveEvent<commit::MessageResize>, _, cx| {
-                    if this
-                        .message_size
-                        .drag(event.event.position.y, event.bounds.size.height)
-                    {
-                        cx.notify();
-                    }
-                },
-            ));
+            }));
         if state.has_no_repository() {
             return panel.child(empty_state(
                 Lucide::GitBranch,
@@ -389,6 +378,7 @@ impl Render for GitPanel {
             .children(self.notices(error, banner, window, cx))
             .child(
                 h_flex()
+                    .justify_center()
                     .px_3()
                     .child(self.tabs(section, changes, window, cx)),
             )

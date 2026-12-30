@@ -8,8 +8,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Axis, ElementId, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
-    Window, deferred, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Axis, Div, ElementId, IntoElement, ParentElement as _, Pixels, Render,
+    Styled as _, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{
     ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState, Transition, transition,
@@ -52,6 +52,11 @@ pub fn resize_handle_appearance() -> ResizeHandleRenderer {
     Rc::new(|handle, window, cx| Some(render_resize_handle(handle, window, cx)))
 }
 
+/// The same animated grip without a hairline, for panels separated by a gap.
+pub fn resize_grip_appearance() -> ResizeHandleRenderer {
+    Rc::new(|handle, window, cx| Some(resize_grip(handle, window, cx).into_any_element()))
+}
+
 /// How long the indicator is at each level of engagement, and how solid.
 ///
 /// Idle draws nothing. The hairline is the resting appearance of a divider, and
@@ -72,6 +77,12 @@ pub(crate) fn render_resize_handle(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    resize_grip(handle, window, cx)
+        .bg(cx.theme().border)
+        .into_any_element()
+}
+
+fn resize_grip(handle: &ResizeHandleContext, window: &mut Window, cx: &mut App) -> Div {
     let axis = handle.axis();
     let (target_length, target_opacity) = indicator(handle.state());
     let motion = cx.theme().motion_tokens();
@@ -105,7 +116,6 @@ pub(crate) fn render_resize_handle(
         // nothing to give: shrinking it collapses the divider.
         .flex_none()
         .flex()
-        .bg(cx.theme().border)
         // Along the hairline the pill is far shorter than the line, so centring
         // it there is safe. Across the hairline it is thicker than the line and
         // has to overhang, and neither flex alignment can be trusted to centre
@@ -147,5 +157,4 @@ pub(crate) fn render_resize_handle(
                 None => pill.into_any_element(),
             })
         })
-        .into_any_element()
 }
