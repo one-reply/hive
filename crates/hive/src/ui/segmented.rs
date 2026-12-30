@@ -193,35 +193,39 @@ fn track<T: Copy + PartialEq + 'static>(
         let to_tint = tint_of(chosen);
         let from_tint = tint_of(previous).or(to_tint);
         let background = theme.button_hover;
-        div()
-            .absolute()
-            .rounded(SEGMENT_RADIUS)
+        let paint = move |backdrop: Div, t: f32| {
+            let at = slide(from, to, t);
+            let (fill, edge) = match (from_tint, to_tint) {
+                (Some(from), Some(to)) => {
+                    // The factor weighs the receiver: `to` grows as the slide ends.
+                    let tint = to.mix_oklab(from, t);
+                    (
+                        tint.opacity(SOFT_IDLE_OPACITY),
+                        Some(tint.opacity(SOFT_BORDER_OPACITY)),
+                    )
+                }
+                _ => (background, None),
+            };
+            backdrop
+                .left(at.origin.x)
+                .top(at.origin.y)
+                .w(at.size.width)
+                .h(at.size.height)
+                .bg(fill)
+                .when_some(edge, |backdrop, color| {
+                    backdrop.border_1().border_color(color)
+                })
+        };
+        let backdrop = div().absolute().rounded(SEGMENT_RADIUS);
+        // Mounting the control has no previous selection to animate away from.
+        if previous.is_none() {
+            return paint(backdrop, 1.).into_any_element();
+        }
+        backdrop
             .with_animation(
                 SharedString::from(format!("{id}-backdrop-{moves}")),
                 Animation::new(SLIDE).with_easing(ease_out_quint()),
-                move |backdrop, t| {
-                    let at = slide(from, to, t);
-                    let (fill, edge) = match (from_tint, to_tint) {
-                        (Some(from), Some(to)) => {
-                            // The factor weighs the receiver: `to` grows as the slide ends.
-                            let tint = to.mix_oklab(from, t);
-                            (
-                                tint.opacity(SOFT_IDLE_OPACITY),
-                                Some(tint.opacity(SOFT_BORDER_OPACITY)),
-                            )
-                        }
-                        _ => (background, None),
-                    };
-                    backdrop
-                        .left(at.origin.x)
-                        .top(at.origin.y)
-                        .w(at.size.width)
-                        .h(at.size.height)
-                        .bg(fill)
-                        .when_some(edge, |backdrop, color| {
-                            backdrop.border_1().border_color(color)
-                        })
-                },
+                paint,
             )
             .into_any_element()
     });
@@ -358,18 +362,41 @@ mod tests {
     impl Render for Harness {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let chosen = self.chosen.clone();
+            let chosen_value = chosen.borrow().last().copied().unwrap_or(2);
             let set = move |choice: u8, _: &mut Window, _: &mut gpui::App| {
                 chosen.borrow_mut().push(choice)
             };
             div().tab_group().child(segmented(
                 "choice",
                 [(1, "One"), (2, "Two")],
-                2,
+                chosen_value,
                 set,
                 window,
                 cx,
             ))
         }
+    }
+
+    #[gpui::test]
+    fn backdrop_only_requests_animation_after_the_selection_changes(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (control, cx) = cx.add_window_view(|_, _| Harness {
+            chosen: Rc::default(),
+        });
+        let frame = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx)
+            })
+        };
+        frame(cx);
+        frame(cx);
+        assert_eq!(frame(cx), 0);
+        control.update(cx, |control, cx| {
+            control.chosen.borrow_mut().push(1);
+            cx.notify();
+        });
+        assert!(frame(cx) > 0);
     }
 
     #[gpui::test]
