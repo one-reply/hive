@@ -118,7 +118,7 @@ pub struct Workspace {
 pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(40.);
 const TRAFFIC_LIGHT_LEFT: Pixels = px(17.);
 const TRAFFIC_LIGHT_SIZE: Pixels = px(14.);
-const WORKSPACE_MARGIN: Pixels = px(8.);
+pub(super) const WORKSPACE_MARGIN: Pixels = px(8.);
 const TAB_BAR_HEIGHT: Pixels = px(40.);
 /// Grab area on the Pipelines inspector's left edge.
 const RESIZE_HANDLE_WIDTH: Pixels = px(6.);

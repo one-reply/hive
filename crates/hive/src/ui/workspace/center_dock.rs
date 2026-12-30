@@ -12,14 +12,15 @@ use std::time::Duration;
 use super::{PANEL_GAP, TerminalPanel, frame, workspace_frame};
 use crate::ui::list_motion::{Moved, moved_item};
 use crate::ui::stepped_spinner::SteppedSpinner;
-use gpui_kit::base::ResizeHandleContext;
 use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::dock::{
     AnyDrag, BasePanelView, DockArea, DockAreaRenderer, DockContext, DockSkin, DragPanel,
     DropIndicator, NodeId, PanelHandle, PanelId, PanelState, TabGroupContext, TabGroupRenderer,
 };
 use gpui_kit::component::menu::ContextMenuExt as _;
+use gpui_kit::component::resizable::resize_grip_appearance;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Selectable as _, Sizable as _, h_flex, v_flex,
@@ -28,6 +29,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 mod tab_icon;
+#[cfg(test)]
+mod tests;
 
 /// The size the drag preview occupies (`w_24` by the tab bar height), reported to the dock so
 /// the drop placeholder knows where to fly in from.
@@ -40,6 +43,7 @@ const TAB_SELECTION_FADE: Duration = Duration::from_millis(180);
 /// `DockSkin` with Hive's own tab bar. Build it with [`CenterDock::dock_area`].
 pub(super) struct CenterDock {
     skin: Rc<DockSkin>,
+    grip: ResizeHandleRenderer,
 }
 
 impl CenterDock {
@@ -49,8 +53,10 @@ impl CenterDock {
         cx: &mut App,
     ) -> Entity<DockArea> {
         cx.new(|cx| {
-            let skin = DockSkin::new(cx);
-            DockArea::new(id, None, window, cx).with_renderer(Rc::new(Self { skin }))
+            DockArea::new(id, None, window, cx).with_renderer(Rc::new(Self {
+                skin: DockSkin::new(cx),
+                grip: resize_grip_appearance(),
+            }))
         })
     }
 }
@@ -71,7 +77,8 @@ impl DockAreaRenderer for CenterDock {
     }
 
     fn center_frame(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        self.skin.center_frame(window, cx)
+        // Each group contributes half the gap. Cancel it only at the outside of the dock.
+        self.skin.center_frame(window, cx).m(-PANEL_GAP / 2.)
     }
 
     fn render_split_handle(
@@ -80,7 +87,7 @@ impl DockAreaRenderer for CenterDock {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<AnyElement> {
-        self.skin.render_split_handle(handle, window, cx)
+        (self.grip)(handle, window, cx)
     }
 
     fn render_dock(
@@ -127,6 +134,7 @@ impl TabGroupRenderer for CenterTabs {
         self.skin
             .frame(group, window, cx)
             .bg(cx.theme().title_bar)
+            .when(!group.is_zoomed(), |frame| frame.p(PANEL_GAP / 2.))
             .gap(PANEL_GAP)
     }
 

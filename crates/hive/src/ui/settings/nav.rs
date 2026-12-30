@@ -33,13 +33,11 @@ impl SettingsWindow {
         if !projects.is_empty() {
             sections.push(nav_section("Projects", cx).children(projects));
         }
-        let theme = cx.theme();
         v_flex()
             .id("settings-navigation")
             .w(NAV_WIDTH)
             .h_full()
             .flex_none()
-            .bg(theme.sidebar)
             // The window's traffic lights and the draggable title bar sit over this strip.
             .child(div().h(TITLE_BAR_HEIGHT).flex_none())
             .child(
@@ -202,7 +200,7 @@ fn nav_item(
         })
         .text_color(crate::ui::theme::readable(
             ink,
-            theme.sidebar.blend(hover_fill),
+            theme.title_bar.blend(hover_fill),
         ))
         .hover_bg(hover, idle, hover_fill)
         .focus_visible(move |style| style.bg(focus).underline())
