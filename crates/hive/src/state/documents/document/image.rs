@@ -109,6 +109,15 @@ pub(crate) enum PreviewState {
     Failed(String),
 }
 
+impl PreviewState {
+    fn release(self, cx: &mut App) {
+        if let Self::Ready { image, .. } = self {
+            // The current window is temporarily absent from App while its entities update.
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+    }
+}
+
 pub(crate) struct ImagePreview {
     pub state: PreviewState,
     disk: Option<Arc<[u8]>>,
@@ -143,32 +152,22 @@ impl ImagePreview {
         changed
     }
 
-    fn invalidate(&mut self) -> Option<Arc<RenderImage>> {
+    fn invalidate(&mut self) -> PreviewState {
         self.generation += 1;
         self.task = None;
         self.input = None;
-        match std::mem::replace(&mut self.state, PreviewState::Loading) {
-            PreviewState::Ready { image, .. } => Some(image),
-            _ => None,
-        }
-    }
-
-    fn clear(&mut self, cx: &mut App) {
-        if let Some(image) = self.invalidate() {
-            // The current window is temporarily absent from App while its entities update.
-            cx.defer(move |cx| cx.drop_image(image, None));
-        }
+        std::mem::replace(&mut self.state, PreviewState::Loading)
     }
 
     fn complete(
         &mut self,
         generation: u64,
         result: Result<(Arc<RenderImage>, bool), String>,
-    ) -> bool {
+    ) -> Option<PreviewState> {
         if self.generation != generation {
-            return false;
+            return None;
         }
-        self.state = match result {
+        let state = match result {
             Ok((image, omitted_resources)) => PreviewState::Ready {
                 image,
                 omitted_resources,
@@ -178,20 +177,28 @@ impl ImagePreview {
                 PreviewState::Failed(error)
             }
         };
-        true
+        Some(std::mem::replace(&mut self.state, state))
     }
 }
 
 impl Document {
     pub fn resize_image(&mut self, size: Size<Pixels>, scale: f32, cx: &mut Context<Self>) {
-        if !matches!(self.content, Content::Svg { .. }) {
+        let Content::Svg {
+            mode: PreviewMode::Preview,
+            preview,
+            ..
+        } = &mut self.content
+        else {
+            return;
+        };
+        if self.path_busy || !preview.grow_viewport(device_viewport(size, scale)) {
             return;
         }
-        let viewport = device_viewport(size, scale);
-        if let Some(preview) = self.content.preview_mut()
-            && preview.grow_viewport(viewport)
-        {
-            preview.clear(cx);
+        if let Some(source) = preview.input.clone() {
+            // A larger rendering of the same SVG can replace the visible frame without a loading flash.
+            preview.generation += 1;
+            preview.render(self.path.clone(), Format::Svg, source, cx);
+        } else {
             self.render_image(cx);
         }
     }
@@ -222,7 +229,7 @@ impl Document {
 
     pub(super) fn invalidate_image(&mut self, cx: &mut App) {
         if let Some(preview) = self.content.preview_mut() {
-            preview.clear(cx);
+            preview.invalidate().release(cx);
         }
     }
 
@@ -327,11 +334,24 @@ impl Document {
         if preview.input.as_ref() == Some(&source) {
             return;
         }
-        preview.clear(cx);
+        preview.invalidate().release(cx);
         preview.input = Some(source.clone());
-        let generation = preview.generation;
-        let path = self.path.clone();
-        preview.task = Some(cx.spawn(async move |this, cx| {
+        preview.render(self.path.clone(), format, source, cx);
+        cx.notify();
+    }
+}
+
+impl ImagePreview {
+    fn render(
+        &mut self,
+        path: PathBuf,
+        format: Format,
+        source: Arc<[u8]>,
+        cx: &mut Context<Document>,
+    ) {
+        let viewport = self.viewport;
+        let generation = self.generation;
+        self.task = Some(cx.spawn(async move |this, cx| {
             if format == Format::Svg {
                 cx.background_executor().timer(SVG_RENDER_DELAY).await;
             }
@@ -349,12 +369,12 @@ impl Document {
                 let Some(preview) = this.content.preview_mut() else {
                     return;
                 };
-                if preview.complete(generation, result) {
+                if let Some(previous) = preview.complete(generation, result) {
+                    previous.release(cx);
                     cx.notify();
                 }
             });
         }));
-        cx.notify();
     }
 }
 
@@ -450,9 +470,17 @@ mod tests {
         preview.input = Some(Arc::from(&b"original SVG"[..]));
         preview.invalidate();
         assert!(preview.input.is_none());
-        assert!(!preview.complete(original, Err("stale failure".into())));
+        assert!(
+            preview
+                .complete(original, Err("stale failure".into()))
+                .is_none()
+        );
         assert!(matches!(preview.state, PreviewState::Loading));
-        assert!(preview.complete(preview.generation, Err("current failure".into())));
+        assert!(
+            preview
+                .complete(preview.generation, Err("current failure".into()))
+                .is_some()
+        );
         assert!(
             matches!(&preview.state, PreviewState::Failed(error) if error == "current failure")
         );
@@ -465,9 +493,78 @@ mod tests {
             ::image::RgbaImage::new(1, 1),
         )]));
         let weak = Arc::downgrade(&image);
-        preview.complete(preview.generation, Ok((image, false)));
+        assert!(matches!(
+            preview.complete(preview.generation, Ok((image, false))),
+            Some(PreviewState::Loading)
+        ));
         drop(preview.invalidate());
         assert!(weak.upgrade().is_none());
+    }
+
+    fn image_document<'a>(
+        root: &Path,
+        path: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (gpui::Entity<Document>, &'a mut gpui::VisualTestContext) {
+        cx.update(gpui::init);
+        let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+        let document = cx.update(|window, cx| {
+            let store = cx.new(Store::with_held_recovery);
+            let request = OpenFile {
+                target: Target {
+                    host: hive_core::host::Host::Local,
+                    project: root.into(),
+                    path: root.into(),
+                },
+                path: path.into(),
+                position: None,
+                preview: false,
+                placement: Default::default(),
+            };
+            cx.new(|cx| {
+                Document::isolated_for_test(request, store, WeakEntity::new_invalid(), window, cx)
+            })
+        });
+        (document, cx)
+    }
+
+    #[gpui::test]
+    fn zoom_keeps_the_svg_visible_until_the_sharper_frame_arrives(cx: &mut TestAppContext) {
+        let (document, cx) = image_document(Path::new("/unused"), "image.svg", cx);
+        let viewport = size(px(100.), px(100.));
+        cx.update(|window, cx| {
+            document.update(cx, |d, cx| {
+                let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>"#;
+                d.install(super::Snapshot::parse(&d.path, svg).unwrap(), window, cx);
+                d.resize_image(viewport, 1., cx);
+            });
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(super::SVG_RENDER_DELAY);
+            cx.run_until_parked();
+        };
+        let frame = |cx: &gpui::VisualTestContext| {
+            cx.read(|cx| {
+                let preview = document.read(cx).content.preview().unwrap();
+                let PreviewState::Ready { image, .. } = &preview.state else {
+                    panic!("expected a visible SVG");
+                };
+                (image.clone(), preview.input.clone().unwrap())
+            })
+        };
+        settle(cx);
+        let (original, source) = frame(cx);
+        assert_eq!(u32::from(original.size(0).width), 100);
+        for scale in [2., 3., 1.] {
+            document.update(cx, |d, cx| d.resize_image(viewport, scale, cx));
+            let (current, input) = frame(cx);
+            assert!(Arc::ptr_eq(&current, &original));
+            assert!(Arc::ptr_eq(&input, &source));
+        }
+        settle(cx);
+        assert_eq!(Arc::strong_count(&original), 1);
+        assert_eq!(u32::from(frame(cx).0.size(0).width), 300);
     }
 
     #[gpui::test]
@@ -479,25 +576,7 @@ mod tests {
         let root = root.canonicalize().unwrap();
         let path = root.join("image.bmp");
         ::image::RgbImage::new(1024, 1024).save(&path).unwrap();
-        cx.update(gpui::init);
-        let (_, cx) = cx.add_window_view(|_, _| EmptyView);
-        let document = cx.update(|window, cx| {
-            let store = cx.new(Store::with_held_recovery);
-            let request = OpenFile {
-                target: Target {
-                    host: hive_core::host::Host::Local,
-                    project: root.clone(),
-                    path: root.clone(),
-                },
-                path: "image.bmp".into(),
-                position: None,
-                preview: false,
-                placement: Default::default(),
-            };
-            cx.new(|cx| {
-                Document::isolated_for_test(request, store, WeakEntity::new_invalid(), window, cx)
-            })
-        });
+        let (document, cx) = image_document(&root, "image.bmp", cx);
         let refresh = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| document.update(cx, |d, cx| d.refresh(window, cx)));
             cx.run_until_parked();

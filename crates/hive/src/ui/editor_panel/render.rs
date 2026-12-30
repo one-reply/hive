@@ -40,6 +40,7 @@ impl Render for EditorPanel {
                     .preview()
                     .expect("image content has a preview")
                     .state,
+                &self.image_zoom,
                 cx,
             )
         });
@@ -186,6 +187,7 @@ impl Render for EditorPanel {
         }
         if let Some(image) = image {
             let document = self.document.downgrade();
+            let zoom = self.image_zoom.scale();
             return body.child(
                 div()
                     .relative()
@@ -203,7 +205,7 @@ impl Render for EditorPanel {
                         view.child(
                             canvas(
                                 move |bounds, window, cx| {
-                                    let scale = window.scale_factor();
+                                    let scale = window.scale_factor() * zoom;
                                     window.defer(cx, move |_, cx| {
                                         if let Some(document) = document.upgrade() {
                                             document.update(cx, |d, cx| {
@@ -215,6 +217,7 @@ impl Render for EditorPanel {
                                 |_, _, _, _| {},
                             )
                             .absolute()
+                            .inset_0()
                             .size_full(),
                         )
                     })
