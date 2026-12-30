@@ -7,13 +7,18 @@ mod menu;
 mod resize;
 
 pub(super) use menu::ActionsMenu;
-pub(super) use resize::{MessageResize, MessageSize};
+use resize::MessageResize;
+pub(super) use resize::MessageSize;
 
 /// Keeps the AI button clear of the message's scrollbar, which `TextField` draws in a 16px
 /// track at the field's right edge (gpui-kit's default track width).
 const AI_BUTTON_RIGHT: Pixels = px(14.);
 /// Room the message text keeps free on the right for the AI button.
 const MESSAGE_TRAILING_ROOM: Pixels = px(42.);
+// Match gpui-component's hovered pane divider without drawing its full-width border.
+const GRIP_WIDTH: Pixels = px(20.);
+const GRIP_HEIGHT: Pixels = px(3.);
+const GRIP_OPACITY: f32 = 0.35;
 
 impl GitPanel {
     pub(super) fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -83,10 +88,10 @@ impl GitPanel {
             .relative()
             .p_3()
             .gap_2()
-            .child(self.message_resize_handle(cx))
             .child(
                 div()
                     .relative()
+                    .debug_selector(|| "commit-message".into())
                     .when(generating, |field| field.child(generating::rim()))
                     .child(
                         TextField::textarea(
@@ -127,41 +132,80 @@ impl GitPanel {
                         ),
                     ),
             )
+            .child(self.message_resize_handle(window, cx))
             .child(self.commit_actions(status, busy, window, cx))
     }
 }
 
 impl GitPanel {
-    /// Drag the footer's top edge to make the message taller; double-click restores it.
-    fn message_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    /// Cover the footer's top padding and the top edge of the field, above the text input.
+    fn message_resize_handle(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover = Hover::new("commit-message-resize", window, cx);
+        let progress = if self.message_size.is_dragging() {
+            1.
+        } else {
+            hover.progress()
+        };
+        h_flex()
             .id("commit-message-resize")
             .absolute()
-            .top(-resize::HANDLE_HEIGHT / 2.)
+            .top_0()
             .left_0()
             .right_0()
-            .h(resize::HANDLE_HEIGHT)
+            .h_4()
+            .pb_1()
+            .justify_center()
+            .child(
+                div()
+                    .debug_selector(|| "commit-message-grip".into())
+                    .w(GRIP_WIDTH * progress)
+                    .h(GRIP_HEIGHT)
+                    .rounded_full()
+                    .bg(cx.theme().muted_foreground)
+                    .opacity(GRIP_OPACITY * progress),
+            )
             .occlude()
             .cursor_row_resize()
+            .on_hover(hover.listener())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, _| {
-                    this.message_size.begin(event.position.y)
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.message_size.begin(event.position.y);
+                    cx.notify();
                 }),
             )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.message_size.end()),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.message_size.end()),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_message_resize))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_message_resize))
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 2 && this.message_size.reset() {
                     cx.notify();
                 }
             }))
             .on_drag(MessageResize, |_, _, _, cx| cx.new(|_| MessageResize))
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<MessageResize>, _, cx| {
+                    if this.message_size.drag(event.event.position.y) {
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
+    fn finish_message_resize(
+        &mut self,
+        event: &MouseUpEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.message_size.is_dragging() {
+            // A fast drag can end before GPUI delivers its first DragMoveEvent.
+            self.message_size.drag(event.position.y);
+            self.message_size.end();
+            cx.notify();
+        }
     }
 }

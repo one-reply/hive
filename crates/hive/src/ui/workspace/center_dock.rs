@@ -208,6 +208,7 @@ impl TabGroupRenderer for CenterTabs {
             .track_scroll(&self.scroll_handle)
             .h(super::TAB_BAR_HEIGHT)
             .px_3()
+            .gap_0p5()
             .items_center()
             .children(tabs)
             .last_empty_space(render_empty_space(group, droppable))
