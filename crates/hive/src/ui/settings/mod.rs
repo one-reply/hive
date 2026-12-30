@@ -30,7 +30,7 @@ use gpui_kit::*;
 use crate::app::AppState;
 use crate::state::skill_stub::SkillStub;
 use crate::ui::entrance::entering;
-use crate::ui::workspace::traffic_light_position;
+use crate::ui::workspace::{WORKSPACE_MARGIN, traffic_light_position, workspace_frame};
 use ai::AiPage;
 use appearance::AppearancePage;
 use page::Page;
@@ -420,9 +420,11 @@ fn page_column(content: impl IntoElement, entered: f32) -> Div {
     v_flex()
         .flex_1()
         .min_w_0()
-        .h_full()
+        .self_stretch()
+        .my(WORKSPACE_MARGIN)
+        .mr(WORKSPACE_MARGIN)
         // Under the draggable title bar: nothing to click there.
-        .child(div().h(TITLE_BAR_HEIGHT).flex_none())
+        .pt(TITLE_BAR_HEIGHT - WORKSPACE_MARGIN)
         .child(
             div()
                 .id("settings-page")
@@ -446,12 +448,12 @@ fn page_column(content: impl IntoElement, entered: f32) -> Div {
 impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nav = self.render_nav(window, cx);
-        let page = self.render_page(window, cx);
+        let page = workspace_frame(self.render_page(window, cx), window, cx);
         let theme = cx.theme();
         div()
             .relative()
             .size_full()
-            .bg(theme.background)
+            .bg(theme.title_bar)
             .text_color(theme.foreground)
             .child(h_flex().size_full().child(nav).child(page))
             // Last, so it lies over both columns' top strips: it moves and zooms the window
