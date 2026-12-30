@@ -158,6 +158,84 @@ fn filter(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> String {
     panel.read_with(cx, |panel, cx| panel.filter.read(cx).value().to_string())
 }
 
+fn staged_file_status() -> super::Status {
+    use super::{Change, FileChange, Status};
+    Status {
+        branch: Some("main".into()),
+        files: vec![FileChange {
+            path: "src/lib.rs".into(),
+            old_path: None,
+            staged: Some(Change::Modified),
+            unstaged: None,
+            submodule: false,
+            conflict: None,
+            staged_stats: None,
+            unstaged_stats: None,
+        }],
+        ..Status::default()
+    }
+}
+
+#[gpui::test]
+fn closing_filters_stop_accepting_input_during_the_animation(cx: &mut TestAppContext) {
+    use super::Section;
+    use gpui_kit::{Focusable as _, base::Root};
+    use hive_core::git::history::Commit;
+    use std::time::Duration;
+
+    let (git, panel, cx) = open(Some(&worktree("/unused/project")), cx);
+    git.update(cx, |git, _| git.status = Some(staged_file_status()));
+    let (files, commits) = panel.read_with(cx, |panel, _| {
+        (panel.filter.clone(), panel.commit_filter.clone())
+    });
+    cx.update(|window, cx| {
+        cx.set_reduce_motion(false);
+        window.replace_root(cx, |window, cx| Root::new(panel.clone(), window, cx));
+        window.activate_window();
+        window.draw(cx).clear(cx);
+    });
+
+    for (field, next) in [(files, Section::History), (commits, Section::Changes)] {
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.update(|window, cx| {
+            field.focus_handle(cx).focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_keystrokes("s");
+        assert_eq!(field.read_with(cx, |input, _| input.value()).as_ref(), "s");
+
+        git.update(cx, |git, cx| {
+            git.set_section(next, cx);
+            if next == Section::History {
+                git.commits.push(Commit {
+                    oid: "abc1234".into(),
+                    subject: "save".into(),
+                    author: "Sam".into(),
+                    date: "2026-01-01".into(),
+                });
+            }
+        });
+        cx.update(|window, cx| {
+            assert!(!field.focus_handle(cx).is_focused(window));
+            window.draw(cx).clear(cx);
+        });
+        cx.executor().advance_clock(Duration::from_millis(80));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("x");
+        assert_eq!(field.read_with(cx, |input, _| input.value()).as_ref(), "s");
+    }
+    assert_eq!(filter(&panel, cx), "s");
+
+    // A refresh that removes the last file must leave the commit message alone.
+    let message = panel.read_with(cx, |panel, _| panel.message.clone());
+    cx.update(|window, cx| message.focus_handle(cx).focus(window, cx));
+    git.update(cx, |git, cx| {
+        git.status = Some(super::Status::default());
+        cx.notify();
+    });
+    cx.update(|window, cx| assert!(message.focus_handle(cx).is_focused(window)));
+}
+
 fn folded(panel: &Entity<GitPanel>, cx: &mut VisualTestContext) -> Vec<&'static str> {
     panel.read_with(cx, |panel, _| panel.collapsed.iter().copied().collect())
 }
@@ -252,7 +330,6 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
         App, EntityInputHandler as _, Focusable as _, Window, base::Root,
         component::ActiveTheme as _,
     };
-    use hive_core::git::status::{Change, FileChange, Status};
 
     cx.update(gpui_kit::init);
     // Sample the frame at rest, including the draw before the generator task is polled.
@@ -284,20 +361,7 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
     let (_, cx) = cx.add_window_view(|window, cx| {
         git.update(cx, |git, cx| {
             git.target = Some(shown.clone());
-            git.status = Some(Status {
-                branch: Some("main".into()),
-                files: vec![FileChange {
-                    path: "src/lib.rs".into(),
-                    old_path: None,
-                    staged: Some(Change::Modified),
-                    unstaged: None,
-                    submodule: false,
-                    conflict: None,
-                    staged_stats: None,
-                    unstaged_stats: None,
-                }],
-                ..Status::default()
-            });
+            git.status = Some(staged_file_status());
             git.set_draft(shown.clone(), "initial draft".into(), cx);
         });
         let panel = cx.new(|cx| GitPanel::over(git.clone(), store, requests, window, cx));

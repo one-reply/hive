@@ -736,10 +736,11 @@ impl Render for Workspace {
         let right = super::disclosure::openness("workspace-right", self.git_open, window, cx);
         self.drawers_moving = (left > 0. && left < 1.) || (right > 0. && right < 1.);
         let width = self.sidebar_width;
+        let (visible_width, left_margin) = frame::sidebar_layout(width, left);
         let left_el = div()
             .track_focus(&self.sidebar_focus)
             .h_full()
-            .w(width * left)
+            .w(visible_width)
             .flex_none()
             .overflow_hidden()
             .when(left > 0., |el| {
@@ -760,7 +761,7 @@ impl Render for Workspace {
             .min_w_0()
             .h_full()
             .mr(WORKSPACE_MARGIN)
-            .when(!open, |el| el.ml(WORKSPACE_MARGIN))
+            .ml(left_margin)
             .when(!covered, |el| el.child(center_el))
             .when(!covered && right > 0., |el| {
                 el.child(self.render_right_sidebar(right, window, cx))
