@@ -480,20 +480,26 @@ impl Render for TemplateEditor {
         }
         if !self.compact || self.show_inspector {
             let fields = self.inspector_fields(window, cx);
-            body = body.child(
+            let inspector = div()
+                .size_full()
+                .rounded(frame::PANEL_RADIUS)
+                .border(frame::FRAME_BORDER)
+                .border_color(cx.theme().border)
+                .bg(cx.theme().sidebar)
+                .child(scroll("pipeline-inspector", fields));
+            body = body.mr(WORKSPACE_MARGIN).child(
                 div()
-                    .h_full()
                     .min_w_0()
-                    .bg(cx.theme().sidebar)
-                    .when(self.compact, |el| el.flex_1())
+                    .mb(WORKSPACE_MARGIN)
+                    .child(inspector)
+                    .when(self.compact, |el| el.flex_1().ml(WORKSPACE_MARGIN))
                     .when(!self.compact, |el| {
                         el.relative()
                             .w(rems(self.inspector_width))
                             .max_w(relative(INSPECTOR_MAX_SHARE))
                             .flex_none()
                             .child(self.inspector_resize_handle(cx))
-                    })
-                    .child(scroll("pipeline-inspector", fields)),
+                    }),
             );
         }
         if !self.compact {
