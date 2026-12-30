@@ -8,8 +8,8 @@ use crate::state::terminal_session::TerminalSession;
 use gpui_kit as gpui;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Axis, Bounds, Context, Entity, Modifiers, MouseButton, ScaledPixels, TestAppContext,
-    VisualTestContext, WeakEntity, Window, div, point, px,
+    Axis, Context, Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, WeakEntity,
+    Window, div, point, px,
 };
 use hive_core::host::Host;
 use hive_core::state::workspace::{Layout, Tab};
@@ -97,40 +97,47 @@ fn has_keyboard(view: &Entity<TerminalView>, cx: &mut VisualTestContext) -> bool
     cx.update(|window, cx| view.read(cx).focus_handle().is_focused(window))
 }
 
-fn marker(cx: &mut VisualTestContext) -> Option<Bounds<ScaledPixels>> {
+/// Opacity of the left and right outlines in the two-pane window.
+fn outline_opacities(cx: &mut VisualTestContext) -> [f32; 2] {
     use gpui_kit::component::ActiveTheme as _;
 
     cx.update(|window, cx| {
         let theme = cx.theme();
         let accent = crate::ui::theme::readable(theme.ring, theme.background);
-        let mut markers = window
-            .painted_quads()
-            .into_iter()
-            .filter(|quad| quad.background == accent.into());
-        let bounds = markers.next().map(|quad| quad.bounds);
-        assert!(markers.next().is_none(), "two panes claim the keyboard");
-        bounds
+        let middle = (window.viewport_size().width / 2.).scale(window.scale_factor());
+        let mut opacities = [0.; 2];
+        for quad in window.painted_quads() {
+            assert_ne!(quad.background, accent.into(), "unexpected focus bar");
+            let color = quad.border_color;
+            if color.alpha(accent.a) == accent {
+                let right = quad.bounds.center().x > middle;
+                opacities[usize::from(right)] = color.a;
+            }
+        }
+        opacities
     })
 }
 
 #[gpui::test]
-fn only_the_focused_pane_in_a_visible_split_has_a_marker(cx: &mut TestAppContext) {
+fn focus_moves_only_the_outline_in_a_visible_split(cx: &mut TestAppContext) {
     let (panel, [left, right], cx) = setup(cx);
-    let before = marker(cx).unwrap().center();
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let [full, other] = outline_opacities(cx);
+    assert!(full > 0.);
+    assert_eq!(other, 0.);
     assert!(has_keyboard(&left, cx));
     press(FocusPaneRight, cx);
-    let after = marker(cx).unwrap().center();
     assert!(has_keyboard(&right, cx));
-    assert!(after.x > before.x);
+    assert_eq!(outline_opacities(cx), [0., full]);
 
     press(ToggleZoom, cx);
-    assert!(marker(cx).is_none());
+    assert_eq!(outline_opacities(cx), [0., 0.]);
     press(ToggleZoom, cx);
-    assert_eq!(marker(cx).unwrap().center(), after);
+    assert_eq!(outline_opacities(cx), [0., full]);
     cx.simulate_click(point(px(50.), px(50.)), Modifiers::none());
     draw(cx);
     assert!(has_keyboard(&left, cx));
-    assert_eq!(marker(cx).unwrap().center(), before);
+    assert_eq!(outline_opacities(cx), [full, 0.]);
     cx.update(|window, cx| {
         panel.update(cx, |p, cx| {
             p.close_pane(&left, Reveal::Requested, window, cx)
@@ -138,31 +145,30 @@ fn only_the_focused_pane_in_a_visible_split_has_a_marker(cx: &mut TestAppContext
     });
     draw(cx);
     assert!(has_keyboard(&right, cx));
-    assert!(marker(cx).is_none());
+    assert_eq!(outline_opacities(cx), [0., 0.]);
 }
 
 #[gpui::test]
-fn the_focus_marker_grows_in_place_and_skips_motion_when_requested(cx: &mut TestAppContext) {
+fn the_focus_outline_crossfades_unless_motion_is_reduced(cx: &mut TestAppContext) {
     use std::time::Duration;
 
     let (_, [left, right], cx) = setup(cx);
-    let full = marker(cx).unwrap().size.width;
+    let [full, _] = outline_opacities(cx);
     press(FocusPaneRight, cx);
     assert!(has_keyboard(&right, cx));
-    let start = marker(cx).unwrap();
     cx.executor().advance_clock(Duration::from_millis(80));
     draw(cx);
-    let middle = marker(cx).unwrap();
-    assert!(start.size.width < middle.size.width && middle.size.width < full);
-    assert_eq!(middle.center(), start.center());
+    for opacity in outline_opacities(cx) {
+        assert!(0. < opacity && opacity < full);
+    }
     cx.executor().advance_clock(Duration::from_millis(80));
     draw(cx);
-    assert_eq!(marker(cx).unwrap().size.width, full);
+    assert_eq!(outline_opacities(cx), [0., full]);
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
     press(FocusPaneLeft, cx);
     assert!(has_keyboard(&left, cx));
-    assert_eq!(marker(cx).unwrap().size.width, full);
+    assert_eq!(outline_opacities(cx), [full, 0.]);
 }
 
 #[gpui::test]
