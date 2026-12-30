@@ -19,7 +19,7 @@ impl Model {
         self.capability != Capability::Audio
     }
 
-    /// Whether `transcribe` can use it: a recording in, text out.
+    /// Whether the model accepts recordings as input.
     pub fn accepts_audio(&self) -> bool {
         self.capability != Capability::Text
     }
@@ -180,7 +180,7 @@ fn capability(
     id: &str,
     architecture: Option<&Architecture>,
 ) -> Option<Capability> {
-    if provider.uses_file_transcription(id) {
+    if provider == Provider::OpenAi && id == "gpt-transcribe" {
         return Some(Capability::Audio);
     }
     if let Some(architecture) = architecture

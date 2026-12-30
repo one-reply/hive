@@ -78,7 +78,7 @@ For GitHub PRs, GitLab MRs, and CI status, connect your hosting account in **Set
 
 Open **Pipelines** from the status bar and choose a recipe. A recipe sets the agents, prompts, models, and review stages for a run. On the canvas, use a stage’s **⋯** menu to add a development lane or duplicate a review. Reviews can run in parallel or only when particular paths change.
 
-**Ship a code change.** Choose **Feature delivery**, **Quick fix**, or **Cross-repository**. Enter the task, choose a starting branch and checks, then review the proposed plan. You can dictate the task when transcription is configured, or use **Save draft and close** and **Resume draft** to finish it later.
+**Ship a code change.** Choose **Feature delivery**, **Quick fix**, or **Cross-repository**. Enter the task, choose a starting branch and checks, then review the proposed plan. You can dictate the task in Hive.app, or use **Save draft and close** and **Resume draft** to finish it later.
 
 - Use **Cross-repository** for a change that spans, for example, an API and its client. Approve a shared contract, then let development proceed in parallel in separate worktrees.
 - In a single-repository recipe where all findings return to one lane, **Quick start** lets you supply the acceptance criteria yourself. For a reproducible bug, enable **Independent regression test** to have a separate agent write a Cargo, Jest, or Vitest test. Hive checks that it fails for the expected reason on the base commit and runs the same test against the fix.
@@ -93,7 +93,11 @@ Open **Pipelines** from the status bar and choose a recipe. A recipe sets the ag
 
 ## Dictate into any app
 
-Choose a transcription provider and model in **Settings → Dictation**, add its API key in **Settings → AI**, and allow microphone access when macOS asks. To dictate a review comment, focus the comment field, hold **Fn** while speaking, then release it to send the recording. **Esc** cancels. You can also start dictation from Hive’s menu bar item or assign a toggle shortcut for longer recordings.
+In Hive.app, focus a text field, hold **Fn** while speaking and release it to insert the transcript. Allow microphone access when macOS asks. **Esc** cancels. You can also start dictation from Hive’s menu bar item or assign a toggle shortcut for longer recordings.
+
+Hive includes [TinyASR](https://github.com/dkaraush/tinyasr) for offline dictation without an API key. **Auto** detects English, Russian or Ukrainian for each recording. Choose a language manually in **Settings → Dictation** to keep it fixed.
+
+For editing after transcription, turn on **AI Formatting**, select a provider and text model, and describe the style you want in the prompt. Add your provider key in **Settings → AI**. If formatting fails, Hive delivers the original transcript and shows a warning.
 
 <img src="docs/images/hive-recording.png" width="408" alt="Hive’s recording bar with Cancel, a live waveform, four seconds elapsed, and Finish">
 
@@ -143,7 +147,7 @@ Customize these in **Settings → Shortcuts**. **Settings → Appearance** contr
 
 - Project references, workspace layouts, settings, pipeline templates, and run checkpoints live in `~/.hive/state.json`. Unsaved editor drafts can contain source code and are stored under `~/.hive/editor-recovery/`.
 - Hive creates worktrees beside the repository in `<repo>-worktrees/`. Pipeline review snapshots are retained in the repository under `refs/hive/pipelines/`. SSH runs keep their authoritative checkpoints and task images under `~/.hive/pipelines/` on the selected Linux account.
-- Hive stores API keys in macOS Keychain. Each agent receives the task context for its role. Dictation sends your recording to the provider selected in **Settings → Dictation**. If you use OpenAI directly and GPT Audio returns more text than the recording could contain, Hive retries that recording once with GPT Transcribe. [1.0.77 release notes](docs/releases/v1.0.77.md)
+- Hive stores API keys in macOS Keychain. Each agent receives the task context for its role. Dictation audio stays on your Mac. **AI Formatting** is off by default. When enabled, it sends the transcript, prompt and vocabulary to your chosen provider.
 - Usage indicators read supported CLI sign-ins and contact the providers' usage endpoints. The usage card shows sign-in help or an error when a provider's limits are unavailable. Claude hooks are scoped to Hive-launched sessions.
 - Logs live in `~/.hive/logs/hive.log`. They may include local paths and Git errors. Review them before sharing. For usage diagnostics, set `RUST_LOG=hive_core=debug` when launching a source build.
 

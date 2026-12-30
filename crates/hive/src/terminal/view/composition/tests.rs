@@ -88,17 +88,27 @@ fn cyrillic_and_emoji_are_sent_as_the_text_the_system_delivers(cx: &mut TestAppC
 #[gpui::test]
 fn dictated_text_uses_terminal_paste_and_preserves_the_clipboard(cx: &mut TestAppContext) {
     use crate::state::global_dictation::PasteTranscript;
+    use alacritty_terminal::vte::ansi::Processor;
     use gpui_kit::ClipboardItem;
 
     let (view, cx) = setup(cx);
     cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
-    let text = "привіт\n😀";
-    let expected = cx.read(|cx| {
-        let session = view.read(cx).session.read(cx);
-        hive_core::terminal::paste::text_bytes(text, session.terminal().unwrap().mode())
-    });
+    let text = "привіт 😀";
     assert!(cx.update(|window, cx| PasteTranscript::dispatch(text, window, cx)));
-    assert_eq!(written(&view, cx), expected);
+    for rejected in ["one\ntwo", "one\rtwo", "one\ttwo", "\x1b[A", "\x03"] {
+        assert!(!cx.update(|window, cx| PasteTranscript::dispatch(rejected, window, cx)));
+    }
+    assert_eq!(written(&view, cx), text.as_bytes());
+    cx.read(|cx| {
+        let terminal = view.read(cx).session.read(cx).terminal().unwrap();
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut *terminal.term().lock(), b"\x1b[?2004h");
+    });
+    assert!(cx.update(|window, cx| PasteTranscript::dispatch("one\ntwo", window, cx)));
+    assert_eq!(
+        written(&view, cx),
+        "привіт 😀\x1b[200~one\ntwo\x1b[201~".as_bytes()
+    );
     // Exit can arrive before GPUI draws the next frame.
     cx.update(|window, cx| {
         view.read(cx)

@@ -123,8 +123,10 @@ fn entries(dictating: Dictating, keys: &Keys) -> Vec<Entry> {
     let toggle = match dictating.stage {
         Stage::Rest => toggle("Start Dictation"),
         Stage::Opening | Stage::Recording => toggle("Stop Dictation"),
-        Stage::Transcribing | Stage::Delivering => Entry::Item {
-            title: if dictating.stage == Stage::Delivering {
+        Stage::Transcribing | Stage::Formatting | Stage::Delivering => Entry::Item {
+            title: if dictating.stage == Stage::Formatting {
+                "Formatting…"
+            } else if dictating.stage == Stage::Delivering {
                 "Inserting…"
             } else {
                 "Transcribing…"
@@ -306,7 +308,9 @@ fn follow(
             shown.busy = None;
             shown.show(Look::Level(level_step(level.unwrap_or(0.))));
         }
-        Stage::Opening | Stage::Transcribing | Stage::Delivering if shown.busy.is_none() => {
+        Stage::Opening | Stage::Transcribing | Stage::Formatting | Stage::Delivering
+            if shown.busy.is_none() =>
+        {
             shown.show(Look::Busy(0));
             let bar = bar.clone();
             shown.busy = Some(cx.spawn(async move |cx| {
@@ -316,7 +320,7 @@ fn follow(
                 }
             }));
         }
-        Stage::Opening | Stage::Transcribing | Stage::Delivering => {}
+        Stage::Opening | Stage::Transcribing | Stage::Formatting | Stage::Delivering => {}
     }
 }
 
@@ -432,6 +436,7 @@ mod tests {
         assert_eq!(titles(&at(Stage::Rest, false))[0], "Start Dictation");
         assert_eq!(titles(&at(Stage::Opening, false))[0], "Stop Dictation");
         assert_eq!(titles(&at(Stage::Recording, false))[0], "Stop Dictation");
+        assert_eq!(titles(&at(Stage::Formatting, false))[0], "Formatting…");
         let busy = at(Stage::Transcribing, false);
         assert!(matches!(
             busy[0],

@@ -1,15 +1,14 @@
-//! Dictating a task: one recording, then one request that turns it into text. Each form owns
-//! its own, so closing the form ends whatever was under way.
+//! Local dictation and optional AI formatting. Each form owns its own dictation so closing
+//! the form cancels any pending work.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::*;
-use hive_core::dictation::{MAX_RECORDING, Recipe};
-use hive_core::llm::Provider;
+use hive_core::dictation::{Error, MAX_RECORDING, Recipe};
 
-use super::ai_providers::KeyStatus;
+use super::store::Store;
 use crate::app::AppState;
 use crate::microphone::{self, Permission, Recording};
 
@@ -34,43 +33,21 @@ pub(crate) enum Phase {
         elapsed: Duration,
     },
     Transcribing,
+    Formatting,
     /// macOS does not let Hive use the microphone.
     Blocked,
     Failed {
         message: SharedString,
-        /// The recording, kept when it was the request that failed, so it can be sent again.
+        /// Kept only when retrying the same recording could help.
         audio: Option<Arc<[u8]>>,
     },
 }
 
-/// The text of a finished dictation.
-pub(crate) struct Transcribed(pub(crate) String);
-
-/// Why the microphone button cannot start a dictation, in the order the user fixes them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Availability {
-    Ready,
-    /// No provider or model is chosen in Settings.
-    Unconfigured,
-    /// The chosen provider has no API key.
-    MissingKey(Provider),
-    /// Not running from an app bundle, where macOS would end a process that records.
-    Unbundled,
-}
-
-/// Whether a dictation can start. A key not checked yet counts as present: the request
-/// reports a missing one itself.
-pub(crate) fn availability(recipe: &Recipe, key: KeyStatus, bundled: bool) -> Availability {
-    let Some(provider) = recipe.provider().filter(|_| recipe.is_configured()) else {
-        return Availability::Unconfigured;
-    };
-    if key == KeyStatus::Missing {
-        return Availability::MissingKey(provider);
-    }
-    if !bundled {
-        return Availability::Unbundled;
-    }
-    Availability::Ready
+/// One result per recording, including when the formatter failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Transcribed {
+    pub(crate) text: String,
+    pub(crate) formatting_failed: bool,
 }
 
 /// Adds the newest reading, dropping the oldest once the waveform is full.
@@ -107,14 +84,8 @@ impl Dictation {
         &self.phase
     }
 
-    /// Whether a dictation can start with what Settings and the Keychain hold now.
-    pub(crate) fn availability(&self, cx: &App) -> Availability {
-        let app = AppState::get(cx);
-        let recipe = &app.store.read(cx).state.settings.dictation;
-        let key = recipe.provider().map_or(KeyStatus::Unknown, |provider| {
-            app.ai_providers.read(cx).provider(provider).status
-        });
-        availability(recipe, key, self.bundled)
+    pub(crate) fn is_bundled(&self) -> bool {
+        self.bundled
     }
 
     /// Whether the panel of a dictation is on screen: anything but rest.
@@ -196,7 +167,7 @@ impl Dictation {
         true
     }
 
-    /// Closes the microphone and sends the recording to the model chosen in Settings.
+    /// Closes the microphone before local recognition starts.
     pub(crate) fn finish(&mut self, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.phase, Phase::Transcribing);
         let Phase::Recording { recording, .. } = previous else {
@@ -219,8 +190,7 @@ impl Dictation {
         cx.notify();
     }
 
-    /// Ends a dictation held on a key: what was recorded is sent after [`RELEASE_TAIL`], and
-    /// a microphone still opening is closed, since there is nothing to send yet.
+    /// A held key records a short tail. Releasing it while the microphone opens cancels it.
     pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
         match self.phase {
             // A tail already running is not restarted by a second release.
@@ -235,7 +205,7 @@ impl Dictation {
         }
     }
 
-    /// Sends the recording of a failed request again.
+    /// Retries local recognition with the same recording.
     pub(crate) fn retry(&mut self, cx: &mut Context<Self>) {
         if let Phase::Failed {
             audio: Some(audio), ..
@@ -258,51 +228,78 @@ impl Dictation {
     }
 
     fn transcribe(&mut self, audio: Arc<[u8]>, cx: &mut Context<Self>) {
-        let recipe = AppState::get(cx)
-            .store
-            .read(cx)
-            .state
-            .settings
-            .dictation
-            .clone();
-        self.transcribe_with(audio, cx, move |wav| {
-            recipe.transcribe(wav).inspect_err(|error| {
-                tracing::warn!(%error, "dictation was not transcribed");
-            })
-        });
+        self.transcribe_with(
+            audio,
+            AppState::get(cx).store.clone(),
+            Recipe::transcribe,
+            Recipe::format_text,
+            cx,
+        );
     }
 
-    /// `request` is the blocking call that turns the recording into text.
     fn transcribe_with(
         &mut self,
         audio: Arc<[u8]>,
+        store: Entity<Store>,
+        transcribe: impl FnOnce(&Recipe, &[u8]) -> Result<String, Error> + Send + 'static,
+        format: impl FnOnce(&Recipe, &str) -> Result<String, Error> + Send + 'static,
         cx: &mut Context<Self>,
-        request: impl FnOnce(&[u8]) -> Result<String, hive_core::dictation::Error> + Send + 'static,
     ) {
-        self.phase = Phase::Transcribing;
+        let recipe = store.read(cx).state.settings.dictation.clone();
+        self.enter(Phase::Transcribing, cx);
         self.request = Some(cx.spawn(async move |this, cx| {
-            let sent = audio.clone();
-            let reply = cx
+            let (reply, recipe, audio) = cx
                 .background_executor()
-                .spawn(async move { request(&sent) })
+                .spawn(async move { (transcribe(&recipe, &audio), recipe, audio) })
                 .await;
             let _ = this.update(cx, |this, cx| match reply {
-                Ok(text) => {
-                    this.enter(Phase::Idle, cx);
-                    cx.emit(Transcribed(text));
+                // Return to the foreground before sharing text. Cancel drops this task and
+                // changes to the chosen model or formatting switch revoke the old choice.
+                Ok(text)
+                    if !text.trim().is_empty()
+                        && recipe.formatting_enabled()
+                        && recipe == store.read(cx).state.settings.dictation =>
+                {
+                    this.format_with(text, move |text| format(&recipe, text), cx);
                 }
-                // Sending a recording refused as it is, silent or too short, fails the same way
-                // again, so only other failures keep it for Retry.
+                Ok(text) => this.complete(text, false, cx),
                 Err(error) => {
-                    let audio = match error {
-                        hive_core::dictation::Error::Invalid(_) => None,
-                        hive_core::dictation::Error::Api(_) => Some(audio),
-                    };
-                    this.fail(error.to_string(), audio, cx)
+                    tracing::warn!(%error, "dictation was not transcribed");
+                    let retry = matches!(error, Error::Local(_)).then_some(audio);
+                    this.fail(error.to_string(), retry, cx);
                 }
             });
         }));
-        cx.notify();
+    }
+
+    fn format_with(
+        &mut self,
+        text: String,
+        format: impl FnOnce(&str) -> Result<String, Error> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.enter(Phase::Formatting, cx);
+        self.request = Some(cx.spawn(async move |this, cx| {
+            let (reply, original) = cx
+                .background_executor()
+                .spawn(async move { (format(&text), text) })
+                .await;
+            let _ = this.update(cx, |this, cx| match reply {
+                Ok(formatted) => this.complete(formatted, false, cx),
+                Err(error) => {
+                    tracing::warn!(%error, "using local dictation without AI formatting");
+                    this.complete(original, true, cx);
+                }
+            });
+        }));
+    }
+
+    fn complete(&mut self, text: String, formatting_failed: bool, cx: &mut Context<Self>) {
+        self.enter(Phase::Idle, cx);
+        cx.emit(Transcribed {
+            text,
+            formatting_failed,
+        });
     }
 
     fn fail(
@@ -324,34 +321,35 @@ impl Dictation {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use gpui_kit as gpui;
     use gpui_kit::{AppContext as _, Entity, TestAppContext};
-    use hive_core::dictation::Recipe;
-    use hive_core::llm::Provider;
+    use hive_core::dictation::{Error, Recipe};
 
-    use super::{
-        Availability, Dictation, KeyStatus, LEVELS, Phase, Transcribed, availability, remember,
-    };
+    use super::{Dictation, LEVELS, Phase, Store, Transcribed, remember};
 
-    fn configured() -> Recipe {
-        let mut recipe = Recipe::default();
-        recipe.set_provider(Some(Provider::GoogleAi)).unwrap();
-        recipe.set_model(Some("gemini-flash".into()));
-        recipe
+    fn settings(enabled: bool, cx: &mut TestAppContext) -> Entity<Store> {
+        let store = cx.new(Store::with_held_recovery);
+        store.update(cx, |store, cx| {
+            store.edit_dictation(cx, |recipe| recipe.set_formatting_enabled(enabled));
+        });
+        store
+    }
+
+    fn unexpected_format(_: &Recipe, _: &str) -> Result<String, Error> {
+        panic!("this transcript must stay local");
     }
 
     /// A dictation and the texts it has emitted.
     fn dictation(
         cx: &mut TestAppContext,
-    ) -> (Entity<Dictation>, Arc<std::sync::Mutex<Vec<String>>>) {
+    ) -> (Entity<Dictation>, Arc<std::sync::Mutex<Vec<Transcribed>>>) {
         let dictation = cx.new(|_| Dictation::new());
         let texts = Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = texts.clone();
         cx.update(|cx| {
             cx.subscribe(&dictation, move |_, event: &Transcribed, _| {
-                heard.lock().unwrap().push(event.0.clone());
+                heard.lock().unwrap().push(event.clone());
             })
             .detach();
         });
@@ -360,34 +358,6 @@ mod tests {
 
     fn audio() -> Arc<[u8]> {
         Arc::from(&b"RIFF-recording"[..])
-    }
-
-    #[test]
-    fn availability_names_the_first_thing_to_fix() {
-        let unconfigured = Recipe::default();
-        assert_eq!(
-            availability(&unconfigured, KeyStatus::Missing, false),
-            Availability::Unconfigured
-        );
-        let mut without_model = Recipe::default();
-        without_model.set_provider(Some(Provider::OpenAi)).unwrap();
-        assert_eq!(
-            availability(&without_model, KeyStatus::Configured, true),
-            Availability::Unconfigured
-        );
-        let recipe = configured();
-        assert_eq!(
-            availability(&recipe, KeyStatus::Missing, false),
-            Availability::MissingKey(Provider::GoogleAi)
-        );
-        assert_eq!(
-            availability(&recipe, KeyStatus::Configured, false),
-            Availability::Unbundled
-        );
-        assert_eq!(
-            availability(&recipe, KeyStatus::Configured, true),
-            Availability::Ready
-        );
     }
 
     #[test]
@@ -401,36 +371,125 @@ mod tests {
         assert_eq!(levels.back(), Some(&((LEVELS + 2) as f32)));
     }
 
-    #[test]
-    fn a_key_not_checked_yet_does_not_block_dictation() {
-        for status in [KeyStatus::Unknown, KeyStatus::Checking] {
-            assert_eq!(
-                availability(&configured(), status, true),
-                Availability::Ready
-            );
-        }
-    }
-
     #[gpui::test]
-    fn a_transcription_emits_its_text_and_returns_to_rest(cx: &mut TestAppContext) {
+    fn local_dictation_needs_no_provider_and_never_calls_the_formatter(cx: &mut TestAppContext) {
         let (dictation, texts) = dictation(cx);
+        let store = settings(false, cx);
         dictation.update(cx, |dictation, cx| {
-            dictation.transcribe_with(audio(), cx, |wav| {
-                assert_eq!(wav, b"RIFF-recording");
-                Ok("Fix the login".into())
-            });
+            dictation.transcribe_with(
+                audio(),
+                store,
+                |_, wav| {
+                    assert_eq!(wav, b"RIFF-recording");
+                    Ok("Fix the login".into())
+                },
+                unexpected_format,
+                cx,
+            );
             assert!(matches!(dictation.phase(), Phase::Transcribing));
         });
         cx.run_until_parked();
-        assert_eq!(*texts.lock().unwrap(), ["Fix the login"]);
+        assert_eq!(
+            *texts.lock().unwrap(),
+            [Transcribed {
+                text: "Fix the login".into(),
+                formatting_failed: false
+            }]
+        );
         dictation.read_with(cx, |dictation, _| assert!(!dictation.is_active()));
     }
 
     #[gpui::test]
-    fn cancelling_while_transcribing_drops_the_reply_that_arrives_later(cx: &mut TestAppContext) {
+    fn only_the_final_formatted_text_is_delivered(cx: &mut TestAppContext) {
         let (dictation, texts) = dictation(cx);
+        let store = settings(true, cx);
         dictation.update(cx, |dictation, cx| {
-            dictation.transcribe_with(audio(), cx, |_| Ok("late".into()));
+            dictation.transcribe_with(
+                audio(),
+                store,
+                |_, _| Ok("fix login".into()),
+                |_, text| {
+                    assert_eq!(text, "fix login");
+                    Ok("Fix login.".into())
+                },
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *texts.lock().unwrap(),
+            [Transcribed {
+                text: "Fix login.".into(),
+                formatting_failed: false
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn a_formatter_failure_delivers_the_original_once_without_retry(cx: &mut TestAppContext) {
+        let (dictation, texts) = dictation(cx);
+        let store = settings(true, cx);
+        dictation.update(cx, |dictation, cx| {
+            dictation.transcribe_with(
+                audio(),
+                store,
+                |_, _| Ok("original".into()),
+                Recipe::format_text,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        dictation.update(cx, |dictation, cx| {
+            assert!(matches!(dictation.phase(), Phase::Idle));
+            dictation.retry(cx);
+        });
+        assert_eq!(
+            *texts.lock().unwrap(),
+            [Transcribed {
+                text: "original".into(),
+                formatting_failed: true
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn switching_formatting_off_during_recognition_keeps_the_text_local(cx: &mut TestAppContext) {
+        let (dictation, texts) = dictation(cx);
+        let store = settings(true, cx);
+        dictation.update(cx, |dictation, cx| {
+            dictation.transcribe_with(
+                audio(),
+                store.clone(),
+                |_, _| Ok("original".into()),
+                unexpected_format,
+                cx,
+            );
+            store.update(cx, |store, cx| {
+                store.edit_dictation(cx, |recipe| recipe.set_formatting_enabled(false));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            *texts.lock().unwrap(),
+            [Transcribed {
+                text: "original".into(),
+                formatting_failed: false
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn cancelling_while_transcribing_never_starts_formatting(cx: &mut TestAppContext) {
+        let (dictation, texts) = dictation(cx);
+        let store = settings(true, cx);
+        dictation.update(cx, |dictation, cx| {
+            dictation.transcribe_with(
+                audio(),
+                store,
+                |_, _| Ok("late".into()),
+                unexpected_format,
+                cx,
+            );
             dictation.cancel(cx);
         });
         cx.run_until_parked();
@@ -439,40 +498,54 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_failed_request_keeps_the_recording_for_another_try(cx: &mut TestAppContext) {
+    fn cancelling_formatting_drops_the_result_and_the_original(cx: &mut TestAppContext) {
         let (dictation, texts) = dictation(cx);
-        let sent = Arc::new(AtomicUsize::new(0));
-        let counted = sent.clone();
         dictation.update(cx, |dictation, cx| {
-            dictation.transcribe_with(audio(), cx, move |_| {
-                counted.fetch_add(1, Ordering::Relaxed);
-                Err(hive_core::dictation::Error::Api(
-                    hive_core::llm::RequestError::Transport {
-                        provider: Provider::GoogleAi,
-                        message: "Request timed out. Try again.",
-                    },
-                ))
-            });
+            dictation.format_with("original".into(), |_| Ok("late".into()), cx);
+            assert!(matches!(dictation.phase(), Phase::Formatting));
+            dictation.cancel(cx);
+        });
+        cx.run_until_parked();
+        assert!(texts.lock().unwrap().is_empty());
+        dictation.read_with(cx, |dictation, _| assert!(!dictation.is_active()));
+    }
+
+    #[gpui::test]
+    fn a_local_model_error_keeps_the_recording_for_another_try(cx: &mut TestAppContext) {
+        let (dictation, texts) = dictation(cx);
+        let store = settings(true, cx);
+        dictation.update(cx, |dictation, cx| {
+            dictation.transcribe_with(
+                audio(),
+                store,
+                |_, _| Err(Error::Local("Model unavailable".into())),
+                unexpected_format,
+                cx,
+            );
         });
         cx.run_until_parked();
         dictation.read_with(cx, |dictation, _| match dictation.phase() {
             Phase::Failed { message, audio } => {
-                assert_eq!(message, "Google AI: Request timed out. Try again.");
+                assert_eq!(message, "Model unavailable");
                 assert_eq!(audio.as_deref(), Some(&b"RIFF-recording"[..]));
             }
             _ => panic!("the failure is shown"),
         });
         assert!(texts.lock().unwrap().is_empty());
-        assert_eq!(sent.load(Ordering::Relaxed), 1);
     }
 
     #[gpui::test]
     fn a_recording_refused_as_it_is_offers_no_retry(cx: &mut TestAppContext) {
         let (dictation, _) = dictation(cx);
+        let store = settings(true, cx);
         dictation.update(cx, |dictation, cx| {
-            dictation.transcribe_with(audio(), cx, |_| {
-                Err(hive_core::dictation::Error::Invalid("No speech was heard."))
-            });
+            dictation.transcribe_with(
+                audio(),
+                store,
+                |_, _| Err(Error::Invalid("No speech was heard.")),
+                unexpected_format,
+                cx,
+            );
         });
         cx.run_until_parked();
         dictation.read_with(cx, |dictation, _| match dictation.phase() {

@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     state::{
         agents::Agents,
-        dictation::{Availability, Dictation, Transcribed},
+        dictation::{Dictation, Transcribed},
         documents::DocumentEvent,
     },
     ui::{
@@ -109,7 +109,7 @@ fn open_draft(document: &Entity<Document>, draft: Draft, window: &mut Window, cx
     });
     let app = AppState::get(cx);
     let (agents, settings) = (app.agents.clone(), &app.store.read(cx).state.settings);
-    let (default, dictating_with) = (settings.default_cli_agent(), settings.dictation.provider());
+    let default = settings.default_cli_agent();
     let (choices, latest) = offered(&agents, &target, cx);
     let selected =
         chosen(&choices, [latest, Some(Destination::Local(default))]).and_then(|destination| {
@@ -131,16 +131,11 @@ fn open_draft(document: &Entity<Document>, draft: Draft, window: &mut Window, cx
         )
     });
     let dictation = cx.new(|_| Dictation::new());
-    // The microphone explains a missing key, which only a check of the Keychain shows.
-    if let Some(provider) = dictating_with {
-        let providers = AppState::get(cx).ai_providers.clone();
-        providers.update(cx, |providers, cx| providers.check(provider, cx));
-    }
     // Lives as long as the dictation, which the dialog alone holds.
     let dictated = task.clone();
     window
         .subscribe(&dictation, cx, move |_, text: &Transcribed, window, cx| {
-            dictation::insert(&dictated, &text.0, window, cx)
+            dictation::insert(&dictated, text, window, cx)
         })
         .detach();
     let draft = Rc::new(draft);
@@ -235,7 +230,7 @@ fn task_field(
     };
     let ready = {
         let dictation = dictation.read(cx);
-        dictation.availability(cx) == Availability::Ready && !dictation.is_active()
+        dictation.is_bundled() && !dictation.is_active()
     };
     let field = TextField::textarea(Textarea::new(task), task, cx);
     v_flex()

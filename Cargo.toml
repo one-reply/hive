@@ -7,6 +7,9 @@ members = ["crates/*"]
 gpui-component = { path = "vendor/gpui-component" }
 # Backport the Core Text descriptor ownership fix to the version GPUI's font stack uses.
 core-text = { path = "vendor/core-text" }
+# API 10, Apache-2.0 at dkaraush/tinyasr@c2e03f26442ab2e4b9e14c3919a85eede2f86d84.
+# The 0.1.0 release on crates.io predates both the API and license changes.
+tinyasr = { path = "vendor/tinyasr" }
 
 [workspace.package]
 version = "2.0.1"
@@ -47,7 +50,9 @@ shlex = "2"
 similar = { version = "3.2", default-features = false, features = ["text"] }
 # Already in the lockfile; stable fingerprints of the exact reviewed Git revision.
 sha2 = { version = "0.11.1", default-features = false }
-ureq = { version = "3", features = ["multipart"] }
+ureq = "3"
+tinyasr = "=0.1.0"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 security-framework = { version = "3.7", default-features = false }
 base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
@@ -113,3 +118,7 @@ split-debuginfo = "packed"
 # Line numbers in panics and backtraces are enough here; full debug info makes a 235 MB binary.
 [profile.dev]
 debug = "line-tables-only"
+
+# Without optimization the speech decoder can take longer than the recording itself.
+[profile.dev.package.tinyasr]
+opt-level = 3

@@ -32,6 +32,14 @@ The packager validates icons, arm64 architecture, bundle metadata, included noti
 the code signature, ZIP integrity, and checksum. Artifacts are written to
 `target/release/bundle/` (or the configured Cargo target directory).
 
+### Offline dictation
+
+The macOS packager downloads the English, Russian and Ukrainian speech model,
+TinyLID and Silero VAD from the revision pinned in `scripts/install-tinyasr.py`.
+It verifies SHA-256 before copying the files to `Contents/Resources/tinyasr`.
+Subsequent builds reuse verified files from `target/tinyasr`. When updating
+`vendor/tinyasr`, check the model revision and hashes together with the library.
+
 ### Linux helpers
 
 CI builds and tests `hive-core` without desktop features on native x86_64 and arm64

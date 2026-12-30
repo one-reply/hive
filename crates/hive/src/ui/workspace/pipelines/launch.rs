@@ -61,24 +61,17 @@ impl LaunchForm {
         let app = AppState::get(cx);
         let projects = app.projects.clone();
         let pipelines = app.pipelines.clone();
-        let providers = app.ai_providers.clone();
-        let dictating_with = app.store.read(cx).state.settings.dictation.provider();
         let task = task::editor(window, cx);
         let criteria = area("", "What should QA verify?", window, cx);
         let dictation = cx.new(|_| crate::state::dictation::Dictation::new());
-        // The microphone explains a missing key, which only a check of the Keychain shows.
-        if let Some(provider) = dictating_with {
-            providers.update(cx, |providers, cx| providers.check(provider, cx));
-        }
         let subscriptions = vec![
             cx.observe_self(|form: &mut Self, cx| form.schedule_draft_save(cx)),
             cx.observe(&dictation, |_, _, cx| cx.notify()),
-            cx.observe(&providers, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &dictation,
                 window,
                 |form, _, text: &crate::state::dictation::Transcribed, window, cx| {
-                    form.insert_dictated(&text.0, window, cx)
+                    crate::ui::dictation::insert(&form.task, text, window, cx)
                 },
             ),
             cx.observe(&criteria, |_, _, cx| cx.notify()),
