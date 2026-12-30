@@ -170,6 +170,7 @@ impl Workspace {
                     .flex_1()
                     .h_full()
                     .px_2()
+                    .gap_0p5()
                     .selected_index(usize::from(selected_files))
                     .child(tab("Git", Lucide::GitBranch, RightTab::Git, !git_absent))
                     .child(tab("Files", Lucide::Folder, RightTab::Files, true)),
