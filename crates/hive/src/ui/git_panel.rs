@@ -378,6 +378,7 @@ impl Render for GitPanel {
             .children(self.notices(error, banner, window, cx))
             .child(
                 h_flex()
+                    .justify_center()
                     .px_3()
                     .child(self.tabs(section, changes, window, cx)),
             )
