@@ -65,9 +65,14 @@ impl Workspace {
         slot.open.then(|| slot.view.clone())
     }
 
-    pub(in crate::ui::workspace) fn pipeline_sidebar(&self) -> Option<AnyElement> {
+    pub(in crate::ui::workspace) fn pipeline_sidebar(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
         let slot = self.pipeline_panels.get(self.shown.as_ref()?)?;
-        slot.open.then(|| cached(&slot.sidebar).into_any_element())
+        slot.open
+            .then(|| left_navigation(&slot.sidebar, window, cx))
     }
 
     fn pipeline_slot(
