@@ -22,7 +22,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _,
     *,
 };
-use hive_core::dictation::{DEFAULT_PROMPT, Language, Recipe};
+use hive_core::dictation::{DEFAULT_PROMPT, DEFAULT_VOCABULARY, Language, Recipe};
 use hive_core::llm::Provider;
 
 use crate::ui::settings::section::{self, Item, Section, row, switch};
@@ -55,7 +55,7 @@ pub(super) const FORMATTING: Item = Item::new(
 
 const LANGUAGE_WIDTH: Rems = rems(10.);
 /// Rows of the vocabulary field: a few lines of terms before it scrolls.
-const VOCABULARY_ROWS: usize = 3;
+const VOCABULARY_ROWS: usize = 4;
 
 pub(in crate::ui::settings) struct TranscriptionCard {
     providers: Entity<AiProviders>,
@@ -191,6 +191,14 @@ impl TranscriptionCard {
         self.vocabulary_error = edit(cx, |recipe| recipe.set_vocabulary(&text))
             .err()
             .map(|error| error.to_string().into());
+    }
+
+    fn reset_vocabulary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vocabulary.update(cx, |input, cx| {
+            input.set_value(DEFAULT_VOCABULARY, window, cx)
+        });
+        self.save_vocabulary(cx);
+        cx.notify();
     }
 
     /// Fills both pickers from the saved choice and what the providers offer now.
@@ -366,11 +374,27 @@ impl Render for TranscriptionCard {
                 .w(LANGUAGE_WIDTH)
                 .accessibility_label("Dictation language"),
         );
+        let reset_hover = Hover::new("reset-dictation-vocabulary", window, cx);
+        let reset = Button::new("reset-dictation-vocabulary")
+            .cursor_pointer()
+            .small()
+            .icon(Lucide::RotateCcw)
+            .tooltip("Reset vocabulary")
+            .accessibility_label("Reset vocabulary")
+            .disabled(self.vocabulary.read(cx).value().as_ref() == DEFAULT_VOCABULARY)
+            .on_click(cx.listener(|card, _, window, cx| card.reset_vocabulary(window, cx)))
+            .smooth_hover(ButtonLook::Ghost, &reset_hover, cx);
         let vocabulary = v_flex()
             .gap_2()
             .px_4()
             .py_3()
-            .child(label("Vocabulary"))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(label("Vocabulary"))
+                    .child(reset),
+            )
             .child(TextField::textarea(
                 Textarea::new(&self.vocabulary).aria_label("Dictation vocabulary"),
                 &self.vocabulary,
