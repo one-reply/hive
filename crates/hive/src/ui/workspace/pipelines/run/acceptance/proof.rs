@@ -57,7 +57,7 @@ impl<'a> From<&EvidenceSource<'a>> for Proof<'a> {
                 Lucide::ShieldAlert,
                 "Accepted exception",
                 None,
-                Some(note.as_str()),
+                (!note.trim().is_empty()).then_some(note.as_str()),
             ),
             EvidenceSource::Reviewer(role, note) => (
                 Standing::Open,
@@ -239,6 +239,9 @@ mod tests {
             (proof.label, proof.by, proof.detail),
             ("Accepted exception", None, Some("Out of scope"))
         );
+        let exception = CriterionDecision::Exception(String::new());
+        let proof = Proof::from(&EvidenceSource::User(&exception));
+        assert_eq!((proof.label, proof.detail), ("Accepted exception", None));
         let proof = Proof::from(&EvidenceSource::Missing);
         assert_eq!(
             (proof.label, proof.by, proof.detail),

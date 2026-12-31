@@ -417,6 +417,9 @@ impl Run {
         if self.is_test() {
             return self.test_prompt(ticket, prompt);
         }
+        if self.phase == Phase::Planning {
+            let _ = writeln!(prompt, "\n{}", acceptance::PLAN_GUIDANCE);
+        }
         let reviewing = matches!(self.phase, Phase::Review(_));
         for (i, lane) in self.lanes.iter().enumerate() {
             // A reviewer may only file findings against lanes that have work to review.
