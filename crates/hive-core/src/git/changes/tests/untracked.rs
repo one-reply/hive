@@ -73,6 +73,7 @@ fn untracked_files_do_not_block_rebase_merge_or_sync() {
     repo.git(&["add", "base"]);
     // Everything tracked is staged; the untracked file stays out of the commit.
     repo.action(Action::CommitAndSync {
+        branch: "main".into(),
         message: "ours".into(),
         remote: "origin".into(),
     })

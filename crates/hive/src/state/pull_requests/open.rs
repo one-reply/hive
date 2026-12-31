@@ -77,14 +77,26 @@ fn creation_failure(error: &pull_request::Error) -> String {
 }
 
 impl PullRequests {
+    /// A later checkout at the same path must not inherit the removed worktree's drafts.
+    pub(crate) fn forget(&mut self, target: &Target) {
+        let deleted = key(target);
+        self.drafts.retain(|(worktree, _), _| *worktree != deleted);
+    }
+
     pub(crate) fn is_opening(&self, target: &Target) -> bool {
         self.requests.contains_key(&key(target))
     }
 
     /// What the request dialog starts from: the text of an attempt that did not go through,
     /// or the subject of the checked-out commit with `base` to merge into.
-    pub(crate) fn prefill(&self, target: &Target, base: String, cx: &App) -> Task<Draft> {
-        if let Some(draft) = self.drafts.get(&key(target)) {
+    pub(crate) fn prefill(
+        &self,
+        target: &Target,
+        branch: &str,
+        base: String,
+        cx: &App,
+    ) -> Task<Draft> {
+        if let Some(draft) = self.drafts.get(&(key(target), branch.to_owned())) {
             return Task::ready(draft.clone());
         }
         let (host, path) = (target.host.clone(), target.path.clone());
@@ -114,18 +126,17 @@ impl PullRequests {
         push: Option<Action>,
         cx: &mut Context<Self>,
     ) {
-        let ask = move |target: &Target, draft: &Draft| request(target, &branch, draft);
-        self.open_with(git, target, draft, push, ask, cx);
+        self.open_with(git, (target, branch), draft, push, request, cx);
     }
 
     /// [`PullRequests::open`] with the call to the hosting service given by the caller.
     fn open_with(
         &mut self,
         git: Entity<Git>,
-        target: Target,
+        (target, branch): (Target, String),
         draft: Draft,
         push: Option<Action>,
-        request: impl Fn(&Target, &Draft) -> Result<Opened, String> + Send + 'static,
+        request: impl Fn(&Target, &str, &Draft) -> Result<Opened, String> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let key = key(&target);
@@ -133,7 +144,8 @@ impl PullRequests {
             return;
         }
         // Kept until the request exists, so a failure does not cost the user their text.
-        self.drafts.insert(key.clone(), draft.clone());
+        self.drafts
+            .insert((key.clone(), branch.clone()), draft.clone());
         let pushed = match push {
             Some(push) => {
                 let started =
@@ -153,13 +165,16 @@ impl PullRequests {
                 Some(pushed) if !pushed.recv().await.unwrap_or(false) => None,
                 _ => {
                     let target = target.clone();
+                    let branch = branch.clone();
                     let asked = cx
                         .background_executor()
-                        .spawn(async move { request(&target, &draft) });
+                        .spawn(async move { request(&target, &branch, &draft) });
                     Some(asked.await)
                 }
             };
-            let _ = this.update(cx, |this, cx| this.finish(&git, &target, result, cx));
+            let _ = this.update(cx, |this, cx| {
+                this.finish(&git, &target, branch, result, cx)
+            });
         });
         self.requests.insert(key, work);
         cx.notify();
@@ -170,6 +185,7 @@ impl PullRequests {
         &mut self,
         git: &Entity<Git>,
         target: &Target,
+        source: String,
         result: Option<Result<Opened, String>>,
         cx: &mut Context<Self>,
     ) {
@@ -178,7 +194,7 @@ impl PullRequests {
         match result {
             None => {}
             Some(Ok(Opened { branch, url })) => {
-                self.drafts.remove(&key);
+                self.drafts.remove(&(key.clone(), source));
                 // Read the card now rather than at the next minute.
                 self.retry.insert(key);
                 cx.emit(PullRequestEvent::Opened { branch, url });

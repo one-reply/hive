@@ -507,6 +507,7 @@ impl TabGroupSkin {
                         let drag = tab_drag(group, ix, cx);
 
                         Tab::new()
+                            .hover_key(panel.panel_id(cx).as_u64())
                             .ix(ix)
                             .debug_selector(move || format!("{TAB_SELECTOR}-{ix}"))
                             .map(|this| match handle.and_then(|handle| handle.tab_name(cx)) {

@@ -1,6 +1,6 @@
 //! Periodic PR/MR cards, separate from the frequently refreshed local Git panel.
 use super::git::Git;
-use super::projects::Projects;
+use super::projects::{Projects, WorktreeRemoved};
 use gpui_kit::*;
 use hive_core::{
     git::pull_request::{self, Draft, Provider, Snapshot},
@@ -107,10 +107,11 @@ pub(crate) enum Status {
 pub(crate) struct PullRequests {
     cards: HashMap<Key, (String, Status)>,
     _poll: Task<()>,
+    _subscriptions: Vec<Subscription>,
     refresh_generations: HashMap<Provider, u64>,
     retry: HashSet<Key>,
     /// What the user wrote for a request that has not been opened yet.
-    drafts: HashMap<Key, Draft>,
+    drafts: HashMap<(Key, String), Draft>,
     /// One task per worktree while its request is being opened.
     requests: HashMap<Key, Task<()>>,
 }
@@ -123,6 +124,11 @@ impl PullRequests {
         git: Entity<Git>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let removals = cx.subscribe(&projects, |this, _, event: &WorktreeRemoved, _| {
+            if event.last_owner {
+                this.forget(&event.target);
+            }
+        });
         let poll = cx.spawn(async move |this, cx| {
             let mut attempted = HashMap::<(Host, PathBuf), Attempt>::new();
             loop {
@@ -253,6 +259,7 @@ impl PullRequests {
         Self {
             cards: HashMap::new(),
             _poll: poll,
+            _subscriptions: vec![removals],
             refresh_generations: HashMap::new(),
             retry: HashSet::new(),
             drafts: HashMap::new(),
@@ -383,6 +390,7 @@ mod tests {
             ]
             .into(),
             _poll: gpui_kit::Task::ready(()),
+            _subscriptions: vec![],
             refresh_generations: Default::default(),
             retry: Default::default(),
             drafts: Default::default(),

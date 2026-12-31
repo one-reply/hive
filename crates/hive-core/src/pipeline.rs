@@ -3,6 +3,7 @@ use crate::agent::{AgentKind, launch::AGENTS};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 mod acceptance;
 pub use acceptance::{CriterionDecision, EvidenceSource};
@@ -30,7 +31,7 @@ mod stage;
 mod stock;
 mod test_output;
 mod testing;
-pub use testing::{RunKind, run_folder};
+pub use testing::{RunKind, remove_test_folder, run_folder};
 mod timing;
 mod transitions;
 pub mod workspace;
@@ -104,8 +105,18 @@ pub struct Library {
     pub(crate) prompts: Vec<Prompt>,
     /// Unsubmitted forms, one per project.
     pub drafts: Vec<draft::LaunchDraft>,
-    /// Task runs keyed by stable local IDs.
-    pub runs: Vec<Run>,
+    /// Immutable checkpoints shared by the UI and the state writer. Only an edited run is copied.
+    pub runs: Vec<Arc<Run>>,
+}
+
+impl Library {
+    /// Edit one run without changing any snapshot already queued for persistence.
+    pub fn run_mut(&mut self, id: u64) -> Option<&mut Run> {
+        self.runs
+            .iter_mut()
+            .find(|r| r.id() == id)
+            .map(Arc::make_mut)
+    }
 }
 
 impl Default for Library {

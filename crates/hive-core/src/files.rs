@@ -20,7 +20,9 @@ pub mod exclusions;
 pub mod images;
 mod language;
 mod listing;
-pub(crate) use mutations::transfer;
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+pub(crate) use mutations::{delete_directory, ensure_directory};
+pub(crate) use mutations::{discard_versions, transfer};
 mod mutations;
 pub mod open_directories;
 #[cfg(feature = "desktop")]
@@ -88,6 +90,16 @@ pub enum FileError {
         /// User-facing explanation.
         reason: &'static str,
     },
+    /// The encoded output cannot be saved as an editor document.
+    #[error(
+        "Cannot save {path}: {bytes} bytes after encoding exceeds the {MAX_FILE_BYTES}-byte limit"
+    )]
+    TooLarge {
+        /// Worktree file that would exceed the limit.
+        path: PathBuf,
+        /// Size including BOM and original line endings.
+        bytes: usize,
+    },
     /// Another writer changed the document since it was read.
     #[error("{0} changed on disk. Compare the versions before saving.")]
     Conflict(PathBuf),
@@ -125,17 +137,47 @@ pub(super) fn unsupported(path: &Path, reason: &'static str) -> FileError {
 }
 
 /// Exact bytes of the last disk version, including BOM and line endings.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Snapshot {
-    #[serde(deserialize_with = "snapshot_raw")]
     raw: Arc<str>,
+    #[serde(skip)]
+    crlf: usize,
 }
 
-fn snapshot_raw<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Arc<str>, D::Error> {
-    let raw = String::deserialize(deserializer)?;
-    Snapshot::parse(Path::new("snapshot"), raw.as_bytes())
-        .map(|snapshot| snapshot.raw)
-        .map_err(serde::de::Error::custom)
+impl<'de> Deserialize<'de> for Snapshot {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Encoded {
+            raw: String,
+        }
+        let encoded = Encoded::deserialize(deserializer)?;
+        Self::parse(Path::new("snapshot"), encoded.raw.as_bytes()).map_err(serde::de::Error::custom)
+    }
+}
+
+// Mixed endings stay literal. A CR before a CRLF would fold into that CRLF on save.
+fn uniform_crlf_count(raw: &str) -> usize {
+    if !raw.contains('\r') {
+        return 0;
+    }
+    let mut count = 0;
+    for (i, _) in raw.match_indices('\n') {
+        let prefix = &raw[..i];
+        if !prefix.ends_with('\r') || prefix.ends_with("\r\r") {
+            return 0;
+        }
+        count += 1;
+    }
+    count
+}
+
+fn editor_text(raw: &str, crlf: usize) -> Cow<'_, str> {
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    if crlf > 0 {
+        Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 impl Snapshot {
@@ -145,31 +187,21 @@ impl Snapshot {
 
     /// Parse bounded UTF-8 source bytes, preserving their exact disk representation.
     pub fn parse(path: &Path, bytes: &[u8]) -> Result<Self, FileError> {
-        document_text(path, bytes).map(|raw| Self {
+        let raw = document_text(path, bytes)?;
+        Ok(Self {
             raw: Arc::from(raw),
+            crlf: uniform_crlf_count(raw),
         })
     }
 
     /// Text presented to the editor; uniform CRLF documents use LF internally.
     pub fn text(&self) -> String {
-        let text = self.raw.strip_prefix('\u{feff}').unwrap_or(&self.raw);
-        if self.is_crlf() {
-            text.replace("\r\n", "\n")
-        } else {
-            text.into()
-        }
-    }
-
-    fn is_crlf(&self) -> bool {
-        // A CR before a CRLF would end up in the editor text and fold into that CRLF on save.
-        self.raw.contains("\r\n")
-            && !self.raw.contains("\r\r\n")
-            && !self.raw.replace("\r\n", "").contains('\n')
+        editor_text(&self.raw, self.crlf).into_owned()
     }
 
     /// Encode editor text using this document's original BOM and newline convention.
     pub fn encode(&self, text: &str) -> String {
-        let mut encoded = if self.is_crlf() {
+        let mut encoded = if self.crlf > 0 {
             text.replace("\r\n", "\n").replace('\n', "\r\n")
         } else {
             text.to_owned()
@@ -180,26 +212,62 @@ impl Snapshot {
         encoded
     }
 
-    /// Whether the editor contains the saved version, including after Undo.
-    pub fn matches(&self, mut text: &str) -> bool {
-        let mut saved = self.raw.strip_prefix('\u{feff}').unwrap_or(&self.raw);
-        // Encoding can only add bytes to the editor text, one CR per bare LF, and only to a
-        // CRLF document.
-        if text.len() >= saved.len() || !self.is_crlf() {
-            return text == saved;
+    /// Check a proposed edit against the same encoded size and text limits as Save.
+    pub fn encode_for_save(&self, path: &Path, text: &str) -> Result<String, FileError> {
+        let raw = self.encode(text);
+        if raw.len() > MAX_FILE_BYTES {
+            return Err(FileError::TooLarge {
+                path: path.into(),
+                bytes: raw.len(),
+            });
         }
-        while let Some((line, tail)) = text.split_once('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let Some(rest) = saved
-                .strip_prefix(line)
-                .and_then(|s| s.strip_prefix("\r\n"))
-            else {
+        if raw.contains('\0') {
+            return Err(unsupported(path, "the edited text contains a NUL byte"));
+        }
+        Ok(raw)
+    }
+
+    /// Whether the editor contains the saved version, including after Undo.
+    pub fn matches(&self, text: &str) -> bool {
+        self.matches_chunks(text.len(), std::iter::once(text))
+    }
+
+    /// Compare a UTF-8 buffer with this snapshot without flattening the editor's rope.
+    /// `len` is the buffer length in bytes before encoding.
+    pub fn matches_chunks<'a>(
+        &self,
+        len: usize,
+        chunks: impl Iterator<Item = &'a str> + Clone,
+    ) -> bool {
+        let mut saved = self.raw.strip_prefix('\u{feff}').unwrap_or(&self.raw);
+        let normalized = saved.len() - self.crlf;
+        if len < normalized || len > saved.len() {
+            return false;
+        }
+        // Only pasted CRLF pairs can make an equivalent buffer longer than normalized text.
+        if len > normalized && !chunks.clone().any(|chunk| chunk.contains('\r')) {
+            return false;
+        }
+        for mut chunk in chunks {
+            if self.crlf > 0 {
+                while let Some((line, tail)) = chunk.split_once('\n') {
+                    // A pasted CR may already be included in this line or the previous chunk.
+                    let Some(rest) = saved
+                        .strip_prefix(line)
+                        .and_then(|s| s.strip_prefix("\r\n").or_else(|| s.strip_prefix('\n')))
+                    else {
+                        return false;
+                    };
+                    saved = rest;
+                    chunk = tail;
+                }
+            }
+            let Some(rest) = saved.strip_prefix(chunk) else {
                 return false;
             };
             saved = rest;
-            text = tail;
         }
-        saved == text
+        saved.is_empty()
     }
 }
 
@@ -372,15 +440,12 @@ pub fn save(
         );
     }
     let path = resolve(host, root, relative)?;
-    let raw = expected.encode(text);
-    if raw.len() > MAX_FILE_BYTES || raw.contains('\0') {
-        return Err(unsupported(
-            &path,
-            "the edited text exceeds the document limits",
-        ));
-    }
+    let raw = expected.encode_for_save(&path, text)?;
     if read_path(&path, Some(expected))? != *expected {
         return Err(FileError::Conflict(path));
+    }
+    if raw.as_bytes() == expected.bytes() {
+        return Ok(expected.clone());
     }
     let metadata = fs::metadata(&path).map_err(|e| io_error("read permissions", &path, e))?;
     if metadata.permissions().readonly() {
@@ -393,7 +458,10 @@ pub fn save(
         }
         Ok(())
     })?;
-    Ok(Snapshot { raw: raw.into() })
+    Ok(Snapshot {
+        crlf: uniform_crlf_count(&raw),
+        raw: raw.into(),
+    })
 }
 
 pub(super) fn atomic_write(

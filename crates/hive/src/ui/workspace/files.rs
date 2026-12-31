@@ -50,6 +50,9 @@ impl Workspace {
         self.files_panels.retain(|panel, _| {
             keeps_panel(panel.as_ref(), target.as_ref(), |worktree| {
                 projects.contains_target(worktree)
+                    || projects
+                        .errors
+                        .contains_key(&(worktree.host.clone(), worktree.project.clone()))
             })
         });
         let previous = self.files_panel.read(cx).files.read(cx).target().cloned();

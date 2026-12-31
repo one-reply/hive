@@ -7,6 +7,7 @@ use hive_core::{
     pipeline::{Lane, Phase, Report, Resolution, Run, Template, Verdict},
 };
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(super) fn recovering(cx: &mut TestAppContext) -> Entity<Pipelines> {
     let store = cx.new(Store::with_held_recovery);
@@ -22,7 +23,7 @@ pub(super) fn recovering(cx: &mut TestAppContext) -> Entity<Pipelines> {
             ..Lane::default()
         };
         let run = Run::new(42, path, "Task".into(), Template::default(), vec![lane]).unwrap();
-        s.state.pipelines.runs.push(run);
+        s.state.pipelines.runs.push(run.into());
     });
     let agents = cx.new(|cx| crate::state::agents::Agents::new(None, cx));
     cx.new(|cx| Pipelines::new(store, &agents, cx))
@@ -379,7 +380,7 @@ fn a_decision_that_moves_the_run_replaces_the_failed_step_it_leaves(cx: &mut Tes
     pipelines.update(cx, |p, cx| {
         p.suspended.clear();
         p.store.update(cx, |s, cx| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let reviewed = reviewed(run, Phase::Acceptance, &"a".repeat(40));
             let mut saved = serde_json::to_value(reviewed).unwrap();
             saved["lanes"][0]["criteria"] = "Sign-in works".into();
@@ -424,7 +425,7 @@ fn an_edit_that_leaves_work_in_the_same_phase_replaces_the_failed_step_too(
     pipelines.update(cx, |p, cx| {
         p.suspended.clear();
         p.store.update(cx, |s, cx| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let mut developing = reviewed(run, Phase::Acceptance, &"a".repeat(40));
             developing
                 .request_changes("Handle the expired session")
@@ -456,7 +457,7 @@ fn only_the_reviewed_revision_can_be_accepted(cx: &mut TestAppContext) {
         p.suspended.clear();
         let store = p.store.clone();
         let ready = |s: &mut Store| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             *run = awaiting_acceptance(run, "reviewed");
         };
         store.update(cx, |s, _| ready(s));
@@ -492,7 +493,7 @@ fn a_checkpoint_that_could_not_be_saved_is_forgotten_once_a_later_one_is(cx: &mu
     pipelines.update(cx, |p, cx| {
         p.suspended.clear();
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let reviewed = reviewed(run, Phase::Acceptance, &"a".repeat(40));
             let mut saved = serde_json::to_value(reviewed).unwrap();
             saved["lanes"][0]["criteria"] = "Sign-in works\nSign-out works".into();
@@ -530,7 +531,7 @@ fn retry_repeats_the_acceptance_check_only_when_that_check_is_what_failed(cx: &m
     pipelines.update(cx, |p, cx| {
         p.suspended.clear();
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let decision = reviewed(
                 run,
                 Phase::Decision(run.template().reviews.len() - 1),
@@ -722,7 +723,7 @@ fn parallel_reports_share_the_latest_durable_checkpoint_before_dispatch(cx: &mut
             let planner = run.pending()[0];
             run.report(&planner, plan(2)).unwrap();
             run.approve().unwrap();
-            s.state.pipelines.runs[0] = run;
+            s.state.pipelines.runs[0] = run.into();
             s.set_test_writer(cx, |_| Ok(()));
         });
         let tickets = p.run(42, cx).unwrap().pending();
@@ -815,7 +816,7 @@ fn planner_reported(
 ) {
     pipelines.update(cx, |p, cx| {
         p.store.update(cx, |s, _| {
-            let saved = &mut s.state.pipelines.runs[0];
+            let saved = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let (mut recipe, mut lanes) = (saved.template().clone(), saved.lanes().to_vec());
             change(&mut recipe, &mut lanes);
             let mut run = Run::new(42, saved.owner().into(), "Task".into(), recipe, lanes).unwrap();
@@ -883,7 +884,7 @@ fn a_gate_the_user_reaches_by_their_own_decision_is_not_announced(cx: &mut TestA
     pipelines.update(cx, |p, cx| {
         p.suspended.clear();
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let mut saved = serde_json::to_value(&*run).unwrap();
             saved["phase"] =
                 serde_json::to_value(Phase::Decision(run.template().reviews.len() - 1)).unwrap();
@@ -1053,7 +1054,7 @@ fn an_attempt_past_its_time_budget_is_announced_once(cx: &mut TestAppContext) {
         let ticket = p.run(42, cx).unwrap().pending()[0];
         attach_session(p, ticket, cx);
         p.store.update(cx, |s, _| {
-            s.state.pipelines.runs[0].start_attempt_at(ticket, STARTED)
+            Arc::make_mut(&mut s.state.pipelines.runs[0]).start_attempt_at(ticket, STARTED)
         });
         p.announce_slow_attempts(STARTED + BUDGET - 1, cx);
     });
@@ -1078,7 +1079,7 @@ fn reviewing_together(
 ) -> Vec<super::Ticket> {
     pipelines.update(cx, |p, cx| {
         p.store.update(cx, |s, cx| {
-            let saved = &mut s.state.pipelines.runs[0];
+            let saved = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let mut recipe = saved.template().clone();
             recipe.join_review(1, 0, true).unwrap();
             recipe.join_review(2, 1, true).unwrap();
@@ -1149,7 +1150,7 @@ fn a_slow_reviewer_of_a_group_is_named_by_its_own_review(cx: &mut TestAppContext
         let security = reviewers[2];
         attach_session(p, security, cx);
         p.store.update(cx, |s, _| {
-            s.state.pipelines.runs[0].start_attempt_at(security, STARTED)
+            Arc::make_mut(&mut s.state.pipelines.runs[0]).start_attempt_at(security, STARTED)
         });
         p.announce_slow_attempts(STARTED + BUDGET, cx);
     });
@@ -1159,6 +1160,26 @@ fn a_slow_reviewer_of_a_group_is_named_by_its_own_review(cx: &mut TestAppContext
         panic!("{:?}", seen[0].reason);
     };
     assert_eq!(stage, "Security & performance");
+}
+
+#[gpui::test]
+fn failed_removal_checkpoint_restores_the_finished_run_and_keeps_its_evidence(
+    cx: &mut TestAppContext,
+) {
+    let pipelines = recovering(cx);
+    pipelines.update(cx, |p, cx| {
+        p.cancel(42, cx).unwrap();
+        assert!(
+            p.delete_on_host(42, cx)
+                .unwrap_err()
+                .contains("cannot save")
+        );
+        p.delete_run(42, cx).unwrap();
+    });
+    cx.run_until_parked();
+    pipelines.read_with(cx, |p, cx| {
+        assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Cancelled);
+    });
 }
 
 #[gpui::test]
@@ -1194,7 +1215,7 @@ fn a_pull_request_needs_accepted_work_and_its_outcome_is_kept_for_the_lane(
         assert!(early.contains("Accept the changes"), "{early}");
         p.suspended.clear();
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             let mut saved = serde_json::to_value(&*run).unwrap();
             saved["phase"] = serde_json::to_value(Phase::Accepted).unwrap();
             saved["outstanding"] = serde_json::json!([]);
@@ -1253,7 +1274,7 @@ fn logging_review_minutes_during_rework_preserves_the_pending_repair(cx: &mut Te
 
     recovering(cx).update(cx, |p, cx| {
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             *run = reviewed(run, Phase::Acceptance, &"a".repeat(40));
             run.record_stage(None, 1);
             run.request_changes("Restore the draft").unwrap();
@@ -1286,7 +1307,7 @@ fn acceptance_waits_until_queued_line_comments_are_sent_or_removed(cx: &mut Test
         p.suspended.clear();
         let tree = "a".repeat(40);
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             *run = reviewed(run, Phase::Acceptance, &tree);
         });
         let note = line_comment(&tree);
@@ -1331,7 +1352,7 @@ async fn comments_for_an_unreadable_checkout_stay_queued_and_the_run_stays_at_ac
     let sending = pipelines.update(cx, |p, cx| {
         p.suspended.clear();
         p.store.update(cx, |s, _| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             *run = reviewed(run, Phase::Acceptance, &tree);
         });
         p.decide(
@@ -1364,7 +1385,7 @@ fn delivery_is_checked_only_after_acceptance_and_a_missing_checkout_is_not_an_er
         p.suspended.clear();
         let store = p.store.clone();
         let at = |phase, s: &mut Store| {
-            let run = &mut s.state.pipelines.runs[0];
+            let run = Arc::make_mut(&mut s.state.pipelines.runs[0]);
             *run = reviewed(run, phase, &tree);
         };
         store.update(cx, |s, _| at(Phase::Acceptance, s));
@@ -1668,7 +1689,7 @@ fn the_overview_covers_every_project_and_marks_what_a_removed_one_left_behind(
             )
             .unwrap();
             let library = &mut s.state.pipelines;
-            library.runs.push(orphan);
+            library.runs.push(orphan.into());
             library.drafts = vec![
                 launch_draft("/removed-project"),
                 launch_draft("/unused-pipeline-test-project"),
@@ -1746,7 +1767,9 @@ fn the_status_bar_counts_live_reachable_runs_when_projects_or_phases_change(
         });
         assert_eq!(p.active_counts(cx), (2, 1));
         p.store.update(cx, |store, _| {
-            store.state.pipelines.runs[1].cancel().unwrap();
+            Arc::make_mut(&mut store.state.pipelines.runs[1])
+                .cancel()
+                .unwrap();
         });
         assert_eq!(p.active_counts(cx), (2, 0));
     });
@@ -1818,8 +1841,9 @@ fn test_run_at_results() -> Run {
 fn test_results_read_no_worktree_and_close_or_test_again_at_once(cx: &mut TestAppContext) {
     recovering(cx).update(cx, |p, cx| {
         p.suspended.clear();
-        p.store
-            .update(cx, |s, _| s.state.pipelines.runs[0] = test_run_at_results());
+        p.store.update(cx, |s, _| {
+            s.state.pipelines.runs[0] = test_run_at_results().into()
+        });
         let review = p.open_review(42, cx);
         p.load_review(42, false, cx);
         assert!(review.read(cx).repos().is_none());
@@ -1829,8 +1853,9 @@ fn test_results_read_no_worktree_and_close_or_test_again_at_once(cx: &mut TestAp
     });
     recovering(cx).update(cx, |p, cx| {
         p.suspended.clear();
-        p.store
-            .update(cx, |s, _| s.state.pipelines.runs[0] = test_run_at_results());
+        p.store.update(cx, |s, _| {
+            s.state.pipelines.runs[0] = test_run_at_results().into()
+        });
         p.accept(42, cx).unwrap();
         assert!(!p.accepting(42));
         assert_eq!(p.run(42, cx).unwrap().phase(), Phase::Accepted);

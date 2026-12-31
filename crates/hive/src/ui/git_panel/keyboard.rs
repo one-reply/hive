@@ -98,17 +98,17 @@ impl GitPanel {
 
     /// The row the selection stands on now, with the file and the source it shows.
     fn selected_file(&self) -> Option<(usize, FileChange, DiffSource)> {
-        let keys = files::row_keys(&self.change_rows, &self.change_files);
+        let keys = files::row_keys(&self.change_rows, self.change_files());
         let selected = self.selected_change.as_ref();
         let ix = selected_row(&keys, selected.map(|(group, path)| (*group, path.as_str())))?;
         let (group, file) = self.change_rows[ix];
-        let file = self.change_files.get(file?)?.clone();
+        let file = self.change_files().get(file?)?.clone();
         Some((ix, file, GROUPS[group].1.clone()))
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) {
         let current = self.selected_file().map(|(ix, ..)| ix);
-        let keys = files::row_keys(&self.change_rows, &self.change_files);
+        let keys = files::row_keys(&self.change_rows, self.change_files());
         let Some(ix) = navigate(&keys, current, down) else {
             return;
         };

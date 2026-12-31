@@ -418,7 +418,7 @@ fn the_exit_note_counts_while_darwin_still_holds_the_exiting_shell() {
         activity: Activity::default(),
         program_status: ProgramStatus::default(),
         clipboard: Arc::default(),
-        pty: Arc::default(),
+        input: Arc::default(),
         size: Arc::new(std::sync::Mutex::new(
             TerminalSize::new(80, 24).window_size(),
         )),
@@ -460,4 +460,32 @@ fn a_finished_command_reports_its_exit_code_once_its_pty_is_reaped() {
     assert_eq!(run("true"), Some(0));
     // A signal is not an exit code.
     assert_eq!(run("kill -TERM $$"), None);
+}
+
+#[test]
+fn automatic_replies_share_a_byte_limit_and_coalesce_under_pressure() {
+    let mut input = Input::default();
+    let reply = program_status::QUERY_REPLY;
+    for _ in 0..10_000 {
+        input.reserve_reply(reply);
+    }
+    assert!(input.pending < REPLY_BUDGET / 2 + reply.len());
+    assert!(!input.reserve_reply(reply));
+    assert!(input.reserve_reply(b"other"));
+    assert!(!input.reserve_reply(&[0; REPLY_BUDGET]));
+}
+
+#[test]
+fn terminal_keeps_input_in_order_after_a_burst_of_queries() {
+    let command = crate::host::Host::Local.command(
+        "/bin/sh",
+        &["-c", r#"stty raw -echo; awk 'BEGIN{for(i=0;i<4096;i++) printf "\033]7501;?\007"}'; printf 'finished'; exec /bin/cat"#],
+        None,
+    );
+    let terminal = Terminal::spawn_command(command, None, TerminalSize::new(80, 24)).unwrap();
+    wait_for(|| screen_text(&terminal).contains("finished"));
+    terminal.write(b"first".to_vec());
+    terminal.write(b"second".to_vec());
+    wait_for(|| screen_text(&terminal).contains("firstsecond"));
+    assert_eq!(terminal.input.lock().unwrap().pending, 0);
 }

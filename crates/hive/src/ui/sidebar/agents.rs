@@ -310,9 +310,12 @@ fn status_icon(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    agent_status::icon(slot, status, |cx| working.icon(cx), window, cx)
-        .size_3()
-        .into_any_element()
+    let icon = agent_status::icon(slot, status, |cx| working.icon(cx), window, cx).size_3();
+    if status == AgentStatus::Working && !cx.reduce_motion() {
+        working.track_visibility(icon).size_3().into_any_element()
+    } else {
+        icon.into_any_element()
+    }
 }
 
 /// The status whose tint a card shows, with how much of it is left: the agent that most

@@ -57,6 +57,9 @@ type PatchPreview = (
 pub(crate) struct RevealRun(pub u64);
 impl EventEmitter<RevealRun> for Pipelines {}
 
+pub(crate) struct RunCleanupFailed(pub String);
+impl EventEmitter<RunCleanupFailed> for Pipelines {}
+
 /// Asks the windows to show the unsubmitted launch form of the project at this path.
 pub(crate) struct RevealDraft(pub Host, pub PathBuf);
 impl EventEmitter<RevealDraft> for Pipelines {}
@@ -141,8 +144,12 @@ impl Pipelines {
         {
             store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |l| {
-                    for run in l.runs.iter_mut().filter(|run| run.host().is_local()) {
-                        run.interrupt_timings(None);
+                    for run in l
+                        .runs
+                        .iter_mut()
+                        .filter(|run| run.host().is_local() && run.is_interruptible())
+                    {
+                        Arc::make_mut(run).interrupt_timings(None);
                     }
                 })
             });
@@ -154,7 +161,7 @@ impl Pipelines {
             .runs
             .iter()
             .filter(|r| r.host().is_local())
-            .flat_map(Run::pending)
+            .flat_map(|run| run.pending())
             .collect();
         let runtime = store
             .read(cx)
@@ -194,6 +201,10 @@ impl Pipelines {
     }
 
     pub(crate) fn run<'a>(&self, id: u64, cx: &'a App) -> Result<&'a Run, String> {
+        self.run_snapshot(id, cx).map(Arc::as_ref)
+    }
+
+    pub(crate) fn run_snapshot<'a>(&self, id: u64, cx: &'a App) -> Result<&'a Arc<Run>, String> {
         self.store
             .read(cx)
             .state
@@ -401,7 +412,7 @@ impl Pipelines {
             s.checkpoint_pipelines(cx, |l| {
                 l.drafts
                     .retain(|d| d.host != *run.host() || d.owner != run.owner());
-                l.runs.push(run);
+                l.runs.push(run.into());
             })
         })
     }
@@ -448,7 +459,7 @@ impl Pipelines {
         Ok(self.store.update(cx, |s, cx| {
             s.checkpoint_pipelines(cx, |l| {
                 if let Some(record) = l.runs.iter_mut().find(|r| r.id() == id) {
-                    *record = run;
+                    *record = run.into();
                 }
             })
         }))
@@ -486,8 +497,12 @@ impl Pipelines {
             let at = now_ms();
             self.store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |l| {
-                    for run in l.runs.iter_mut().filter(|run| run.host().is_local()) {
-                        run.interrupt_timings(Some(at));
+                    for run in l
+                        .runs
+                        .iter_mut()
+                        .filter(|run| run.host().is_local() && run.is_interruptible())
+                    {
+                        Arc::make_mut(run).interrupt_timings(Some(at));
                     }
                 })
             });

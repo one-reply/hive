@@ -90,7 +90,7 @@ pub(super) struct RunView {
     id: u64,
     /// The panel, which opens the launch form a test run's results lead to.
     parent: WeakEntity<PipelinePanel>,
-    run: Option<Rc<Run>>,
+    run: Option<std::sync::Arc<Run>>,
     review: Entity<crate::state::pipelines::Review>,
     note: Entity<TextareaState>,
     contract: Entity<TextareaState>,
@@ -132,7 +132,7 @@ impl RunView {
         let agents = app.agents.clone();
         let pull_requests = app.pull_requests.clone();
         let projects = app.projects.clone();
-        let run = saved_run(store.read(cx), id).cloned().map(Rc::new);
+        let run = saved_run(store.read(cx), id).cloned();
         let review = pipelines.update(cx, |p, cx| {
             p.refresh_remote(id, cx);
             p.open_review(id, cx)
@@ -141,8 +141,8 @@ impl RunView {
             cx.observe(&store, move |this, store, cx| {
                 let state = store.read(cx);
                 let saved = saved_run(state, id);
-                if this.run.as_deref() != saved {
-                    this.run = saved.cloned().map(Rc::new);
+                if this.run.as_ref() != saved {
+                    this.run = saved.cloned();
                     cx.notify();
                 }
             }),
@@ -447,6 +447,6 @@ fn tab_body(body: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-fn saved_run(store: &crate::state::store::Store, id: u64) -> Option<&Run> {
+fn saved_run(store: &crate::state::store::Store, id: u64) -> Option<&std::sync::Arc<Run>> {
     store.state.pipelines.runs.iter().find(|r| r.id() == id)
 }

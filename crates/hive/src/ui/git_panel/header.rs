@@ -21,7 +21,7 @@ impl GitPanel {
         let [refresh_hover, branch_hover] =
             ["git-refresh", "branch-picker"].map(|id| Hover::new(id, window, cx));
         let state = self.git.read(cx);
-        let status = state.status.as_ref();
+        let status = state.status.as_deref();
         let busy = state.is_busy();
         let loaded = status.is_some();
         // A remote operation spins its own button, so the refresh icon stays still meanwhile.
@@ -115,7 +115,7 @@ impl GitPanel {
         let state = self.git.read(cx);
         let busy = state.is_busy();
         let operation = state.remote_operation();
-        let status = state.status.as_ref();
+        let status = state.status.as_deref();
         let remote = state.remote.clone();
         let remotes = state.remotes.clone();
 

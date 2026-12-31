@@ -178,7 +178,7 @@ fn advance(closing: Closing, window: &mut Window, cx: &mut App) {
 /// Writes `document` and goes on with the close, or asks about the document that would not
 /// save: a conflict or a failed write still needs the user's choice, and its reason.
 fn save(closing: Closing, document: Entity<Document>, window: &mut Window, cx: &mut App) {
-    let saved = document.update(cx, |d, cx| d.save(None, window, cx));
+    let saved = document.update(cx, |d, cx| d.save_for_close(window, cx));
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let saved = saved.recv().await == Ok(true);

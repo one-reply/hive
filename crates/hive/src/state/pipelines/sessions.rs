@@ -221,7 +221,7 @@ impl Pipelines {
             });
             self.store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |library| {
-                    if let Some(record) = library.runs.iter_mut().find(|r| r.id() == id) {
+                    if let Some(record) = library.run_mut(id) {
                         let at = now_ms();
                         record.record_stage(None, at);
                         record.start_attempt_at(ticket, at);
@@ -243,7 +243,7 @@ impl Pipelines {
                         if run.has_open_attempt(&ticket) {
                             p.store.update(cx, |s, cx| {
                                 s.edit_pipelines(cx, |l| {
-                                    if let Some(r) = l.runs.iter_mut().find(|r| r.id() == id) {
+                                    if let Some(r) = l.run_mut(id) {
                                         r.finish_attempt_at(ticket, true, now_ms());
                                     }
                                 })
@@ -302,7 +302,7 @@ impl Pipelines {
         }
         self.store.update(cx, |s, cx| {
             s.edit_pipelines(cx, |library| {
-                if let Some(run) = library.runs.iter_mut().find(|r| r.id() == ticket.run) {
+                if let Some(run) = library.run_mut(ticket.run) {
                     run.record_session(ticket, saved);
                 }
             })

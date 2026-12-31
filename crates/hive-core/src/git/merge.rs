@@ -103,5 +103,5 @@ fn commit_squash(
         // Git's own message: the squashed commits, from SQUASH_MSG.
         return run_stoppable(host, cwd, &["commit", "--no-edit"], stop).map(drop);
     }
-    changes::commit(host, cwd, message, stop)
+    changes::commit(host, cwd, message, None, stop)
 }

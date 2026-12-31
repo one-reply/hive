@@ -1,10 +1,44 @@
 //! Changed-file groups and their bulk actions.
 use super::*;
-use std::rc::Rc;
 
 use crate::state::git_diff::catalog::{GROUPS, in_group};
 
 impl GitPanel {
+    pub(super) fn confirm_discard(
+        &self,
+        target: Target,
+        kind: Discard,
+        paths: Vec<String>,
+        confirmation: git_controls::Confirmation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let git = self.git.clone();
+        let Some(read) = git.update(cx, |git, cx| git.prepare_discard(&target, kind, paths, cx))
+        else {
+            return;
+        };
+        window
+            .spawn(cx, async move |cx| {
+                let Ok(result) = read.recv().await else {
+                    return;
+                };
+                let _ = cx.update(|window, cx| match result {
+                    Ok(action) if git.read(cx).target.as_ref() == Some(&target) => {
+                        git_controls::confirm_at(git, target, action, confirmation, window, cx);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(kind = error.log_kind(), "discard preview failed");
+                        git.update(cx, |git, cx| {
+                            git.report_message(&target, error.to_string(), cx)
+                        });
+                    }
+                });
+            })
+            .detach();
+    }
+
     fn discard_group_button(
         &self,
         label: &str,
@@ -61,18 +95,15 @@ impl GitPanel {
             .on_click(cx.listener(move |this, _, window, cx| {
                 // The header behind would otherwise fold the group.
                 cx.stop_propagation();
-                git_controls::confirm_at(
-                    this.git.clone(),
+                this.confirm_discard(
                     target.clone(),
-                    Action::Discard {
-                        kind,
-                        paths: paths.clone(),
-                    },
+                    kind,
+                    paths.clone(),
                     git_controls::Confirmation {
                         title: tooltip,
                         description: description.clone(),
                         ok_text,
-                        risk: git_controls::Risk::Destructive,
+                        risk: git_controls::Risk::DestructiveAfterRead,
                     },
                     window,
                     cx,
@@ -210,7 +241,8 @@ impl GitPanel {
             )
             .into_any_element();
         }
-        let files: Rc<[FileChange]> = status.files.clone().into();
+        let status = status.clone();
+        let files = &status.files;
         let filter = self.filter.read(cx).value().to_lowercase();
         let mut rows = Vec::new();
         let groups: Vec<Vec<usize>> = GROUPS
@@ -230,7 +262,10 @@ impl GitPanel {
                             indices
                                 .iter()
                                 .copied()
-                                .filter(|index| files[*index].path.to_lowercase().contains(&filter))
+                                .filter(|index| {
+                                    filter.is_empty()
+                                        || files[*index].path.to_lowercase().contains(&filter)
+                                })
                                 .map(|index| (group, Some(index))),
                         );
                     }
@@ -241,20 +276,20 @@ impl GitPanel {
         if self.change_rows != rows {
             crate::ui::list_scroll::replace_rows(
                 &self.changes_list,
-                &row_keys(&self.change_rows, &self.change_files),
-                &row_keys(&rows, &files),
+                &row_keys(&self.change_rows, self.change_files()),
+                &row_keys(&rows, files),
             );
             self.change_rows.clone_from(&rows);
         }
         // The rows name files by position, so they are only ever read with this snapshot.
-        self.change_files = files.clone();
+        self.change_status = Some(status.clone());
         let selected = self
             .changes_focus
             .contains_focused(window, cx)
             .then(|| {
                 let selection = self.selected_change.as_ref();
                 keyboard::selected_row(
-                    &row_keys(&rows, &files),
+                    &row_keys(&rows, files),
                     selection.map(|(group, path)| (*group, path.as_str())),
                 )
             })
@@ -262,6 +297,7 @@ impl GitPanel {
         let view = cx.entity().downgrade();
         let changes = list(self.changes_list.clone(), move |index, window, cx| {
             view.update(cx, |this, cx| {
+                let files = &status.files;
                 let (group, file) = rows[index];
                 let (label, source) = &GROUPS[group];
                 if let Some(file) = file {

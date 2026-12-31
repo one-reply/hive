@@ -13,8 +13,7 @@ const WATCH_TEXT_LIMIT: usize = 1_024;
 pub(in crate::state::agents) struct Running {
     name: String,
     parent: EntityId,
-    command: String,
-    worktree: PathBuf,
+    session: Option<WeakEntity<TerminalSession>>,
     deadline: Instant,
     reply: Incoming,
 }
@@ -55,11 +54,10 @@ impl Agents {
         cx: &mut Context<Self>,
     ) {
         match self.open_command(from, &name, &line, tab, cx) {
-            Ok((parent, worktree)) => self.runs.push(Running {
+            Ok(parent) => self.runs.push(Running {
                 name,
                 parent,
-                command: line,
-                worktree,
+                session: None,
                 deadline: deadline(None, protocol::START_TIMEOUT),
                 reply: incoming,
             }),
@@ -74,7 +72,7 @@ impl Agents {
         line: &str,
         tab: bool,
         cx: &mut Context<Self>,
-    ) -> Result<(EntityId, PathBuf), ApiError> {
+    ) -> Result<EntityId, ApiError> {
         self.sender(from, cx)?;
         check_run(name, line, self.name_taken(name, cx))?;
         let caller = self
@@ -96,7 +94,7 @@ impl Agents {
             name: name.to_owned(),
             tab,
         }));
-        Ok((caller.id, caller.probe.worktree.clone()))
+        Ok(caller.id)
     }
 
     /// The workspace opened the pane of a `run`; `false` when no `run` waits for `name`.
@@ -109,24 +107,41 @@ impl Agents {
         let Some(index) = self.runs.iter().position(|run| run.name == name) else {
             return false;
         };
-        let run = self.runs.remove(index);
-        let answer = match session {
+        match session {
             Ok(session) => {
+                let run = &mut self.runs[index];
                 session.update(cx, |session, _| session.opener = Some(run.parent));
-                Ok(Response::Command {
-                    command: CommandInfo {
-                        id: session.entity_id().as_u64(),
-                        name: run.name,
-                        command: run.command,
-                        worktree: run.worktree,
-                        state: CommandState::Running,
-                    },
-                })
+                // Keep the name reserved until the PTY starts and watch registers it.
+                run.session = Some(session.downgrade());
             }
-            Err(error) => Err(ApiError::new(ErrorCode::Unavailable, error.clone())),
-        };
-        run.reply.reply(outcome(answer));
+            Err(error) => self
+                .runs
+                .remove(index)
+                .reply
+                .reply(Outcome::Error(ApiError::new(
+                    ErrorCode::Unavailable,
+                    error.clone(),
+                ))),
+        }
         true
+    }
+
+    fn run_result(&self, run: &Running, cx: &App) -> Option<Result<Response, ApiError>> {
+        let Some(session) = run.session.as_ref()?.upgrade() else {
+            return Some(Err(ApiError::new(
+                ErrorCode::AgentGone,
+                "The command's pane was closed",
+            )));
+        };
+        match &session.read(cx).status {
+            SessionStatus::Starting => None,
+            SessionStatus::Failed(error) => {
+                Some(Err(ApiError::new(ErrorCode::Unavailable, error.clone())))
+            }
+            SessionStatus::Ready(_) => self
+                .command_info(session.entity_id(), cx)
+                .map(|command| Ok(Response::Command { command })),
+        }
     }
 
     /// Every open command pane, in terminal order.
@@ -192,20 +207,32 @@ impl Agents {
 
     pub(super) fn settle_commands(&mut self, now: Instant, cx: &App) {
         for run in std::mem::take(&mut self.runs) {
-            if now < run.deadline {
+            if let Some(answer) = self.run_result(&run, cx) {
+                run.reply.reply(outcome(answer));
+            } else if now < run.deadline {
                 self.runs.push(run);
+            } else {
+                run.reply.reply(Outcome::Error(ApiError::new(
+                    ErrorCode::Timeout,
+                    format!("The pane of {} did not open in time", run.name),
+                )));
+            }
+        }
+        let mut snapshots = HashMap::new();
+        for watch in std::mem::take(&mut self.watches) {
+            if watch.reply.is_abandoned() {
                 continue;
             }
-            run.reply.reply(Outcome::Error(ApiError::new(
-                ErrorCode::Timeout,
-                format!("The pane of {} did not open in time", run.name),
-            )));
-        }
-        for watch in std::mem::take(&mut self.watches) {
             let info = self.command_info(watch.session, cx);
             let shown = |text: &str| {
-                self.live_terminal(watch.session, cx)
-                    .is_some_and(|terminal| terminal.last_lines(WATCH_LINES).contains(text))
+                snapshots
+                    .entry(watch.session)
+                    .or_insert_with(|| {
+                        self.live_terminal(watch.session, cx)
+                            .map(|terminal| terminal.last_lines(WATCH_LINES))
+                    })
+                    .as_ref()
+                    .is_some_and(|lines| lines.contains(text))
             };
             let verdict = settle_watch(
                 info.as_ref().map(|info| info.state),
@@ -300,102 +327,4 @@ fn settle_watch(state: Option<CommandState>, matched: bool, looking: bool, expir
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        CommandState, ErrorCode, WATCH_TEXT_LIMIT, Watch, check_run, check_watch, settle_watch,
-    };
-    use gpui_kit as gpui;
-
-    #[gpui::test]
-    fn a_command_pane_is_readable_but_never_an_agent_and_list_reports_its_exit(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use super::super::super::Agents;
-        use super::super::{Address, Host, Path, Response, TerminalSession};
-        use gpui_kit::AppContext as _;
-        use hive_core::terminal::{Terminal, TerminalSize};
-        use std::time::{Duration, Instant};
-
-        let agents = cx.new(|cx| Agents::new(None, cx));
-        let mut pane = |command: Option<&str>| {
-            let script = command.unwrap_or("sleep 30");
-            let process = Host::Local.command("/bin/sh", &["-c", script], None);
-            let terminal =
-                Terminal::spawn_command(process, None, TerminalSize::new(80, 24)).unwrap();
-            let session = cx.new(|_| {
-                let mut session = TerminalSession::for_test(terminal);
-                session.name = command.map(|_| "dev".into());
-                session.command = command.map(str::to_owned);
-                session
-            });
-            agents.update(cx, |agents, cx| {
-                let terminal = session.read(cx).terminal().unwrap();
-                agents.watch(&session, &Host::Local, None, Path::new("/repo"), terminal);
-            });
-            session
-        };
-        let caller = pane(None);
-        let dev = pane(Some("printf 'ready on 3000'; exit 3"));
-        let control = dev.read_with(cx, |session, _| session.terminal().unwrap().control());
-        assert!(control.wait_until(Instant::now() + Duration::from_secs(5)));
-        dev.update(cx, |session, _| session.exited = true);
-
-        agents.update(cx, |agents, cx| {
-            // The poll never looks for an agent in it, so nothing can type into it.
-            assert!(
-                agents
-                    .probes(cx)
-                    .iter()
-                    .all(|(id, _)| *id != dev.entity_id())
-            );
-            let target = Address::Name("dev".into());
-            assert!(matches!(
-                agents.read_terminal(&target, None, cx),
-                Ok(Response::Text { text }) if text.contains("ready on 3000")
-            ));
-            let from = Some(caller.entity_id().as_u64());
-            let sent = agents.send(from, &target, "hi", cx).err().unwrap().code;
-            assert_eq!(sent, ErrorCode::AgentGone);
-            assert!(agents.interrupt_now(&target, None, cx).is_err());
-            assert_eq!(agents.command_pane(&target, cx), Some(dev.entity_id()));
-            let listed = agents.commands(cx);
-            assert_eq!(listed.len(), 1);
-            assert_eq!(listed[0].command, "printf 'ready on 3000'; exit 3");
-            assert_eq!(listed[0].state, CommandState::Exited { code: Some(3) });
-            assert_eq!(
-                agents.command_pane(&Address::Terminal(caller.entity_id().as_u64()), cx),
-                None
-            );
-        });
-    }
-
-    #[test]
-    fn waiting_on_a_command_ends_with_its_exit_a_match_or_the_deadline() {
-        let running = Some(CommandState::Running);
-        let exited = Some(CommandState::Exited { code: Some(1) });
-        assert_eq!(settle_watch(running, false, false, false), Watch::Keep);
-        assert_eq!(settle_watch(running, false, true, false), Watch::Keep);
-        assert_eq!(settle_watch(running, true, true, false), Watch::Matched);
-        assert_eq!(settle_watch(running, false, true, true), Watch::Expired);
-        assert_eq!(settle_watch(exited, false, false, false), Watch::Exited);
-        assert_eq!(
-            settle_watch(exited, false, true, false),
-            Watch::ExitedWithout
-        );
-        assert_eq!(settle_watch(exited, true, true, true), Watch::Matched);
-        assert_eq!(settle_watch(None, true, true, false), Watch::Closed);
-    }
-
-    #[test]
-    fn a_run_needs_a_valid_free_name_and_a_command() {
-        assert!(check_run("dev", "npm run dev", false).is_ok());
-        let code = |name, line, taken| check_run(name, line, taken).unwrap_err().code;
-        assert_eq!(code("Dev", "npm run dev", false), ErrorCode::InvalidName);
-        assert_eq!(code("dev", "  ", false), ErrorCode::InvalidRequest);
-        assert_eq!(code("dev", "npm run dev", true), ErrorCode::NameTaken);
-        assert!(check_watch(None).is_ok() && check_watch(Some("ready")).is_ok());
-        for text in ["", "a\nb", &"x".repeat(WATCH_TEXT_LIMIT + 1)] {
-            assert!(check_watch(Some(text)).is_err(), "{text:?}");
-        }
-    }
-}
+mod tests;

@@ -36,6 +36,9 @@ pub struct Report {
     pub session: Option<String>,
     /// Explicit lifecycle status; unknown hook events have no effect.
     pub status: Option<AgentStatus>,
+    /// Claude's idle reminder, distinct from a question with the same status.
+    #[serde(default)]
+    pub idle_prompt: bool,
     /// The absolute path a finished Edit, Write, MultiEdit or NotebookEdit changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
@@ -45,6 +48,8 @@ pub struct Report {
 pub(crate) struct Event {
     pub(crate) session: Option<String>,
     pub(crate) status: Option<AgentStatus>,
+    #[serde(default)]
+    pub(crate) idle_prompt: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) path: Option<PathBuf>,
 }
@@ -55,6 +60,7 @@ impl Event {
             terminal,
             session: self.session,
             status: self.status,
+            idle_prompt: self.idle_prompt,
             path: self.path,
         }
     }
@@ -113,6 +119,8 @@ pub(crate) fn read_event(input: impl Read) -> io::Result<Event> {
 
 fn event(event: Input) -> Event {
     let path = edited_path(&event);
+    let idle_prompt =
+        event.hook_event_name == "Notification" && event.notification_type == "idle_prompt";
     let status = match event.hook_event_name.as_str() {
         "SessionStart" => Some(AgentStatus::Idle),
         "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" => Some(AgentStatus::Working),
@@ -122,9 +130,7 @@ fn event(event: Input) -> Event {
         "Notification" if event.notification_type == "permission_prompt" => {
             Some(AgentStatus::WaitingApproval)
         }
-        "Notification" if event.notification_type == "idle_prompt" => {
-            Some(AgentStatus::WaitingInput)
-        }
+        "Notification" if idle_prompt => Some(AgentStatus::WaitingInput),
         "Stop" => Some(AgentStatus::Done),
         "StopFailure" => Some(AgentStatus::Failed),
         "SessionEnd" => Some(AgentStatus::Idle),
@@ -134,6 +140,7 @@ fn event(event: Input) -> Event {
     Event {
         session,
         status,
+        idle_prompt,
         path,
     }
 }

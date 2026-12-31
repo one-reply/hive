@@ -24,6 +24,7 @@ pub(super) struct Screen {
     foreground: Option<rustix::process::Pid>,
     activity: Activity,
     reported: Option<AgentStatus>,
+    idle_prompt: bool,
     /// Reported turns since the PTY opened; never reset, so the Mac sees a turn that started
     /// and ended between two of its polls.
     turns: u32,
@@ -43,6 +44,7 @@ impl Screen {
             foreground: None,
             activity: Activity::default(),
             reported: None,
+            idle_prompt: false,
             turns: 0,
             conversation: None,
             attachment: Attachment::default(),
@@ -57,6 +59,7 @@ impl Screen {
             self.conversation = Some(session);
         }
         if let Some(status) = report.status {
+            self.idle_prompt = report.idle_prompt;
             record(&mut self.reported, &mut self.turns, Some(status));
         }
     }
@@ -65,6 +68,7 @@ impl Screen {
         (
             Signals {
                 reported: self.reported,
+                idle_prompt: self.idle_prompt,
                 streaming: self.activity.is_streaming(std::time::Instant::now()),
                 turns: self.turns,
             },
@@ -98,6 +102,7 @@ impl Mirror for Screen {
         self.scanner.feed(bytes, |signal| match signal {
             Signal::Report(state) => {
                 self.status = Some(state);
+                self.idle_prompt = false;
                 record(
                     &mut self.reported,
                     &mut self.turns,
@@ -121,6 +126,7 @@ impl Mirror for Screen {
             self.status = None;
             self.scanner = Scanner::default();
             self.reported = None;
+            self.idle_prompt = false;
             self.conversation = None;
             self.activity = Activity::default();
         }
@@ -222,8 +228,12 @@ mod tests {
         screen.foreground(Some(rustix::process::getpid()));
         screen.output(b"agent output");
         assert!(screen.observation().0.streaming);
+        let idle = br#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#;
+        screen.hook(hooks::read_event(idle.as_slice()).unwrap());
+        assert!(screen.observation().0.idle_prompt);
         let question = br#"{"session_id":"c0de-1234","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#;
         screen.hook(hooks::read_event(question.as_slice()).unwrap());
+        assert!(!screen.observation().0.idle_prompt);
         assert_eq!(
             screen.observation().0.reported,
             Some(AgentStatus::WaitingInput)

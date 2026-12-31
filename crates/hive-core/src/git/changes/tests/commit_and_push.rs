@@ -2,6 +2,7 @@ use super::*;
 
 fn commit_and_push(publish: bool) -> Action {
     Action::CommitAndPush {
+        branch: "main".into(),
         message: "feat: commit staged content".into(),
         remote: "origin".into(),
         publish,
@@ -138,6 +139,13 @@ fn verification_reads_actual_remote_without_pushing_or_losing_staged_work() {
     assert!(report.contains("1 staged files"));
     assert_eq!(remote.git(&["rev-parse", "main"]), published);
     assert!(report.contains("has not retried"));
+    repo.git(&["switch", "-c", "another"]);
+    let report = inspect();
+    assert!(report.contains("Branch: another"), "{report}");
+    assert!(
+        report.contains("Remote origin/refs/heads/main:"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -168,4 +176,55 @@ fn verification_of_an_interrupted_push_still_reports_when_the_remote_cannot_be_r
         "{report}"
     );
     assert!(report.contains("has not retried"), "{report}");
+}
+
+#[test]
+fn publish_refuses_a_branch_switched_after_confirmation() {
+    let (repo, remote) = published();
+    repo.git(&["switch", "-c", "work-a"]);
+    repo.write("details", "only A");
+    repo.git(&["add", "details"]);
+    assert_eq!(repo.git(&["branch", "--show-current"]), "work-a");
+    let action = Action::CommitAndPush {
+        branch: "work-a".into(),
+        message: "only A".into(),
+        remote: "origin".into(),
+        publish: true,
+    };
+    repo.git(&["switch", "-c", "work-b"]);
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    assert!(repo.action(action).is_err());
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(repo.git(&["show", ":details"]), "only A");
+    assert!(remote.git(&["branch", "--list", "work-*"]).is_empty());
+}
+
+#[test]
+fn a_switch_in_the_commit_hook_stops_both_push_and_sync() {
+    for action in [
+        commit_and_push(false),
+        Action::CommitAndSync {
+            branch: "main".into(),
+            message: "commit on main".into(),
+            remote: "origin".into(),
+        },
+    ] {
+        let (repo, remote) = published();
+        let original = remote.git(&["rev-parse", "main"]);
+        repo.git(&["branch", "other"]);
+        repo.git(&["push", "-u", "origin", "other"]);
+        repo.write("details", "only main");
+        repo.git(&["add", "details"]);
+        testing::hook(&repo.0, "post-commit", "git switch other");
+        let error = repo.action(action).unwrap_err();
+        assert!(
+            error.to_string().contains("Commit created locally on main"),
+            "{error}"
+        );
+        assert_eq!(repo.git(&["branch", "--show-current"]), "other");
+        assert_eq!(repo.git(&["show", "main:details"]), "only main");
+        for name in ["main", "other"] {
+            assert_eq!(remote.git(&["rev-parse", name]), original);
+        }
+    }
 }

@@ -367,6 +367,7 @@ impl CenterTabs {
         };
 
         Tab::new()
+            .hover_key(panel_id.as_u64())
             .aria_label(accessible_name)
             .when_some(
                 tab_icon::render(panel.view(), agents, working, window, cx),

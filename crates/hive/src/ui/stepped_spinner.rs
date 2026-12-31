@@ -35,12 +35,15 @@ fn step_rotation(step: u32) -> Radians {
 }
 
 /// The stepping clock of one view. The view builds its icons with [`Self::icon`] and calls
-/// [`Self::keep_ticking`] once at the end of every render.
+/// [`Self::keep_ticking`] once at the end of every render. A scrollable view can instead
+/// [`Self::track_visibility`] and call [`Self::keep_ticking_if_visible`] after prepaint.
 pub(crate) struct SteppedSpinner {
     /// Steps count from here, so every icon of the view turns in phase.
     epoch: Instant,
     /// The step of the icons built since the last `keep_ticking`; `None` when none were.
     shown: Cell<Option<u32>>,
+    /// A scrollable view can build icons outside its clip. Layout tells us which are visible.
+    visible: Rc<Cell<bool>>,
     /// Whether `tick` still waits for its step, so a render in between sets no second timer.
     waiting: Rc<Cell<bool>>,
     tick: Option<Task<()>>,
@@ -51,6 +54,7 @@ impl SteppedSpinner {
         Self {
             epoch: cx.background_executor().now(),
             shown: Cell::new(None),
+            visible: Rc::default(),
             waiting: Rc::new(Cell::new(false)),
             tick: None,
         }
@@ -70,6 +74,28 @@ impl SteppedSpinner {
             .unwrap_or_else(|| spinner_step(self.elapsed(cx)));
         self.shown.set(Some(step));
         icon.rotate(step_rotation(step))
+    }
+
+    /// Track the intersection with every ancestor's clip, including scroll and folded rows.
+    pub(crate) fn track_visibility(&self, icon: Icon) -> Div {
+        let visible = self.visible.clone();
+        div()
+            .child(icon)
+            .on_children_prepainted(move |children, window, _| {
+                if children.first().is_some_and(|bounds| {
+                    !bounds.intersect(&window.content_mask().bounds).is_empty()
+                }) {
+                    visible.set(true);
+                }
+            })
+    }
+
+    /// Called after the tracked icons have been laid out.
+    pub(crate) fn keep_ticking_if_visible<V: 'static>(&mut self, cx: &mut Context<V>) {
+        if !self.visible.replace(false) {
+            self.shown.set(None);
+        }
+        self.keep_ticking(cx);
     }
 
     /// Wakes the view at the next step while this render built an icon, and stops otherwise.

@@ -197,3 +197,87 @@ fn check_after_edit(cx: &mut TestAppContext, published: Published, edited: &str,
     });
     drop(fixture);
 }
+
+#[gpui::test]
+fn did_change_precedes_did_save_for_a_fast_local_save(cx: &mut TestAppContext) {
+    cx.update(gpui::init);
+    let dir = std::env::temp_dir().join(format!("hive-order-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let fixture = Fixture(fs::canonicalize(dir).unwrap());
+    let root = &fixture.0;
+    let path = root.join("a.ts");
+    fs::write(&path, "let a = 1;").unwrap();
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let store = cx.new(Store::with_held_recovery);
+        let request = OpenFile {
+            target: Target {
+                host: Host::Local,
+                project: root.clone(),
+                path: root.clone(),
+            },
+            path: "a.ts".into(),
+            position: None,
+            preview: false,
+            placement: Default::default(),
+        };
+        let document = cx.new(|cx| {
+            Document::new(
+                request,
+                None,
+                store,
+                WeakEntity::new_invalid(),
+                Default::default(),
+                window,
+                cx,
+            )
+        });
+        Harness(document)
+    });
+    cx.run_until_parked();
+    let doc = cx.read(|cx| host.read(cx).0.clone());
+    for include in [false, true] {
+        let outbox = cx.update(|_, cx| {
+            let (session, outbox) = super::unsent_tests::detached_session(root, 32, include, cx);
+            doc.update(cx, |d, cx| d.attach_language(session, cx));
+            outbox
+        });
+        assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+        let edit = |cx: &mut gpui::VisualTestContext, text: &str| {
+            cx.update(|window, cx| {
+                doc.update(cx, |d, cx| {
+                    d.replace_preserving_view(text.into(), window, cx)
+                });
+            });
+        };
+        let version = if include { "let a = 3;" } else { "let a = 2;" };
+        edit(cx, version);
+        let saved = cx.update(|window, cx| {
+            assert!(doc.read(cx).dirty);
+            doc.update(cx, |d, cx| d.save(None, window, cx))
+        });
+        if include {
+            edit(cx, "still typing");
+        }
+        cx.run_until_parked();
+        assert_eq!(saved.try_recv(), Ok(!include));
+        assert_eq!(fs::read_to_string(&path).unwrap(), version);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        let (method, change) = outbox.notification().unwrap();
+        assert_eq!(method, "textDocument/didChange");
+        assert_eq!(change["contentChanges"][0]["text"], version);
+        let (method, save) = outbox.notification().unwrap();
+        assert_eq!(method, "textDocument/didSave");
+        assert_eq!(
+            save.get("text").and_then(|v| v.as_str()),
+            include.then_some(version)
+        );
+        if include {
+            let (method, later) = outbox.notification().unwrap();
+            assert_eq!(method, "textDocument/didChange");
+            assert_eq!(later["contentChanges"][0]["text"], "still typing");
+            assert_eq!(cx.read(|cx| doc.read(cx).text(cx)), "still typing");
+        }
+        assert_eq!(outbox.take(), None);
+    }
+}

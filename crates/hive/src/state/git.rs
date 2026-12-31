@@ -1,5 +1,5 @@
 //! Active worktree source control. All Git IO runs off the foreground thread.
-use super::projects::Projects;
+use super::projects::{Projects, WorktreeRemoved};
 use super::worktree_memory::WorktreeMemory;
 use gpui_kit::*;
 use hive_core::git::{
@@ -108,7 +108,7 @@ enum Repository {
 pub(crate) struct Git {
     repository: Repository,
     pub target: Option<Target>,
-    pub status: Option<Status>,
+    pub status: Option<std::sync::Arc<Status>>,
     /// The unfinished operation of `target`, with branch/commit labels, as of the last refresh
     /// that looked for one.
     operation_context: Option<git::conflicts::OperationContext>,
@@ -186,6 +186,17 @@ impl Git {
 
     pub fn new(projects: Entity<Projects>, cx: &mut Context<Self>) -> Self {
         let observer = cx.observe(&projects, |this, _, cx| this.sync_target(cx));
+        let removals = cx.subscribe(&projects, |this, _, WorktreeRemoved { target, .. }, cx| {
+            this.stop_generation(target, cx);
+            this.review_views.forget(target);
+            this.drafts.remove(target);
+            this.review_notes.remove(target);
+            // The verification prompt is the only way to clear an interrupted write.
+            if !this.unverified.contains(target) {
+                this.failures.remove(target);
+            }
+            this.fetched.remove(target);
+        });
         Self {
             repository: Repository::Unknown,
             target: None,
@@ -227,7 +238,7 @@ impl Git {
             query_generation: 0,
             pending_refresh: None,
             refresh_generation: 0,
-            _subscriptions: vec![observer],
+            _subscriptions: vec![observer, removals],
             fetched: HashMap::new(),
             background_fetch: None,
             _poll: None,
@@ -517,7 +528,7 @@ impl Git {
                     };
                     let operation_context = if conflicts::inspects_operation(
                         force,
-                        previous.as_ref(),
+                        previous.as_deref(),
                         &status,
                         known_operation,
                     ) {
@@ -531,7 +542,12 @@ impl Git {
                     } else {
                         None
                     };
-                    Ok::<_, git::GitError>((status, metadata, operation_context))
+                    // Compare the large file lists here and share the old snapshot on an unchanged poll.
+                    let (status, changed) = match previous {
+                        Some(old) if *old == status => (old, false),
+                        _ => (status.into(), true),
+                    };
+                    Ok::<_, git::GitError>((status, changed, metadata, operation_context))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -540,7 +556,7 @@ impl Git {
                 }
                 this.loading = false;
                 match result {
-                    Ok((status, metadata, operation_context)) => {
+                    Ok((status, changed, metadata, operation_context)) => {
                         this.repository = Repository::Available;
                         let operation_changed = this.operation_context != operation_context;
                         this.operation_context = operation_context;
@@ -549,7 +565,6 @@ impl Git {
                             .status
                             .as_ref()
                             .is_some_and(|s| s.branch != status.branch);
-                        let changed = this.status.as_ref() != Some(&status);
                         this.status = Some(status);
                         if let Some((branches, base, remotes, upstream)) = metadata {
                             this.base = review::resolve_base(this.base.take(), base, &branches);
@@ -596,7 +611,7 @@ impl Git {
     }
 
     fn report(&mut self, target: &Target, error: git::GitError, cx: &mut Context<Self>) {
-        tracing::error!(path = ?target.path, %error, "source control failed");
+        tracing::error!(kind = error.log_kind(), "source control failed");
         self.report_message(target, error.to_string(), cx);
     }
 
@@ -681,6 +696,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn removal_stops_draft_generation_but_keeps_interrupted_write_guidance(
+        cx: &mut TestAppContext,
+    ) {
+        let (projects, git) = source_control(cx);
+        cx.run_until_parked();
+        let target = |path: &str| Target {
+            host: Host::Local,
+            project: "/unused".into(),
+            path: path.into(),
+        };
+        let writing = target("/unused/writing");
+        let generating = target("/unused/generating");
+        git.update(cx, |git, _| {
+            git.unverified.insert(writing.clone());
+            git.failures
+                .insert(writing.clone(), "Verify the push".into());
+            git.generations
+                .insert(generating.clone(), Default::default());
+            git.operations
+                .insert(generating.clone(), gpui::Task::ready(()));
+            git.drafts.insert(generating.clone(), "old draft".into());
+        });
+        projects.update(cx, |_, cx| {
+            for target in [writing.clone(), generating.clone()] {
+                cx.emit(super::WorktreeRemoved {
+                    target,
+                    last_owner: true,
+                });
+            }
+        });
+        git.read_with(cx, |git, _| {
+            assert!(git.is_busy_at(&writing));
+            assert_eq!(git.failures[&writing], "Verify the push");
+            assert!(!git.is_busy_at(&generating));
+            assert!(!git.generations.contains_key(&generating));
+            assert!(git.draft(&generating).is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn finished_worktrees_release_their_mutation_tasks(cx: &mut TestAppContext) {
         let (_, git) = source_control(cx);
         git.update(cx, |git, cx| {
@@ -710,7 +765,7 @@ mod tests {
             };
             git.target = Some(target.clone());
             git.repository = Repository::Available;
-            git.status = Some(Status::default());
+            git.status = Some(Status::default().into());
             git.error = Some("old failure".into());
             git.drafts.insert(target.clone(), "keep draft".into());
             git.pending_refresh = Some(true);
@@ -760,7 +815,7 @@ mod tests {
             git.target = Some(shown.clone());
             // Selected a moment ago: the status has not been read yet.
             assert_eq!(git.tracking(Some(&shown)), Tracking::Unknown);
-            git.status = Some(Status::default());
+            git.status = Some(Status::default().into());
             assert_eq!(
                 git.tracking(Some(&shown)),
                 Tracking::Status(&Status::default())
@@ -800,7 +855,7 @@ mod tests {
             assert_eq!(git.tracking(Some(&target)), Tracking::Unreadable);
 
             // A status read earlier outlives a later failure.
-            git.status = Some(Status::default());
+            git.status = Some(Status::default().into());
             assert_eq!(
                 git.tracking(Some(&target)),
                 Tracking::Status(&Status::default())

@@ -278,6 +278,7 @@ impl Agents {
             status: reported.or(sighted.map(|agent| agent.status)),
             exact: watched.is_some_and(Watched::has_report),
             queues_input: claude,
+            idle_prompt: claude && watched.is_some_and(|w| w.idle_prompt && !w.turn_open),
             awaiting_report: claude
                 && reported.is_none()
                 && self.hooks.is_some()
@@ -305,6 +306,9 @@ impl Agents {
     pub(super) fn settle_calls(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         for mut wait in std::mem::take(&mut self.waits) {
+            if wait.reply.is_abandoned() {
+                continue;
+            }
             let alive = self.live_session(wait.session, cx).is_some();
             let status = self.agent(wait.session).map(|agent| agent.status);
             let verdict = settle(
@@ -405,7 +409,7 @@ impl Agents {
                 ApiError::new(
                     error.code,
                     format!(
-                        "{name} started but did not take its first task: {} Send it with hive agent send {name}.",
+                        "{name} started but Hive could not submit its first task. {}",
                         error.message
                     ),
                 )
@@ -1113,9 +1117,11 @@ mod tests {
         let agents = cx.new(|cx| Agents::new(None, cx));
         let observation = |reported| Foreground {
             agent: Some(AgentKind::Codex),
+            agent_pid: None,
             conversation: None,
             signals: Some(Signals {
                 reported: Some(reported),
+                idle_prompt: false,
                 streaming: false,
                 turns: 1,
             }),

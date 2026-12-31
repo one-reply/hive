@@ -182,7 +182,7 @@ mod tests {
             vec![lane],
         )
         .unwrap();
-        library.runs.push(run);
+        library.runs.push(run.into());
         let frozen = library.runs.clone();
 
         assert_eq!(

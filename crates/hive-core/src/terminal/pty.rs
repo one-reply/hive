@@ -10,7 +10,7 @@ use polling::{Event, PollMode, Poller};
 use rustix::process::{self, Pid, Signal, WaitId, WaitIdOptions};
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -85,10 +85,26 @@ impl Read for StatusReader {
         keyboard_stack.filter(&mut buf[..read]);
         scanner.feed(&buf[..read], |signal| match signal {
             program_status::Signal::Report(state) => status.push(state),
-            program_status::Signal::Query => listener.write(program_status::QUERY_REPLY.to_vec()),
+            program_status::Signal::Query => listener.write(program_status::QUERY_REPLY),
             program_status::Signal::Notify => status.ring(),
         });
         Ok(read)
+    }
+}
+
+impl Write for StatusReader {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(buf)?;
+        self.listener
+            .input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
 }
 
@@ -153,7 +169,7 @@ impl ManagedPty {
 
 impl EventedReadWrite for ManagedPty {
     type Reader = StatusReader;
-    type Writer = File;
+    type Writer = StatusReader;
 
     unsafe fn register(
         &mut self,
@@ -203,8 +219,8 @@ impl EventedReadWrite for ManagedPty {
     fn reader(&mut self) -> &mut StatusReader {
         &mut self.reader
     }
-    fn writer(&mut self) -> &mut File {
-        &mut self.reader.file
+    fn writer(&mut self) -> &mut StatusReader {
+        &mut self.reader
     }
 }
 

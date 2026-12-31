@@ -11,6 +11,7 @@ pub(in crate::ui::workspace::pipelines) struct RunRow {
     pub(in crate::ui::workspace::pipelines) detail: String,
     pub(in crate::ui::workspace::pipelines) status: RunStatus,
     pub(in crate::ui::workspace::pipelines) finished: bool,
+    removal: Removal,
 }
 
 impl RunRow {
@@ -31,6 +32,7 @@ impl RunRow {
             detail,
             status,
             finished,
+            removal: Removal::for_run(run),
         }
     }
 }
@@ -120,9 +122,9 @@ pub(super) fn run_row(
     let color = status_color(row.status, cx.theme().background, cx);
     let id = row.id;
     let panel = cx.entity();
-    let (finished, task) = (row.finished, row.task.clone());
+    let (finished, removal) = (row.finished, row.removal);
     let menu = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-        run_menu(menu, &panel, id, finished, &task)
+        run_menu(menu, &panel, id, finished, removal)
     };
     let more = Button::new(("recent-run-menu", id))
         .cursor_pointer()
@@ -156,7 +158,7 @@ fn run_menu(
     panel: &Entity<PipelinePanel>,
     id: u64,
     finished: bool,
-    task: &str,
+    removal: Removal,
 ) -> PopupMenu {
     let panel = panel.clone();
     let menu = menu.item(
@@ -170,26 +172,88 @@ fn run_menu(
     if !finished {
         return menu;
     }
-    let task = task.to_owned();
-    menu.separator().item(
-        PopupMenuItem::new("Delete run…")
+    let item = move |action: Removal| {
+        PopupMenuItem::new(action.label())
             .icon(Lucide::Trash)
-            .on_click(move |_, window, cx| confirm_delete_run(id, &task, window, cx)),
-    )
+            .on_click(move |_, window, cx| confirm_delete_run(id, action, window, cx))
+    };
+    let menu = menu.separator().item(item(removal));
+    if removal == Removal::Forget {
+        menu.item(item(Removal::Host))
+    } else {
+        menu
+    }
 }
 
-fn confirm_delete_run(id: u64, task: &str, window: &mut Window, cx: &mut App) {
-    let title = format!("Delete “{}”?", run::task_title(task));
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Removal {
+    Record,
+    Evidence,
+    Forget,
+    Host,
+}
+
+impl Removal {
+    fn for_run(run: &Run) -> Self {
+        if !run.host().is_local() {
+            Self::Forget
+        } else if run.is_test() {
+            Self::Evidence
+        } else {
+            Self::Record
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Record | Self::Evidence => "Delete run…",
+            Self::Forget => "Remove from this Mac…",
+            Self::Host => "Delete on Mac and SSH host…",
+        }
+    }
+
+    fn description(self, host: &Host) -> String {
+        match self {
+            Self::Record => "This removes the run and its reports from Hive. Its worktrees, branches and changes stay on disk.".into(),
+            Self::Evidence => "This permanently deletes the run, its reports and its evidence folder, including screenshots and recordings.".into(),
+            Self::Forget => format!("This removes the local record only. The run, attachments and review snapshots stay on {host}."),
+            Self::Host => format!("This permanently deletes the run, attachments and review snapshots on {host} and removes the local record. Branches, worktrees and changes stay on disk."),
+        }
+    }
+}
+
+fn confirm_delete_run(id: u64, removal: Removal, window: &mut Window, cx: &mut App) {
+    let pipelines = AppState::get(cx).pipelines.clone();
+    let Ok(run) = pipelines.read(cx).run_snapshot(id, cx) else {
+        return;
+    };
+    let expected = run.clone();
+    let verb = if removal == Removal::Forget {
+        "Remove"
+    } else {
+        "Delete"
+    };
+    let title = format!("{verb} “{}”?", run::task_title(run.task()));
+    let detail = removal.description(run.host());
     window.open_alert_dialog(cx, move |alert, _, _| {
         let alert = alert
             .confirm()
             .title(title.clone())
-            .description(
-                "This removes the run and its reports from Hive. Its worktrees, branches and changes stay on disk.",
-            );
-        crate::ui::destructive::confirmation(alert, "Delete", move |window, cx| {
-            let pipelines = AppState::get(cx).pipelines.clone();
-            if let Err(error) = pipelines.update(cx, |p, cx| p.delete_run(id, cx)) {
+            .description(detail.clone());
+        let pipelines = pipelines.clone();
+        let expected = expected.clone();
+        crate::ui::destructive::confirmation(alert, verb, move |window, cx| {
+            let result = pipelines.update(cx, |p, cx| {
+                if p.run_snapshot(id, cx)? != &expected {
+                    return Err("The run changed. Review it before deleting.".into());
+                }
+                if removal == Removal::Host {
+                    p.delete_on_host(id, cx)
+                } else {
+                    p.delete_run(id, cx)
+                }
+            });
+            if let Err(error) = result {
                 window.push_notification(Notification::error(error), cx);
             }
             true
@@ -200,7 +264,30 @@ fn confirm_delete_run(id: u64, task: &str, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::run_detail;
+    use super::{Host, Removal, run_detail};
+
+    #[test]
+    fn removal_explains_which_evidence_will_be_deleted() {
+        let host = Host::Ssh {
+            target: "builder".into(),
+        };
+        assert!(
+            Removal::Evidence
+                .description(&Host::Local)
+                .contains("screenshots and recordings")
+        );
+        assert!(
+            Removal::Forget
+                .description(&host)
+                .contains("stay on builder")
+        );
+        assert!(
+            Removal::Host
+                .description(&host)
+                .contains("deletes the run, attachments and review snapshots on builder")
+        );
+        assert_ne!(Removal::Forget.label(), Removal::Host.label());
+    }
 
     #[test]
     fn a_run_row_lists_only_what_is_known_about_the_run() {

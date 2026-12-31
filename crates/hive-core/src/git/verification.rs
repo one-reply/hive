@@ -24,18 +24,12 @@ pub fn inspect(host: &Host, cwd: &Path, action: Option<&Action>) -> Result<Strin
     );
     let pushed = match action {
         Some(
-            Action::Push {
-                remote, publish, ..
-            }
-            | Action::CommitAndPush {
-                remote, publish, ..
-            },
-        ) => Some((remote, *publish)),
-        Some(
-            Action::Sync { remote }
-            | Action::CommitAndSync { remote, .. }
-            | Action::ForcePush { remote, .. },
-        ) => Some((remote, false)),
+            Action::Push { remote, branch, .. }
+            | Action::CommitAndPush { remote, branch, .. }
+            | Action::CommitAndSync { remote, branch, .. }
+            | Action::ForcePush { remote, branch, .. },
+        ) => Some((remote, Some(branch.as_str()))),
+        Some(Action::Sync { remote }) => Some((remote, None)),
         _ => None,
     };
     if let Some(operation) = conflicts::operation(host, cwd)? {
@@ -44,12 +38,12 @@ pub fn inspect(host: &Host, cwd: &Path, action: Option<&Action>) -> Result<Strin
             "\nA {} is unfinished: continue or abort it from the Git panel.",
             operation.command()
         ));
-    } else if let Some((remote, publish)) = pushed {
+    } else if let Some((remote, confirmed)) = pushed {
         // The remote is often unreachable for the very reason the push was interrupted. The
         // local facts above still settle the outcome, and the quarantine lifts only once this
         // report exists, so an unanswered remote is one line of it rather than a failure.
         report.push_str(
-            &remote_line(host, cwd, remote, publish, status.oid.as_deref()).unwrap_or_else(
+            &remote_line(host, cwd, remote, confirmed, status.oid.as_deref()).unwrap_or_else(
                 |error| {
                     format!(
                         "\nRemote {remote}: could not be read ({error}). Check the remote branch from the terminal before pushing again."
@@ -79,10 +73,18 @@ fn remote_line(
     host: &Host,
     cwd: &Path,
     remote: &str,
-    publish: bool,
+    confirmed: Option<&str>,
     head: Option<&str>,
 ) -> Result<String, GitError> {
-    let reference = changes::push_destination(host, cwd, remote, publish)?;
+    // Every confirmed push targets the same branch name, even if a hook or another
+    // checkout has since changed the upstream or the current branch.
+    let reference = match confirmed {
+        Some(branch) => {
+            changes::remote_exists(host, cwd, remote)?;
+            format!("refs/heads/{branch}")
+        }
+        None => changes::push_destination(host, cwd, remote, false)?,
+    };
     let state = match changes::remote_tip(host, cwd, remote, &reference)? {
         Some(oid) if Some(oid.as_str()) == head => "matches current HEAD".to_owned(),
         Some(oid) => format!("{oid} (different from HEAD)"),

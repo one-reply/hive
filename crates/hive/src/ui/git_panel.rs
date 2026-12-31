@@ -7,6 +7,7 @@ use crate::ui::text_field::TextField;
 use crate::{
     app::AppState,
     state::git::{Git, Section},
+    state::projects::{Projects, WorktreeRemoved},
     state::pull_requests::{PullRequestEvent, PullRequests},
     state::store::Store,
     state::worktree_memory::WorktreeMemory,
@@ -91,10 +92,10 @@ pub(crate) struct GitPanel {
     list_views: WorktreeMemory<ListView>,
     changes_list: ListState,
     /// The rows `changes_list` holds: a group, and for a file row its position in
-    /// `change_files`.
+    /// `change_status`.
     change_rows: Vec<(usize, Option<usize>)>,
     /// The status files `change_rows` was built from.
-    change_files: std::rc::Rc<[FileChange]>,
+    change_status: Option<std::sync::Arc<Status>>,
     /// Holds the keyboard for the Changes list.
     changes_focus: FocusHandle,
     /// The file the arrow keys stand on, drawn while the list has the focus.
@@ -114,6 +115,7 @@ impl GitPanel {
         let app = AppState::get(cx);
         Self::over(
             app.git.clone(),
+            app.projects.clone(),
             app.store.clone(),
             app.pull_requests.clone(),
             window,
@@ -125,6 +127,7 @@ impl GitPanel {
     /// through `pull_requests`.
     fn over(
         git: Entity<Git>,
+        projects: Entity<Projects>,
         store: Entity<Store>,
         pull_requests: Entity<PullRequests>,
         window: &mut Window,
@@ -166,10 +169,16 @@ impl GitPanel {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&projects, |this, _, WorktreeRemoved { target, .. }, _| {
+                this.list_views.forget(target);
+            }),
             cx.observe_in(&git, window, |this, _, window, cx| {
                 let state = this.git.read(cx);
                 if !state.loading {
                     this.manual_refresh = false;
+                }
+                if state.status.as_ref().is_none_or(|s| s.files.is_empty()) {
+                    this.clear_changes();
                 }
                 let target = state.target.clone();
                 let busy = state.is_busy();
@@ -233,7 +242,7 @@ impl GitPanel {
             list_views: WorktreeMemory::default(),
             changes_list: ListState::new(0, ListAlignment::Top, ROW_HEIGHT),
             change_rows: Vec::new(),
-            change_files: Default::default(),
+            change_status: None,
             changes_focus,
             selected_change: None,
             message_size: commit::MessageSize::default(),
@@ -259,13 +268,26 @@ impl GitPanel {
             .list_views
             .switch(self.draft_target.as_ref(), target, shown);
         // Another worktree's list starts at its top, even where it names the same files.
-        self.change_rows.clear();
-        self.change_files = Default::default();
+        self.clear_changes();
         self.collapsed = view.collapsed;
         if self.filter.read(cx).value().as_ref() != view.filter {
             self.filter
                 .update(cx, |filter, cx| filter.set_value(view.filter, window, cx));
         }
+    }
+
+    fn clear_changes(&mut self) {
+        if self.change_status.take().is_some() {
+            self.change_rows = Vec::new();
+            self.selected_change = None;
+            self.changes_list.reset(0);
+        }
+    }
+
+    fn change_files(&self) -> &[FileChange] {
+        self.change_status
+            .as_ref()
+            .map_or(&[], |status| &status.files)
     }
 
     fn active_filter(&self, git: &Git) -> Option<&Entity<InputState>> {
@@ -426,7 +448,7 @@ impl Render for GitPanel {
                     }),
             )
             .when(section == Section::Changes, |p| {
-                p.child(self.footer(status.as_ref(), busy, window, cx))
+                p.child(self.footer(status.as_deref(), busy, window, cx))
             })
     }
 }

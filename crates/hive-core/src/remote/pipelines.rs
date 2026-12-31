@@ -192,6 +192,10 @@ impl Decision {
 pub(super) enum Operation {
     Start(Box<Submission>),
     Inspect(u64),
+    Delete {
+        id: u64,
+        revision: u64,
+    },
     Models(crate::agent::AgentKind),
     Decide {
         id: u64,
@@ -216,13 +220,17 @@ pub(super) enum Operation {
 
 impl Operation {
     pub(super) fn mutation(&self) -> bool {
-        matches!(self, Self::Start(_) | Self::Decide { .. })
+        matches!(
+            self,
+            Self::Start(_) | Self::Decide { .. } | Self::Delete { .. }
+        )
     }
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum Reply {
     State(Box<Snapshot>),
+    Deleted(u64),
     Files(Vec<crate::pipeline::workspace::ReviewRepo>),
     Models(Vec<String>),
     Published(crate::git::pull_request::PublishedBranch),
@@ -272,6 +280,30 @@ pub fn start(
 /// Fetch the server's latest checkpoint after disconnect or restart.
 pub fn inspect(host: &Host, id: u64, cancel: &Cancellation) -> Result<Snapshot, super::Error> {
     state(host, Operation::Inspect(id), cancel)
+}
+
+/// Delete a confirmed, finished checkpoint on its host. The revision is read afresh
+/// because the desktop does not persist the server's revision across restarts.
+pub fn delete(mut expected: Run, cancel: &Cancellation) -> Result<(), super::Error> {
+    let id = expected.id();
+    let mut current = inspect(expected.host(), id, cancel)?;
+    current.run.compact_finished();
+    expected.compact_finished();
+    if current.run != expected {
+        return Err(super::Error::Connection(
+            "The SSH run changed. Refresh before deleting it.".into(),
+        ));
+    }
+    let operation = Operation::Delete {
+        id,
+        revision: current.revision,
+    };
+    match call(expected.host(), operation, cancel)? {
+        Reply::Deleted(deleted) if deleted == id => Ok(()),
+        _ => Err(super::Error::Protocol(
+            "expected confirmation of this run's deletion".into(),
+        )),
+    }
 }
 /// Apply a single human action to the revision that was shown.
 pub fn decide(

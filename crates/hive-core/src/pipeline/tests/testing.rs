@@ -557,3 +557,20 @@ fn the_reporter_reads_the_round_so_far_and_reports_only_where_it_wrote_the_list(
     run.test_again().unwrap();
     assert!(run.bug_report().is_none());
 }
+
+#[test]
+fn a_relocated_profile_rejects_another_profiles_test_folder() {
+    let mut run = test_run();
+    run.cancel().unwrap();
+    assert!(run.valid_snapshot());
+    let canonical = run.test_folder().unwrap().to_path_buf();
+    let other_profile = std::env::temp_dir().join("previous-profile");
+    let previous = other_profile
+        .join("pipeline-runs")
+        .join(run.id().to_string());
+    assert_ne!(canonical, previous);
+    run.lanes[0].project = previous.clone();
+    run.lanes[0].worktree = previous;
+    let loaded: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+    assert!(!loaded.valid_snapshot());
+}

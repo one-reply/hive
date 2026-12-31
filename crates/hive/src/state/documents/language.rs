@@ -38,7 +38,12 @@ struct Synced {
 /// keep a closed document open, or never check a saved one.
 enum Unsent {
     Close(Uri),
-    Save(Uri, Option<String>),
+    Save {
+        uri: Uri,
+        path: PathBuf,
+        text: Rope,
+        include: bool,
+    },
 }
 
 /// What language tools are doing for one document, or why they are not running.
@@ -132,7 +137,7 @@ impl LanguageSession {
             .map(|_| self.client.clone())
     }
 
-    fn saved(&mut self, uri: Uri, text: Option<String>, cx: &mut Context<Self>) {
+    fn saved(&mut self, uri: Uri, path: &std::path::Path, text: &Rope, cx: &mut Context<Self>) {
         let save = self
             .capabilities
             .as_ref()
@@ -148,33 +153,63 @@ impl LanguageSession {
             }
             _ => return,
         };
-        self.unsent
-            .push_back(Unsent::Save(uri, if include { text } else { None }));
+        self.unsent.push_back(Unsent::Save {
+            uri,
+            path: path.into(),
+            text: text.clone(),
+            include,
+        });
         self.send_unsent(cx);
     }
 
     /// Sends what a full queue refused earlier, oldest first; stops at the first refusal.
     fn flush_unsent(&mut self) -> Result<(), language_service::Error> {
-        while let Some(unsent) = self.unsent.front() {
-            match unsent {
-                Unsent::Close(uri) => {
+        while let Some(unsent) = self.unsent.pop_front() {
+            if let Err(error) = self.send_notification(&unsent) {
+                self.unsent.push_front(unsent);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn send_notification(&mut self, unsent: &Unsent) -> Result<(), language_service::Error> {
+        match unsent {
+            Unsent::Close(uri) => {
+                if self.documents.contains_key(uri) {
                     self.client
                         .notify::<DidCloseTextDocument>(DidCloseTextDocumentParams {
                             text_document: TextDocumentIdentifier { uri: uri.clone() },
-                        })
+                        })?;
+                    self.documents.remove(uri);
+                    self.diagnostics.remove(uri.as_str());
                 }
-                Unsent::Save(uri, text) => self
-                    .client
+                Ok(())
+            }
+            Unsent::Save {
+                uri,
+                path,
+                text,
+                include,
+            } => {
+                // A fast save can beat the edit debounce. If didSave is refused,
+                // the next attempt recognizes the text it already synchronized.
+                if synchronizes_buffers(
+                    self.capabilities
+                        .as_ref()
+                        .and_then(|c| c.text_document_sync.as_ref()),
+                ) {
+                    self.sync_text(uri.clone(), path, text)?;
+                }
+                self.client
                     .notify::<lsp_types::notification::DidSaveTextDocument>(
                         DidSaveTextDocumentParams {
                             text_document: TextDocumentIdentifier { uri: uri.clone() },
-                            text: text.clone(),
+                            text: include.then(|| text.to_string()),
                         },
-                    ),
-            }?;
-            self.unsent.pop_front();
+                    )
+            }
         }
-        Ok(())
     }
 
     /// A busy server gets the rest after [`RESYNC_DELAY`]; a stopped one needs none of it,
@@ -323,9 +358,19 @@ impl LanguageSession {
         }
         // A document closed and opened again must reach the server in that order.
         self.flush_unsent()?;
+        self.sync_text(uri, path, text)?;
+        Ok(self.client.clone())
+    }
+
+    fn sync_text(
+        &mut self,
+        uri: Uri,
+        path: &std::path::Path,
+        text: &Rope,
+    ) -> Result<(), language_service::Error> {
         let previous = self.documents.get(&uri);
         if previous.is_some_and(|previous| previous.text == *text) {
-            return Ok(self.client.clone());
+            return Ok(());
         }
         let version =
             self.last_version
@@ -368,15 +413,13 @@ impl LanguageSession {
             },
         );
         self.last_version = version;
-        Ok(self.client.clone())
+        Ok(())
     }
 
     pub(super) fn close(&mut self, uri: &Uri, cx: &mut Context<Self>) {
         self.diagnostics.remove(uri.as_str());
-        if self.documents.remove(uri).is_some() {
-            self.unsent.push_back(Unsent::Close(uri.clone()));
-            self.send_unsent(cx);
-        }
+        self.unsent.push_back(Unsent::Close(uri.clone()));
+        self.send_unsent(cx);
     }
 }
 
@@ -465,12 +508,15 @@ impl Document {
         )
     }
 
-    pub(super) fn language_saved(&self, cx: &mut App) {
+    pub(super) fn language_saved(&mut self, text: &Rope, cx: &mut Context<Self>) {
         if let Some(session) = &self.language
             && let Some(uri) = position::uri(&self.target.path.join(&self.path))
         {
-            let text = self.base.as_ref().map(hive_core::files::Snapshot::text);
-            session.update(cx, |session, cx| session.saved(uri, text, cx));
+            session.update(cx, |session, cx| session.saved(uri, &self.path, text, cx));
+            if self.dirty {
+                // Typing may already have reached the server during a slow write.
+                self.sync_language(cx);
+            }
         }
     }
 

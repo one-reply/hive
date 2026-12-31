@@ -37,7 +37,7 @@ impl Agents {
             .collect();
         for id in stuck {
             // Still block delivery, but leave the timestamp for a real hook or OSC report.
-            self.record_status(id, Some(AgentStatus::WaitingApproval), None, cx);
+            self.record_status(id, Some(AgentStatus::WaitingApproval), None, false, cx);
         }
     }
 }

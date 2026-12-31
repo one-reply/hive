@@ -165,6 +165,7 @@ def exercise(exe, recipe, tmp):
             drain()
             gate=snapshot()
             assert gate["run"]["phase"]=="approve_plan",gate
+            assert "Err" in raw({"Delete": {"id":RUN, "revision":gate["revision"]}})
             decide(gate,"ApproveCurrent")
             stale=raw({"Decide":{"id":RUN,"revision":gate["revision"],"decision":"ApproveCurrent"}})
             assert "Err" in stale,stale
@@ -283,6 +284,15 @@ def exercise(exe, recipe, tmp):
             published = decide(state, publish)
             assert "https://github.com/fixture/repo/pull/17" in json.dumps(published["run"]), published
             assert decide(state, publish)["revision"] == published["revision"]
+            drain()
+            assert "Err" in raw({"Delete": {"id": RUN, "revision": gate["revision"]}})
+            assert path.exists()
+            revision = snapshot()["revision"]
+            assert op({"Delete": {"id": RUN, "revision": revision}}) == {"Deleted": RUN}
+            assert not path.parent.exists()
+            for lane in published["run"]["lanes"]:
+                assert (Path(lane["worktree"]) / "result.txt").is_file()
+                assert not git("-C", lane["project"], "for-each-ref", f"refs/hive/pipelines/{RUN}/")
         except BaseException:
             record=fixture/".hive"/"pipelines"/str(RUN)/"run.json"
             if record.exists():

@@ -23,6 +23,7 @@ fn missing_local_tools_notify_once_for_due_cards_and_leave_remote_and_fresh_card
     let state = cx.new(|_| PullRequests {
         cards: cards.into(),
         _poll: Task::ready(()),
+        _subscriptions: vec![],
         refresh_generations: Default::default(),
         retry: Default::default(),
         drafts: Default::default(),

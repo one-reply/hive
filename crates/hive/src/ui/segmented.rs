@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::motion::{Interpolate, Transition, transition};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{
@@ -70,11 +71,24 @@ struct Track {
     raw: Vec<Bounds<Pixels>>,
     /// Each segment's bounds relative to the first segment.
     segments: Vec<Bounds<Pixels>>,
-    chosen: Option<usize>,
-    /// The segment the backdrop slides away from.
-    previous: Option<usize>,
-    /// Counts the moves, so each one starts its own animation.
-    moves: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Backdrop {
+    bounds: Bounds<Pixels>,
+    tint: Option<Hsla>,
+}
+
+impl Interpolate for Backdrop {
+    fn interpolate(&self, target: &Self, progress: f32) -> Self {
+        Self {
+            bounds: self.bounds.interpolate(&target.bounds, progress),
+            tint: match (self.tint, target.tint) {
+                (Some(from), Some(to)) => Some(to.mix_oklab(from, progress)),
+                _ => target.tint,
+            },
+        }
+    }
 }
 
 fn segment_track(cx: &App) -> Div {
@@ -173,61 +187,40 @@ fn track<T: Copy + PartialEq + 'static>(
     let state = window.use_keyed_state(SharedString::from(format!("{id}-track")), cx, |_, _| {
         Track::default()
     });
-    let (laid_out, previous, moves) = state.update(cx, |track, _| {
+    let target = state.update(cx, |track, _| {
         track.raw.resize(count, Bounds::default());
-        if track.chosen != chosen {
-            track.previous = track.chosen;
-            track.chosen = chosen;
-            track.moves += 1;
-        }
-        (track.segments.clone(), track.previous, track.moves)
+        let index = chosen?;
+        Some(Backdrop {
+            bounds: *track.segments.get(index)?,
+            tint: choices[index].tint,
+        })
     });
-    let tints: Vec<_> = choices.iter().map(|segment| segment.tint).collect();
-    let target = chosen.and_then(|ix| laid_out.get(ix).copied());
-    let theme = cx.theme();
-    let mut backdrop = target.map(|to| {
-        let from = previous
-            .and_then(|ix| laid_out.get(ix).copied())
-            .unwrap_or(to);
-        let tint_of = |ix: Option<usize>| ix.and_then(|ix| tints.get(ix).copied().flatten());
-        let to_tint = tint_of(chosen);
-        let from_tint = tint_of(previous).or(to_tint);
-        let background = theme.button_hover;
-        let paint = move |backdrop: Div, t: f32| {
-            let at = slide(from, to, t);
-            let (fill, edge) = match (from_tint, to_tint) {
-                (Some(from), Some(to)) => {
-                    // The factor weighs the receiver: `to` grows as the slide ends.
-                    let tint = to.mix_oklab(from, t);
-                    (
-                        tint.opacity(SOFT_IDLE_OPACITY),
-                        Some(tint.opacity(SOFT_BORDER_OPACITY)),
-                    )
-                }
-                _ => (background, None),
-            };
-            backdrop
-                .left(at.origin.x)
-                .top(at.origin.y)
-                .w(at.size.width)
-                .h(at.size.height)
-                .bg(fill)
-                .when_some(edge, |backdrop, color| {
-                    backdrop.border_1().border_color(color)
-                })
-        };
-        let backdrop = div().absolute().rounded(SEGMENT_RADIUS);
-        // Mounting the control has no previous selection to animate away from.
-        if previous.is_none() {
-            return paint(backdrop, 1.).into_any_element();
-        }
-        backdrop
-            .with_animation(
-                SharedString::from(format!("{id}-backdrop-{moves}")),
-                Animation::new(SLIDE).with_easing(ease_out_quint()),
-                paint,
-            )
-            .into_any_element()
+    let mut backdrop = target.map(|target| {
+        // Keep one motion channel across clicks so a reversal starts at the displayed bounds.
+        let current = transition(
+            (id.clone(), "backdrop"),
+            target,
+            Transition::new(SLIDE).ease(ease_out_quint()),
+            window,
+            cx,
+        );
+        let at = current.bounds;
+        let fill = current.tint.map_or(cx.theme().button_hover, |tint| {
+            tint.opacity(SOFT_IDLE_OPACITY)
+        });
+        div()
+            .absolute()
+            .rounded(SEGMENT_RADIUS)
+            .left(at.origin.x)
+            .top(at.origin.y)
+            .w(at.size.width)
+            .h(at.size.height)
+            .bg(fill)
+            .when_some(current.tint, |backdrop, tint| {
+                backdrop
+                    .border_1()
+                    .border_color(tint.opacity(SOFT_BORDER_OPACITY))
+            })
     });
     let view = window.current_view();
     let segments: Vec<_> = choices
@@ -330,21 +323,6 @@ fn segment_bounds(children: &[Bounds<Pixels>]) -> Vec<Bounds<Pixels>> {
         .collect()
 }
 
-/// The backdrop `t` of the way from one segment to another.
-fn slide(from: Bounds<Pixels>, to: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
-    let mix = |a: Pixels, b: Pixels| a + (b - a) * t;
-    Bounds::new(
-        point(
-            mix(from.origin.x, to.origin.x),
-            mix(from.origin.y, to.origin.y),
-        ),
-        size(
-            mix(from.size.width, to.size.width),
-            mix(from.size.height, to.size.height),
-        ),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::segmented;
@@ -425,9 +403,18 @@ mod tests {
         use gpui_kit::{Bounds, point, size};
         let a = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(24.)));
         let b = Bounds::new(point(px(102.), px(0.)), size(px(60.), px(24.)));
-        assert_eq!(super::slide(a, b, 0.), a);
-        assert_eq!(super::slide(a, b, 1.), b);
-        let half = super::slide(a, b, 0.5);
+        use super::{Backdrop, Interpolate};
+        let from = Backdrop {
+            bounds: a,
+            tint: None,
+        };
+        let to = Backdrop {
+            bounds: b,
+            tint: None,
+        };
+        assert_eq!(from.interpolate(&to, 0.).bounds, a);
+        assert_eq!(from.interpolate(&to, 1.).bounds, b);
+        let half = from.interpolate(&to, 0.5).bounds;
         assert_eq!(half.origin.x, px(51.));
         assert_eq!(half.size.width, px(80.));
     }

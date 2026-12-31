@@ -24,7 +24,7 @@ The window's focused-input registry holds a weak reference so that closing the l
 
 `src/root.rs` restores keyboard focus after a dialog closes only if the window still has no focus. Applying a replacement can focus a file preview while the confirmation fades out. Returning focus to the hidden Replace field then broke Save and Find File. `crates/hive/tests/editor_widget.rs` checks the preview, normal focus restoration, reduced motion and nested dialogs.
 
-Plain dock and inspector tabs use a rounded active fill and the list hover color. They no longer need adjoining borders or the first-tab prefix exception in `src/dock/tab_panel.rs`. Diff rows use the palette’s added and removed backgrounds. The hunk header leaves room for its staging controls.
+Plain dock and inspector tabs use a rounded active fill and the list hover color. They no longer need adjoining borders or the first-tab prefix exception in `src/dock/tab_panel.rs`. `Tab::hover_key` lets the dock identify each panel so a new tab in the same slot starts with a fresh hover state. Selected and disabled tabs skip hover animation. Diff rows use the palette’s added and removed backgrounds. The hunk header leaves room for its staging controls.
 
 Neutral buttons, text fields and selects share the `button.background` fill and `radius_lg`. The defaults in `src/theme/schema.rs` tint the surface underneath, so fields remain visible on cards and sidebars. In `src/input/input.rs` and `src/select.rs`, the transparent edge reserves space for focus. In `src/button/button.rs`, only explicit outlines get a border. The inner row respects the caller’s alignment and only the dropdown caret moves to the trailing edge. Hive checks the rendered fields together in `ui/workspace/pipelines/tests.rs`.
 
