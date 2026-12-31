@@ -210,11 +210,14 @@ impl Recipe {
         Ok(())
     }
 
-    /// A model identifier only makes sense for the provider that issued it.
+    /// Switching providers drops the old model. Selecting OpenAI defaults to Luna.
     pub fn set_provider(&mut self, provider: Option<Provider>) {
         if self.provider != provider {
             self.provider = provider;
             self.formatting_model = None;
+        }
+        if provider == Some(Provider::OpenAi) && !self.is_configured() {
+            self.formatting_model = Some("gpt-6-luna".into());
         }
     }
 
@@ -334,6 +337,21 @@ mod tests {
     }
 
     #[test]
+    fn selecting_openai_defaults_to_luna_but_keeps_a_manual_choice() {
+        let mut recipe = configured();
+        recipe.set_provider(Some(Provider::OpenAi));
+        assert_eq!(recipe.model(), Some("gpt-6-luna"));
+        assert!(recipe.is_configured());
+        assert!(!recipe.formatting_enabled());
+
+        recipe.set_model(Some("custom".into()));
+        recipe.set_provider(Some(Provider::OpenAi));
+        assert_eq!(recipe.model(), Some("custom"));
+        recipe.set_provider(Some(Provider::Anthropic));
+        assert_eq!(recipe.model(), None);
+    }
+
+    #[test]
     fn formatting_is_opt_in_even_with_a_saved_text_model() {
         for provider in Provider::ALL {
             let mut recipe = Recipe::default();
@@ -426,12 +444,15 @@ mod tests {
     #[test]
     fn old_audio_settings_keep_custom_text_but_never_enable_formatting() {
         let saved = r#"{"provider":"open-ai","model":"gpt-transcribe","languages":["Ukrainian","English"],"vocabulary":["GPUI"],"prompt":"Mine."}"#;
-        let recipe: Recipe = serde_json::from_str(saved).unwrap();
+        let mut recipe: Recipe = serde_json::from_str(saved).unwrap();
         assert_eq!(recipe.language(), Language::Auto);
         assert_eq!(recipe.vocabulary(), ["GPUI"]);
         assert_eq!(recipe.prompt(), "Mine.");
         assert_eq!(recipe.provider(), Some(Provider::OpenAi));
         assert_eq!(recipe.model(), None);
+        assert!(!recipe.formatting_enabled());
+        recipe.set_provider(Some(Provider::OpenAi));
+        assert_eq!(recipe.model(), Some("gpt-6-luna"));
         assert!(!recipe.formatting_enabled());
     }
 
