@@ -12,6 +12,12 @@ mod recording;
 pub use global::{Global, Key as GlobalKey};
 pub use prompt::DEFAULT_PROMPT;
 
+/// Editable spelling hints shared by local recognition and AI formatting.
+pub const DEFAULT_VOCABULARY: &str = "Hive, GPUI, Rust, Cargo, Claude Code, Codex, ChatGPT, OpenAI, GitHub, GitLab, pull request, \
+merge request, commit, push, rebase, worktree, code review, frontend, backend, TypeScript, JavaScript, React, \
+React Native, Next.js, Expo, Node.js, MongoDB, PostgreSQL, Redis, Docker, Kubernetes, Sentry, Grafana, Figma, \
+API, UI, UX, CLI, MCP, SDK, macOS, iOS, Android, Omna";
+
 /// Longest recording the app takes before it stops by itself.
 pub const MAX_RECORDING: Duration = Duration::from_secs(300);
 /// Five minutes of 16 kHz mono 16-bit WAV is under 10 MiB, plus header padding.
@@ -97,16 +103,17 @@ impl From<Saved> for Recipe {
             [] => saved.language.unwrap_or_default(),
             _ => Language::Auto,
         };
+        let had_stock_prompt = prompt::PREVIOUS_DEFAULT_PROMPTS.contains(&saved.prompt.as_str());
         Self {
             language,
-            vocabulary: saved_vocabulary(&saved.vocabulary),
+            vocabulary: saved_vocabulary(&saved.vocabulary, had_stock_prompt),
             formatting_enabled: saved.formatting_enabled,
             provider: saved.provider,
             // Keep the text model separate from the audio model read by older versions.
             formatting_model: saved.formatting_model.filter(|_| saved.provider.is_some()),
             prompt: if saved.prompt.trim().is_empty()
                 || saved.prompt.len() > PROMPT_LIMIT
-                || prompt::PREVIOUS_DEFAULT_PROMPTS.contains(&saved.prompt.as_str())
+                || had_stock_prompt
             {
                 DEFAULT_PROMPT.to_owned()
             } else {
@@ -123,7 +130,11 @@ impl Default for Recipe {
 }
 
 /// The saved terms that are strings, held to the same rules as terms the user types.
-fn saved_vocabulary(saved: &serde_json::Value) -> Vec<String> {
+fn saved_vocabulary(saved: &serde_json::Value, had_stock_prompt: bool) -> Vec<String> {
+    // Older versions saved [] by default. Keep a deliberate clear after upgrading.
+    if saved.is_null() || (had_stock_prompt && saved.as_array().is_some_and(Vec::is_empty)) {
+        return parse_vocabulary(DEFAULT_VOCABULARY).expect("built-in vocabulary fits the limit");
+    }
     let Some(terms) = saved.as_array() else {
         return Vec::new();
     };
@@ -450,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn default_instructions_include_the_prompt_and_all_spelling_hints() {
+        let defaults = Recipe::default();
+        let instructions = defaults.instructions();
+        assert!(instructions.contains(DEFAULT_PROMPT));
+        assert_eq!(defaults.vocabulary().len(), 44);
+        assert!(instructions.ends_with(DEFAULT_VOCABULARY));
+    }
+
+    #[test]
+    fn only_a_previous_stock_prompt_upgrades_an_empty_vocabulary() {
+        let mut saved = serde_json::json!({
+            "prompt": PREVIOUS_DEFAULT_PROMPTS[0],
+            "vocabulary": [],
+        });
+        assert_eq!(
+            serde_json::from_value::<Recipe>(saved.clone()).unwrap(),
+            Recipe::default()
+        );
+        saved["vocabulary"] = serde_json::json!(["My project"]);
+        let upgraded: Recipe = serde_json::from_value(saved).unwrap();
+        assert_eq!(upgraded.prompt(), DEFAULT_PROMPT);
+        assert_eq!(upgraded.vocabulary(), ["My project"]);
+        let custom: Recipe = serde_json::from_str(r#"{"prompt":"Mine.","vocabulary":[]}"#).unwrap();
+        assert!(custom.vocabulary().is_empty());
+    }
+
+    #[test]
     fn vocabulary_is_split_on_commas_and_lines_trimmed_and_kept_once() {
         let mut recipe = configured();
         recipe
@@ -464,6 +502,8 @@ mod tests {
         assert_eq!(serde_json::from_value::<Recipe>(saved).unwrap(), recipe);
         recipe.set_vocabulary(" \n, ").unwrap();
         assert!(recipe.vocabulary().is_empty());
+        let saved = serde_json::to_value(&recipe).unwrap();
+        assert_eq!(serde_json::from_value::<Recipe>(saved).unwrap(), recipe);
     }
 
     #[test]
