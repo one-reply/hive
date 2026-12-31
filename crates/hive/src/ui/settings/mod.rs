@@ -40,6 +40,7 @@ use shortcuts::ShortcutsPage;
 actions!(hive, [OpenSettings]);
 
 const TITLE_BAR_HEIGHT: Pixels = px(48.);
+const TITLE_CONTENT_HEIGHT: Pixels = px(44.);
 const WINDOW_WIDTH: Pixels = px(1000.);
 const WINDOW_HEIGHT: Pixels = px(700.);
 const WINDOW_MIN_WIDTH: Pixels = px(640.);
@@ -125,7 +126,7 @@ fn open_at(target: Target, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("Settings".into()),
-            traffic_light_position: Some(traffic_light_position(TITLE_BAR_HEIGHT)),
+            traffic_light_position: Some(traffic_light_position(TITLE_CONTENT_HEIGHT)),
             ..TitleBar::title_bar_options()
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -462,6 +463,7 @@ impl Render for SettingsWindow {
                 div().absolute().top_0().left_0().right_0().occlude().child(
                     TitleBar::new()
                         .h(TITLE_BAR_HEIGHT)
+                        .pb(TITLE_BAR_HEIGHT - TITLE_CONTENT_HEIGHT)
                         .bg(theme.transparent)
                         .border_color(theme.transparent)
                         .child(
