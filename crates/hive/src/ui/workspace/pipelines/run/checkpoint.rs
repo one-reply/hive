@@ -201,7 +201,7 @@ impl RunView {
                         Self::ask_reason(
                             "Continue without the independent test",
                             "Its criterion will need other evidence at acceptance.".into(),
-                            "Why can this run continue without it?",
+                            reason::Details::Required("Why can this run continue without it?"),
                             w,
                             cx,
                             Decision::SkipRegression,

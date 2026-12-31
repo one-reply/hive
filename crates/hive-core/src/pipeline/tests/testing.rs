@@ -73,6 +73,13 @@ fn at_results() -> Run {
 }
 
 #[test]
+fn a_test_plan_can_cover_more_than_seven_scenarios() {
+    let mut run = test_run();
+    report(&mut run, scenarios("A\nB\nC\nD\nE\nF\nG\nH"));
+    assert_eq!(run.criteria().count(), 8);
+}
+
+#[test]
 fn an_approved_test_plan_goes_straight_to_testing() {
     let mut run = test_run();
     assert_eq!(run.lanes().len(), 1);

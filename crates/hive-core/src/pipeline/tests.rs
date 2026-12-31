@@ -1,6 +1,7 @@
 use super::*;
 
 mod code_review;
+mod criteria;
 mod gate;
 mod groups;
 mod testing;
@@ -1094,6 +1095,10 @@ fn acceptance_distinguishes_claims_named_tests_and_human_decisions_on_the_same_r
         CriterionDecision::Exception("Deferred native QA".into()),
     )
     .unwrap();
+    assert_eq!(
+        run.criterion_source(0, "Restore draft").to_string(),
+        "Accepted exception · Deferred native QA"
+    );
     assert!(run.can_accept().is_ok());
     run.recheck().unwrap();
     assert_eq!(run.review_decisions().len(), 1);

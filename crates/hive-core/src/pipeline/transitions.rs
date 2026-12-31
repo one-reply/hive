@@ -35,6 +35,9 @@ impl Run {
                 }) {
                     return Err(Error::InvalidAssignment(invalid.lane));
                 }
+                if !self.is_test() {
+                    acceptance::check_plan_size(&assignments)?;
+                }
                 if self.template.shared_contract {
                     if contract.trim().is_empty() {
                         return Err(Error::InvalidInput(
@@ -545,7 +548,7 @@ impl Run {
             .any(|(lane, line)| !self.criterion_source(lane, line).closes())
         {
             return Err(Error::InvalidInput(
-                "Verify each criterion or record a reason to accept it.",
+                "Verify each criterion or accept an exception.",
             ));
         }
         Ok(())

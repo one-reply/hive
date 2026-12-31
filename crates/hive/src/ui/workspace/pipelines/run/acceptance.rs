@@ -7,7 +7,7 @@ use hive_core::pipeline::{CriterionDecision, EvidenceSource};
 
 mod notes;
 mod proof;
-use proof::{Proof, criterion_card};
+pub(in crate::ui::workspace::pipelines::run) use proof::{Proof, criterion_card};
 
 /// Leave room for the reviewer notes, the diff and navigation when a plan has many criteria.
 const CRITERIA_PREVIEW: usize = 2;
@@ -15,24 +15,24 @@ const CRITERIA_GAP: Rems = rems(0.375);
 
 /// Whether rows say which lane they belong to. With one assigned lane its name would only
 /// repeat on every row.
-fn names_lanes(run: &Run) -> bool {
+pub(in crate::ui::workspace::pipelines::run) fn names_lanes(run: &Run) -> bool {
     run.lanes().iter().filter(|lane| lane.is_assigned()).count() > 1
 }
 
 /// A criterion of the plan with the evidence it has now.
-struct Criterion<'a> {
+pub(in crate::ui::workspace::pipelines::run) struct Criterion<'a> {
     /// Place in the plan, which names the criterion's controls wherever it is listed.
-    index: usize,
-    lane: usize,
-    line: &'a str,
-    source: EvidenceSource<'a>,
+    pub(super) index: usize,
+    pub(super) lane: usize,
+    pub(super) line: &'a str,
+    pub(super) source: EvidenceSource<'a>,
     /// Whether the criterion no longer waits for the user.
-    resolved: bool,
+    pub(super) resolved: bool,
 }
 
 /// The run's criteria, those waiting for the user first and each group in the plan's order,
 /// so a preview never hides what holds acceptance back.
-fn open_first(run: &Run) -> Vec<Criterion<'_>> {
+pub(in crate::ui::workspace::pipelines::run) fn open_first(run: &Run) -> Vec<Criterion<'_>> {
     let mut criteria: Vec<_> = run
         .criteria()
         .enumerate()
@@ -51,7 +51,7 @@ fn open_first(run: &Run) -> Vec<Criterion<'_>> {
 
 /// What a test run's report stage wrote and where: the files and any sheet or tracker link,
 /// as its summary says. Selectable, so the link can be copied.
-fn bug_report(run: &Run, cx: &App) -> Option<Div> {
+pub(in crate::ui::workspace::pipelines::run) fn bug_report(run: &Run, cx: &App) -> Option<Div> {
     let summary = run.bug_report()?.to_owned();
     Some(
         v_flex()
@@ -65,7 +65,11 @@ fn bug_report(run: &Run, cx: &App) -> Option<Div> {
     )
 }
 
-fn section_title(icon: Lucide, title: &'static str, cx: &App) -> Div {
+pub(in crate::ui::workspace::pipelines::run) fn section_title(
+    icon: Lucide,
+    title: &'static str,
+    cx: &App,
+) -> Div {
     h_flex()
         .flex_wrap()
         .gap_2()
@@ -229,9 +233,9 @@ impl RunView {
                         label,
                         line.clone(),
                         if manual {
-                            "What did you observe?"
+                            reason::Details::Required("What did you observe?")
                         } else {
-                            "Why accept this risk?"
+                            reason::Details::Optional("Why accept this risk?")
                         },
                         w,
                         cx,

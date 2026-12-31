@@ -25,7 +25,7 @@ impl Standing {
 
 /// A criterion's evidence as its card words it.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Proof<'a> {
+pub(in crate::ui::workspace::pipelines::run) struct Proof<'a> {
     standing: Standing,
     icon: Lucide,
     label: &'static str,
@@ -57,7 +57,7 @@ impl<'a> From<&EvidenceSource<'a>> for Proof<'a> {
                 Lucide::ShieldAlert,
                 "Accepted exception",
                 None,
-                Some(note.as_str()),
+                (!note.trim().is_empty()).then_some(note.as_str()),
             ),
             EvidenceSource::Reviewer(role, note) => (
                 Standing::Open,
@@ -87,7 +87,10 @@ impl<'a> From<&EvidenceSource<'a>> for Proof<'a> {
 impl<'a> Proof<'a> {
     /// The proof of a criterion `resolved` says is settled or not. A tester's observation
     /// settles a test run's scenario: there it reads as seen, not as an assessment.
-    pub(super) fn of(source: &EvidenceSource<'a>, resolved: bool) -> Self {
+    pub(in crate::ui::workspace::pipelines::run) fn of(
+        source: &EvidenceSource<'a>,
+        resolved: bool,
+    ) -> Self {
         let proof = Self::from(source);
         match source {
             EvidenceSource::Reviewer(..) if resolved => Self {
@@ -102,7 +105,7 @@ impl<'a> Proof<'a> {
 }
 
 /// One criterion: what was promised, what proves it and the user's ways to close it.
-pub(super) fn criterion_card(
+pub(in crate::ui::workspace::pipelines::run) fn criterion_card(
     criterion: &str,
     lane: Option<&str>,
     proof: &Proof,
@@ -239,6 +242,9 @@ mod tests {
             (proof.label, proof.by, proof.detail),
             ("Accepted exception", None, Some("Out of scope"))
         );
+        let exception = CriterionDecision::Exception(String::new());
+        let proof = Proof::from(&EvidenceSource::User(&exception));
+        assert_eq!((proof.label, proof.detail), ("Accepted exception", None));
         let proof = Proof::from(&EvidenceSource::Missing);
         assert_eq!(
             (proof.label, proof.by, proof.detail),
