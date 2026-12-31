@@ -131,6 +131,7 @@ impl RunView {
         let pipelines = app.pipelines.clone();
         let agents = app.agents.clone();
         let pull_requests = app.pull_requests.clone();
+        let projects = app.projects.clone();
         let run = saved_run(store.read(cx), id).cloned().map(Rc::new);
         let review = pipelines.update(cx, |p, cx| {
             p.refresh_remote(id, cx);
@@ -146,6 +147,11 @@ impl RunView {
                 }
             }),
             cx.observe(&pull_requests, |view, _, cx| {
+                if view.phase == Some(Phase::Accepted) {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&projects, |view, _, cx| {
                 if view.phase == Some(Phase::Accepted) {
                     cx.notify();
                 }
@@ -283,6 +289,17 @@ impl RunView {
             .clone()
             .update(cx, |p, cx| p.load_review(self.id, self.since_feedback, cx));
     }
+    pub(super) fn open_changes(&mut self, cx: &mut Context<Self>) {
+        self.tab = RunTab::Changes;
+        if self.review.read(cx).repos().is_none() {
+            self.refresh_changes(cx);
+        }
+        cx.notify();
+    }
+    pub(super) fn open_checks(&mut self, cx: &mut Context<Self>) {
+        self.tab = RunTab::Checks;
+        cx.notify();
+    }
 }
 impl Render for RunView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -330,8 +347,8 @@ impl Render for RunView {
         if self.phase != Some(run.phase()) {
             self.phase = Some(run.phase());
             self.selected_test = None;
-            self.since_feedback = !run.feedback_trees().is_empty()
-                && matches!(run.phase(), Phase::Acceptance | Phase::Accepted);
+            self.since_feedback =
+                !run.feedback_trees().is_empty() && run.phase() == Phase::Acceptance;
             self.editing_plan = false;
             self.giving_feedback = false;
             // A new review pass numbers its notes anew.

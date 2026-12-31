@@ -1,33 +1,22 @@
-//! An inline completion notice keeps the current tab and reveals its saved reports on demand.
+//! An inline completion card with an at-a-glance scorecard, per-repository delivery tracks,
+//! and an expandable digest of acceptance proof, reviewer notes, and Markdown stage reports.
+use super::acceptance::bug_report;
 use super::*;
 use crate::ui::copied::Copied;
+use crate::ui::hover::SmoothHoverBg as _;
 use gpui_kit::base::{
     MotionReveal,
     motion::{Transition, transition},
 };
-use hive_core::pipeline::{CheckTally, Report};
+
+mod reports;
+mod scorecard;
+use reports::reports_text;
+pub(super) use scorecard::DiffSummary;
+use scorecard::{ChipTarget, ScoreChip, Scorecard};
 
 const REVEAL_DURATION: Duration = Duration::from_millis(260);
 const REPORTS_UNFOLD_DURATION: Duration = Duration::from_millis(220);
-const REPORTS_MAX_HEIGHT: f32 = 12.;
-
-fn check_outcome(tally: CheckTally) -> String {
-    match tally.required {
-        0 => "No required commands".into(),
-        1 => format!("{}/1 required check passed", tally.passed),
-        n => format!("{}/{n} required checks passed", tally.passed),
-    }
-}
-
-/// Scenarios confirmed and findings left, the outcome of a test run.
-fn test_outcome(run: &Run) -> String {
-    let (confirmed, total) = run.confirmed_scenarios();
-    let findings = run.notes().len();
-    format!(
-        "{confirmed}/{total} scenarios confirmed   ·   {}",
-        count(findings, "finding", "findings")
-    )
-}
 
 fn reveal_progress(phase: Phase, window: &mut Window, cx: &mut App) -> Option<f32> {
     let accepted = phase == Phase::Accepted;
@@ -49,10 +38,28 @@ impl RunView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let progress = reveal_progress(run.phase(), w, cx)?;
-        let delivery = self.delivery(run, w, cx);
-        let repairs = run.repair_rounds();
+        let (scorecard, repo_diffs) = {
+            let repos = self
+                .review
+                .read(cx)
+                .repos()
+                .and_then(|r| r.as_ref().ok())
+                .map(Vec::as_slice);
+            let scorecard = Scorecard::of(run, repos, self.since_feedback);
+            let diffs: Vec<(usize, DiffSummary)> = repos
+                .into_iter()
+                .flatten()
+                .filter_map(|repo| Some((repo.lane, DiffSummary::of_files(&repo.files)?)))
+                .collect();
+            (scorecard, diffs)
+        };
+        let delivery = self.delivery(run, &repo_diffs, w, cx);
+        let test_summary = run
+            .is_test()
+            .then(|| self.completed_test_artifacts(run, w, cx))
+            .flatten();
         let success = cx.theme().success;
-        // Sampled every frame, so the reports keep their progress while they fold away.
+        let readable_success = theme::readable(success, cx.theme().secondary);
         let unfolded = transition(
             ("completion-reports-unfold", "progress"),
             if self.summary_expanded { 1.0_f32 } else { 0. },
@@ -87,48 +94,45 @@ impl RunView {
             cx,
             move |view, _, cx| view.copy_reports(&copied, cx),
         );
-        let (title, outcome) = if run.is_test() {
-            ("Testing complete", test_outcome(run))
-        } else {
-            (
-                "Run complete",
-                format!(
-                    "{}   ·   {repairs} automatic repair {}",
-                    check_outcome(run.check_tally()),
-                    if repairs == 1 { "round" } else { "rounds" }
-                ),
-            )
-        };
         let header = h_flex()
-            .gap_2()
+            .gap_2p5()
             .flex_wrap()
-            .child(Icon::new(Lucide::CircleCheck).text_color(success))
-            .child(heading(title))
-            .child(subtle(outcome, cx))
-            .child(div().flex_1())
+            .items_center()
+            .child(crate::ui::stage_role::tile(
+                Lucide::CircleCheck,
+                readable_success,
+            ))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(heading(scorecard.title))
+                    .child(subtle(scorecard.subtitle, cx)),
+            )
             .child(h_flex().gap_1().child(copy).child(toggle));
-        // No card gap: the spacing above the reports unfolds with them instead of jumping.
+
+        let strip = Self::render_scorecard(&scorecard.chips, scorecard.diff, w, cx);
+
+        // No card gap: inner spacing unfolds smoothly with the report digest instead of jumping.
         let card = card(cx)
             .gap_0()
-            .border_color(success.opacity(0.35))
+            .border_1()
+            .border_color(success.opacity(0.32))
             .child(header)
-            .children(delivery)
+            .child(div().pt_2p5().child(strip))
+            .children(delivery.map(|rows| div().pt_2p5().child(rows)))
+            .children(test_summary.map(|summary| div().pt_2p5().child(summary)))
             .when(self.summary_expanded || unfolded > 0., |card| {
-                let reports = div()
-                    .pt_2()
+                let digest = div()
+                    .pt_3()
                     .opacity(unfolded)
-                    .child(
-                        div()
-                            .id("completion-reports-scroll")
-                            .max_h(rems(REPORTS_MAX_HEIGHT))
-                            .overflow_y_scroll()
-                            .child(reports(run, cx)),
-                    )
+                    .child(self.reports_digest(run, w, cx))
                     .into_any_element();
                 card.child(MotionReveal::new(
                     "completion-reports-reveal",
                     unfolded,
-                    reports,
+                    digest,
                 ))
             });
         let block = div()
@@ -144,7 +148,127 @@ impl RunView {
         })
     }
 
-    /// Puts every listed report on the clipboard as Markdown and says so on the button.
+    fn render_scorecard(
+        chips: &[ScoreChip],
+        diff: Option<(DiffSummary, bool)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let surface = cx.theme().secondary;
+        let mut row = h_flex().gap_1p5().flex_wrap();
+        for (ix, chip) in chips.iter().enumerate() {
+            let ink = theme::readable(chip.tone.color(cx), surface);
+            let tint = chip.tone.color(cx).opacity(STATUS_TINT_OPACITY);
+            let content = h_flex()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(Icon::new(chip.icon).size_3().text_color(ink))
+                .child(chip.label.clone());
+            if let Some(target) = chip.target {
+                let id = ElementId::from(("scorecard-chip", ix));
+                let hover = Hover::new(id.clone(), w, cx);
+                let interactive = content.id(id).cursor_pointer().hover_bg(
+                    &hover,
+                    tint,
+                    chip.tone.color(cx).opacity(0.22),
+                );
+                row = row.child(on_activate(
+                    interactive,
+                    cx,
+                    move |view, _, cx| match target {
+                        ChipTarget::Checks => view.open_checks(cx),
+                        ChipTarget::Reports => {
+                            view.summary_expanded = !view.summary_expanded;
+                            cx.notify();
+                        }
+                    },
+                ));
+            } else {
+                row = row.child(content.bg(tint));
+            }
+        }
+        if let Some((stats, since_feedback)) = diff {
+            let id = ElementId::from("scorecard-diff-chip");
+            let hover = Hover::new(id.clone(), w, cx);
+            let bg = cx.theme().background;
+            let muted = cx.theme().muted_foreground;
+            let label = if since_feedback {
+                format!("{} since feedback", count(stats.files, "file", "files"))
+            } else {
+                count(stats.files, "file", "files")
+            };
+            let mut pill = h_flex()
+                .id(id)
+                .cursor_pointer()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .hover_bg(&hover, bg, cx.theme().button_hover)
+                .child(Icon::new(Lucide::FileDiff).size_3().text_color(muted))
+                .child(div().child(label));
+            if let Some((added, removed)) = stats.lines {
+                pill = pill
+                    .child(
+                        div()
+                            .text_color(theme::readable(cx.theme().success, bg))
+                            .child(format!("+{added}")),
+                    )
+                    .child(
+                        div()
+                            .text_color(theme::readable(cx.theme().danger, bg))
+                            .child(format!("−{removed}")),
+                    );
+            }
+            row = row.child(on_activate(pill, cx, |view, _, cx| view.open_changes(cx)));
+        }
+        row
+    }
+
+    fn completed_test_artifacts(
+        &self,
+        run: &Run,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let report = bug_report(run, cx);
+        let folder = run.test_folder().map(Path::to_path_buf);
+        if report.is_none() && folder.is_none() {
+            return None;
+        }
+        let mut box_card = v_flex()
+            .p_3()
+            .gap_2()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border);
+        if let Some(report) = report {
+            box_card = box_card.child(report);
+        }
+        if let Some(folder) = folder {
+            box_card = box_card.child(h_flex().child(button_with_icon(
+                "open-completed-test-evidence",
+                "Open evidence folder",
+                Lucide::FolderOpen,
+                ButtonLook::Outline,
+                w,
+                cx,
+                move |_, _, cx| cx.reveal_path(&folder),
+            )));
+        }
+        Some(box_card)
+    }
+
     fn copy_reports(&self, copied: &Copied, cx: &mut Context<Self>) {
         if let Some(run) = &self.run {
             copied.copy(reports_text(run), cx);
@@ -152,138 +276,13 @@ impl RunView {
     }
 }
 
-/// The stages whose latest report the card lists, in order, with that report: every lane
-/// that was given work, then every review.
-fn listed_reports(run: &Run) -> impl Iterator<Item = (Stage, Option<(Ticket, &Report)>)> {
-    // A test run's lane is its target, which has no development report.
-    let developed = if run.is_test() { 0 } else { run.lanes().len() };
-    (0..developed)
-        .map(Stage::Develop)
-        .chain((0..run.template().reviews.len()).map(Stage::Review))
-        .map(|stage| (stage, run.stage_reports(stage).next_back()))
-        .filter(|(stage, report)| match stage {
-            Stage::Develop(i) => run.lanes()[*i].is_assigned() || report.is_some(),
-            _ => true,
-        })
-}
-
-fn report_title(run: &Run, stage: Stage, report: Option<(Ticket, &Report)>) -> String {
-    let mut title = stage.title(run);
-    if let Some((ticket, Report::Review { .. })) = report
-        && run.is_earlier_review(ticket)
-    {
-        title.push_str(" (before later fixes)");
-    }
-    title
-}
-
-/// The listed reports as Markdown, one section per stage, as the card shows them.
-fn reports_text(run: &Run) -> String {
-    let mut sections = Vec::new();
-    for (stage, report) in listed_reports(run) {
-        let mut section = format!("## {}", report_title(run, stage, report));
-        if let Stage::Develop(i) = stage
-            && !run.lanes()[i].worktree.as_os_str().is_empty()
-        {
-            section += &format!("\n\n{}", run.lanes()[i].worktree.display());
-        }
-        let body = report.map_or_else(
-            || "No report saved for this stage.".to_owned(),
-            |(_, report)| report_text(report, run),
-        );
-        section += &format!("\n\n{body}");
-        sections.push(section);
-    }
-    sections.join("\n\n")
-}
-
-fn report_text(report: &Report, run: &Run) -> String {
-    let lane_name = |lane: usize| run.lanes().get(lane).map_or("", |l| l.name.as_str());
-    match report {
-        Report::Regression { test } => format!("{} · {}", test.path, test.name),
-        Report::Plan {
-            assignments,
-            contract,
-        } => {
-            let mut parts = Vec::new();
-            if !contract.is_empty() {
-                parts.push(format!("### Shared contract\n\n{contract}"));
-            }
-            for assignment in assignments {
-                parts.push(format!(
-                    "### {}\n\n{}\n\nAcceptance criteria:\n\n{}",
-                    lane_name(assignment.lane),
-                    assignment.task,
-                    assignment.criteria
-                ));
-            }
-            parts.join("\n\n")
-        }
-        Report::Developed { summary } => summary.clone(),
-        Report::Review {
-            summary, findings, ..
-        } => {
-            let mut text = summary.clone();
-            if findings.is_empty() {
-                text += "\n\nNo findings reported.";
-            }
-            for finding in findings {
-                text += &format!(
-                    "\n\n### {} · {}\n\n{}",
-                    lane_name(finding.lane),
-                    finding.severity.label(),
-                    finding.description
-                );
-            }
-            text
-        }
-    }
-}
-
-fn reports(run: &Run, cx: &App) -> Div {
-    let mut body = v_flex().gap_3();
-    for (stage, report) in listed_reports(run) {
-        let mut section = v_flex()
-            .gap_1()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(heading(report_title(run, stage, report)));
-        if let Stage::Develop(i) = stage {
-            let lane = &run.lanes()[i];
-            if !lane.worktree.as_os_str().is_empty() {
-                section = section.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(SelectableText::new(
-                            ("summary-worktree", i),
-                            lane.worktree.display().to_string(),
-                        )),
-                );
-            }
-        }
-        section = match report {
-            Some((ticket, report)) => section.child(handoff::report_body(ticket, report, run, cx)),
-            None => section.child(subtle(
-                "No report saved for this stage. See Activity for recorded handoffs.",
-                cx,
-            )),
-        };
-        body = body.child(section);
-    }
-    body
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CheckTally, check_outcome, reports_text};
+    use super::{Phase, REVEAL_DURATION, reveal_progress};
     use gpui_kit as gpui;
-    use hive_core::pipeline::{Assignment, Finding, Lane, Report, Run, Severity, Template};
 
     #[gpui::test]
     fn accepting_reveals_the_block_once(cx: &mut gpui::TestAppContext) {
-        use super::{Phase, REVEAL_DURATION, reveal_progress};
         use gpui::prelude::*;
         struct Notice(Phase, Option<f32>);
         impl Render for Notice {
@@ -312,108 +311,5 @@ mod tests {
         cx.background_executor.advance_clock(REVEAL_DURATION);
         cx.update(|w, cx| w.draw(cx).clear(cx));
         assert_eq!(notice.read_with(cx, |n, _| n.1), Some(1.));
-    }
-
-    fn run_with_default_reviews() -> Run {
-        let lane = Lane {
-            name: "Web".into(),
-            project: "/unused-pipeline-test-project".into(),
-            base: "HEAD".into(),
-            ..Lane::default()
-        };
-        let owner = lane.project.clone();
-        Run::new(7, owner, "Task".into(), Template::default(), vec![lane]).unwrap()
-    }
-
-    fn report(run: &mut Run, report: Report) {
-        let ticket = run.pending()[0];
-        run.report(&ticket, report).unwrap();
-    }
-
-    #[test]
-    fn copied_reports_list_each_stage_with_its_findings() {
-        let mut run = run_with_default_reviews();
-        let assignments = vec![Assignment {
-            lane: 0,
-            task: "Implement".into(),
-            criteria: "Tests pass".into(),
-        }];
-        let plan = Report::Plan {
-            assignments,
-            contract: String::new(),
-        };
-        report(&mut run, plan);
-        run.approve().unwrap();
-        let developed = Report::Developed {
-            summary: "Added the cart.".into(),
-        };
-        report(&mut run, developed);
-        let finding = Finding {
-            lane: 0,
-            severity: Severity::Minor,
-            description: "Rename `total`.".into(),
-        };
-        let review = Report::Review {
-            summary: "Checked the diff.".into(),
-            evidence: vec![],
-            findings: vec![finding],
-        };
-        report(&mut run, review);
-        assert_eq!(
-            reports_text(&run),
-            "## Web\n\nAdded the cart.\n\n\
-             ## Code review\n\nChecked the diff.\n\n### Web · minor\n\nRename `total`.\n\n\
-             ## QA\n\nNo report saved for this stage.\n\n\
-             ## Security & performance\n\nNo report saved for this stage."
-        );
-    }
-
-    #[test]
-    fn after_a_qa_repair_only_the_code_review_is_marked_as_earlier() {
-        let mut run = run_with_default_reviews();
-        run.start_direct("Tests pass").unwrap();
-        let developed = Report::Developed {
-            summary: "Done".into(),
-        };
-        let reviewed = |findings| Report::Review {
-            summary: "Checked".into(),
-            evidence: vec![],
-            findings,
-        };
-        report(&mut run, developed.clone());
-        report(&mut run, reviewed(vec![]));
-        report(
-            &mut run,
-            reviewed(vec![Finding {
-                lane: 0,
-                severity: Severity::Major,
-                description: "Cart total is wrong.".into(),
-            }]),
-        );
-        report(&mut run, developed);
-        report(&mut run, reviewed(vec![]));
-        let text = reports_text(&run);
-        assert!(text.contains("## Code review (before later fixes)\n\nChecked"));
-        assert!(text.contains("## QA\n\nChecked"));
-        assert_eq!(text.matches("before later fixes").count(), 1);
-    }
-
-    #[test]
-    fn copied_reports_skip_idle_lanes_and_name_missing_reports() {
-        let run = run_with_default_reviews();
-        assert_eq!(
-            reports_text(&run),
-            "## Code review\n\nNo report saved for this stage.\n\n\
-             ## QA\n\nNo report saved for this stage.\n\n\
-             ## Security & performance\n\nNo report saved for this stage."
-        );
-    }
-
-    #[test]
-    fn check_summary_counts_passed_against_required() {
-        let tally = |passed, required| check_outcome(CheckTally { required, passed });
-        assert_eq!(tally(0, 0), "No required commands");
-        assert_eq!(tally(1, 1), "1/1 required check passed");
-        assert_eq!(tally(1, 3), "1/3 required checks passed");
     }
 }

@@ -6,7 +6,7 @@ use crate::ui::stage_role::RoleKind;
 impl RunView {
     /// Reviewer findings that did not block the run, listed where the user decides to accept.
     /// Each row opens to its full text, so long notes do not bury the criteria.
-    pub(super) fn review_notes(
+    pub(in crate::ui::workspace::pipelines::run) fn review_notes(
         &self,
         run: &Run,
         w: &mut Window,
@@ -45,7 +45,11 @@ impl RunView {
         };
         let title =
             section_title(Lucide::MessageSquareText, heading, cx).child(subtle(summary, cx));
-        let mut rows = card(cx).p_1().gap_0();
+        let mut rows = card(cx)
+            .p_1()
+            .gap_0()
+            .border_1()
+            .border_color(cx.theme().border);
         for (i, role, step, lane, note) in notes {
             let open = self.expanded_notes.contains(&i);
             let author = if named {

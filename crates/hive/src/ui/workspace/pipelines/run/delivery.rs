@@ -1,43 +1,60 @@
-//! After acceptance: taking each reviewed branch to the Git panel and to a pull request.
+//! After acceptance: per-repository cards showing what changed, branch targets, and the
+//! 3-step delivery track (Commit -> Push -> Pull request).
+use super::summary::DiffSummary;
 use super::*;
 use crate::state::pipelines::Delivery;
+use crate::ui::hover::SmoothHoverBg as _;
+use crate::ui::project_badge;
 use hive_core::git::pull_request::Draft;
 
+mod track;
+use track::{
+    DeliveryTrack, StepState, branch_route, checkout_preview, checkout_title,
+    display_worktree_path, pull_request_hint,
+};
+
+const PROJECT_BADGE_SIZE: Pixels = px(15.);
+
 impl RunView {
-    /// One row per checkout with accepted work: where its changes are and what to do with them.
+    /// One card per checkout with accepted work: what changed there and how to deliver it.
     pub(super) fn delivery(
         &self,
         run: &Run,
+        repo_diffs: &[(usize, DiffSummary)],
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Div> {
         if run.phase() != Phase::Accepted {
             return None;
         }
-        let mut rows = v_flex().gap_2().pt_2();
+        let local_home = run
+            .host()
+            .is_local()
+            .then(|| std::env::var_os("HOME").map(PathBuf::from))
+            .flatten();
+        let mut rows = v_flex().gap_2();
         let mut any = false;
         for ix in run.delivery_lanes() {
             any = true;
-            rows = rows.child(self.delivery_row(run, ix, w, cx));
+            rows =
+                rows.child(self.delivery_card(run, ix, repo_diffs, local_home.as_deref(), w, cx));
         }
         any.then_some(rows)
     }
 
-    fn delivery_row(&self, run: &Run, ix: usize, w: &mut Window, cx: &mut Context<Self>) -> Div {
-        let lane = &run.lanes()[ix];
-        let state = AppState::get(cx)
-            .pipelines
-            .read(cx)
-            .delivery(run.id(), ix)
-            .cloned();
-        let mut row = h_flex().gap_2().flex_wrap().child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_sm().truncate().child(lane_label(lane)))
-                .child(subtle(lane.worktree.display().to_string(), cx).truncate()),
-        );
+    fn delivery_card(
+        &self,
+        run: &Run,
+        ix: usize,
+        repo_diffs: &[(usize, DiffSummary)],
+        local_home: Option<&Path>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let app = AppState::get(cx);
+        let lane = &run.lanes()[ix];
+        let title = checkout_title(run, ix, &app.projects.read(cx).items);
+        let state = app.pipelines.read(cx).delivery(run.id(), ix).cloned();
         let branch = hive_core::pipeline::workspace::branch(run.id(), lane);
         let head = hive_core::projects::Head::Branch(branch);
         let cached = match app
@@ -59,56 +76,189 @@ impl RunView {
             Some(Delivery::Opened(url)) => cached.filter(|p| p.web_url() == Some(url)),
             _ => None,
         };
-        if let Some(pr) = pr
-            && let Some(url) = pr.web_url().map(str::to_owned)
+        let pr_link = pr
+            .as_ref()
+            .and_then(|request| request.web_url().map(|u| (request, u.to_owned())));
+        let track = DeliveryTrack::of(
+            state.as_ref(),
+            pr_link.as_ref().map(|(req, _)| req.state.as_str()),
+        );
+
+        let mut identity = h_flex().gap_1p5().min_w_0().flex_wrap();
+        if let Some((project_id, color)) = title.badge {
+            identity = identity.child(project_badge::render(
+                &project_id,
+                &title.project,
+                color,
+                PROJECT_BADGE_SIZE,
+            ));
+        }
+        identity = identity.child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
+                .child(title.project),
+        );
+        if let Some(roles) = title.roles {
+            identity = identity.child(
+                div()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded_sm()
+                    .bg(cx.theme().secondary)
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(roles),
+            );
+        }
+        if let Some((source, target)) = branch_route(lane) {
+            identity = identity.child(branch_pill(&source, &target, cx));
+        }
+        if let Some(stats) = checkout_diff(run, ix, repo_diffs) {
+            identity = identity.child(Self::checkout_diff_chip(ix, stats, w, cx));
+        }
+
+        let actions = self.delivery_actions(run, ix, state.as_ref(), pr_link, w, cx);
+        let top = h_flex()
+            .gap_2()
+            .justify_between()
+            .flex_wrap()
+            .child(identity)
+            .child(actions);
+
+        let mut card = v_flex()
+            .p_3()
+            .gap_2()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(top);
+
+        if !self.summary_expanded
+            && let Some(preview) = checkout_preview(run, ix)
         {
-            row = row
+            card = card.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .text_sm()
+                    .text_color(cx.theme().secondary_foreground)
+                    .child(preview),
+            );
+        }
+
+        let path = display_worktree_path(&lane.worktree, local_home);
+        let footer = h_flex()
+            .gap_x_3()
+            .gap_y_1()
+            .flex_wrap()
+            .items_center()
+            .child(render_track(ix, &track, cx))
+            .when(!path.is_empty(), |row| {
+                row.child(
+                    h_flex()
+                        .ml_auto()
+                        .gap_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            Icon::new(Lucide::Folder)
+                                .flex_none()
+                                .size_3()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .child(SelectableText::new(("delivery-worktree", ix), path)),
+                )
+            });
+        card.child(footer)
+    }
+
+    fn delivery_actions(
+        &self,
+        run: &Run,
+        ix: usize,
+        state: Option<&Delivery>,
+        pr_link: Option<(&hive_core::git::pull_request::PullRequest, String)>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let lane = &run.lanes()[ix];
+        let (project, worktree) = (lane.project.clone(), lane.worktree.clone());
+        let host = run.host().clone();
+        let select_worktree = move |w: &mut Window, cx: &mut App| {
+            AppState::get(cx)
+                .projects
+                .clone()
+                .update(cx, |projects, cx| {
+                    projects.select(&host, &project, Some(&worktree), cx)
+                });
+            w.dispatch_action(Box::new(TogglePipelines), cx);
+        };
+        if let Some((pr, url)) = pr_link {
+            let mut row = h_flex()
+                .gap_1p5()
+                .flex_wrap()
                 .child(subtle(format!("{} · {}", pr.state, pr.checks()), cx))
-                .child(button(
-                    ("view-existing-request", ix),
-                    "View PR",
+                .child(icon_action(
+                    ("open-pr-worktree", ix),
+                    "Open worktree",
+                    Lucide::FolderGit2,
+                    w,
+                    cx,
+                    move |_, w, cx| select_worktree(w, cx),
+                ));
+            if let Some(failed_url) = pr.failed_check_url().map(str::to_owned) {
+                row = row.child(button_with_icon(
+                    ("failed-ci", ix),
+                    "Failing check",
+                    Lucide::CircleAlert,
+                    ButtonLook::Outline,
+                    w,
+                    cx,
+                    move |_, _, cx| cx.open_url(&failed_url),
+                ));
+            }
+            return row.child(button_with_icon(
+                ("view-existing-request", ix),
+                "View PR",
+                Lucide::ExternalLink,
+                ButtonLook::Primary,
+                w,
+                cx,
+                move |_, _, cx| cx.open_url(&url),
+            ));
+        }
+        if let Some(Delivery::Opened(url)) = state {
+            let url = url.clone();
+            return h_flex()
+                .gap_1p5()
+                .flex_wrap()
+                .child(subtle("Check status unavailable", cx))
+                .child(icon_action(
+                    ("open-pr-worktree", ix),
+                    "Open worktree",
+                    Lucide::FolderGit2,
+                    w,
+                    cx,
+                    move |_, w, cx| select_worktree(w, cx),
+                ))
+                .child(button_with_icon(
+                    ("view-run-pull-request", ix),
+                    "View pull request",
+                    Lucide::ExternalLink,
                     ButtonLook::Primary,
                     w,
                     cx,
                     move |_, _, cx| cx.open_url(&url),
                 ));
-            if let Some(url) = pr.failed_check_url().map(str::to_owned) {
-                row = row.child(button(
-                    ("failed-ci", ix),
-                    "Open failing check",
-                    ButtonLook::Outline,
-                    w,
-                    cx,
-                    move |_, _, cx| cx.open_url(&url),
-                ));
-            }
-            return row;
         }
-        let (project, worktree) = (lane.project.clone(), lane.worktree.clone());
-        let host = run.host().clone();
-        let open_worktree = button_with_icon(
-            ("open-run-worktree", ix),
-            "Open worktree",
-            Lucide::FolderGit2,
-            ButtonLook::Outline,
-            w,
-            cx,
-            move |_, w, cx| {
-                // The Git panel of the selected worktree takes over: commit, push, history.
-                AppState::get(cx)
-                    .projects
-                    .clone()
-                    .update(cx, |projects, cx| {
-                        projects.select(&host, &project, Some(&worktree), cx)
-                    });
-                w.dispatch_action(Box::new(TogglePipelines), cx);
-            },
-        );
-        let refresh = button_with_icon(
+        let refresh = icon_action(
             ("refresh-delivery", ix),
-            "Refresh",
+            "Refresh delivery status",
             Lucide::RefreshCw,
-            ButtonLook::Outline,
             w,
             cx,
             |v, _, cx| {
@@ -118,45 +268,71 @@ impl RunView {
                     .update(cx, |p, cx| p.refresh_delivery(v.id, cx))
             },
         );
-        // Grouped like the card's header actions, so both rows end in one column.
-        let actions = h_flex().gap_1().child(refresh).child(open_worktree);
-        match state {
-            Some(Delivery::Opening) => row.child(subtle("Opening pull request…", cx)),
-            Some(Delivery::Opened(url)) => {
-                row.child(subtle("Check status unavailable", cx))
-                    .child(button(
-                        ("view-run-pull-request", ix),
-                        "View pull request",
-                        ButtonLook::Primary,
-                        w,
-                        cx,
-                        move |_, _, cx| cx.open_url(&url),
-                    ))
-            }
-            None | Some(Delivery::Checking | Delivery::Existing(_)) => {
-                row.child(subtle("Checking publication…", cx))
-            }
-            // A step the user still owes is not an error and stays muted.
-            Some(Delivery::Unpublished(step)) => {
-                row.child(actions)
-                    .child(delivery_message(ix, step, cx.theme().muted_foreground))
-            }
-            Some(Delivery::Failed(error)) => {
-                row.child(actions)
-                    .child(delivery_message(ix, error, cx.theme().danger))
-            }
-            Some(Delivery::Ready) => row.child(button(
+        let open_worktree = button_with_icon(
+            ("open-run-worktree", ix),
+            "Open worktree",
+            Lucide::FolderGit2,
+            ButtonLook::Outline,
+            w,
+            cx,
+            move |_, w, cx| select_worktree(w, cx),
+        );
+        let mut actions = h_flex().gap_1().child(refresh).child(open_worktree);
+        if matches!(state, Some(Delivery::Ready)) {
+            actions = actions.child(button_with_icon(
                 ("create-run-pull-request", ix),
                 "Create pull request…",
-                ButtonLook::Outline,
+                Lucide::GitPullRequest,
+                ButtonLook::Primary,
                 w,
                 cx,
                 move |v, w, cx| v.draft_pull_request(ix, w, cx),
-            )),
+            ));
         }
+        actions
     }
 
-    /// Shows what would be opened, editable, before anything leaves the machine.
+    fn checkout_diff_chip(
+        ix: usize,
+        stats: DiffSummary,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = ElementId::from(("checkout-diff", ix));
+        let hover = Hover::new(id.clone(), w, cx);
+        let muted = cx.theme().muted_foreground;
+        let bg = cx.theme().secondary;
+        let mut pill = h_flex()
+            .id(id)
+            .cursor_pointer()
+            .gap_1p5()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .text_xs()
+            .hover_bg(&hover, bg, cx.theme().button_hover)
+            .child(Icon::new(Lucide::FileDiff).size_3().text_color(muted))
+            .child(
+                div()
+                    .text_color(muted)
+                    .child(count(stats.files, "file", "files")),
+            );
+        if let Some((added, removed)) = stats.lines {
+            pill = pill
+                .child(
+                    div()
+                        .text_color(theme::readable(cx.theme().success, bg))
+                        .child(format!("+{added}")),
+                )
+                .child(
+                    div()
+                        .text_color(theme::readable(cx.theme().danger, bg))
+                        .child(format!("−{removed}")),
+                );
+        }
+        on_activate(pill, cx, |view, _, cx| view.open_changes(cx))
+    }
+
     fn draft_pull_request(&self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.run.as_ref() else { return };
         let Some((title, body)) = run.pull_request_text(ix) else {
@@ -189,62 +365,135 @@ impl RunView {
     }
 }
 
-/// A lane as the delivery row names it: its role and the branch holding its work.
-/// Why the row has no request yet, on its own line and selectable: a hosting CLI's error is
-/// something to copy.
-fn delivery_message(ix: usize, text: String, color: Hsla) -> Div {
-    div()
-        .w_full()
-        .text_sm()
+fn branch_pill(source: &str, target: &str, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded_sm()
+        .bg(cx.theme().secondary)
+        .text_xs()
+        .child(Icon::new(Lucide::GitBranch).size_3().text_color(muted))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child(source.to_owned()),
+        )
+        .child(div().text_color(muted).child("→"))
+        .child(div().text_color(muted).child(target.to_owned()))
+}
+
+fn render_track(ix: usize, track: &DeliveryTrack, cx: &App) -> Div {
+    let surface = cx.theme().background;
+    match track {
+        DeliveryTrack::Checking => subtle("Checking branch status…", cx),
+        DeliveryTrack::Steps {
+            commit,
+            push,
+            request,
+        } => {
+            let arrow = || {
+                Icon::new(Lucide::ChevronRight)
+                    .size_3()
+                    .text_color(cx.theme().muted_foreground.opacity(0.6))
+            };
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .items_center()
+                .child(step_badge(*commit, false, surface, cx))
+                .child(arrow())
+                .child(step_badge(*push, false, surface, cx))
+                .child(arrow())
+                .child(step_badge(*request, true, surface, cx))
+        }
+        DeliveryTrack::Blocked(reason) => delivery_notice(
+            ix,
+            Lucide::TriangleAlert,
+            theme::readable(cx.theme().warning, surface),
+            reason.clone(),
+        ),
+        DeliveryTrack::Failed(error) => delivery_notice(
+            ix,
+            Lucide::CircleX,
+            theme::readable(cx.theme().danger, surface),
+            error.clone(),
+        ),
+    }
+}
+
+fn step_badge(
+    (state, label): (StepState, &'static str),
+    final_step: bool,
+    surface: Hsla,
+    cx: &App,
+) -> Div {
+    let (icon, raw_ink, pill_bg, weight) = match state {
+        StepState::Done => (
+            Lucide::CircleCheck,
+            cx.theme().success,
+            None,
+            FontWeight::NORMAL,
+        ),
+        StepState::Active => {
+            let accent = if final_step {
+                cx.theme().success
+            } else {
+                cx.theme().warning
+            };
+            (
+                Lucide::CircleDot,
+                accent,
+                Some(accent.opacity(STATUS_TINT_OPACITY)),
+                FontWeight::MEDIUM,
+            )
+        }
+        StepState::Pending => (
+            Lucide::Circle,
+            cx.theme().muted_foreground,
+            None,
+            FontWeight::NORMAL,
+        ),
+    };
+    let ink = theme::readable(raw_ink, surface);
+    h_flex()
+        .gap_1()
+        .text_xs()
+        .when_some(pill_bg, |el, bg| el.px_1p5().py_0p5().rounded_sm().bg(bg))
+        .child(Icon::new(icon).size_3().text_color(ink))
+        .child(div().text_color(ink).font_weight(weight).child(label))
+}
+
+fn delivery_notice(ix: usize, icon: Lucide, color: Hsla, text: String) -> Div {
+    h_flex()
+        .min_w_0()
+        .gap_1p5()
+        .px_2()
+        .py_0p5()
+        .rounded_sm()
+        .bg(color.opacity(STATUS_TINT_OPACITY))
+        .text_xs()
         .text_color(color)
+        .child(Icon::new(icon).flex_none().size_3().text_color(color))
         .child(SelectableText::new(("delivery-message", ix), text))
 }
 
-fn lane_label(lane: &hive_core::pipeline::Lane) -> String {
-    if lane.branch.is_empty() {
-        lane.name.clone()
-    } else {
-        format!(
-            "{}  ·  {} → {}",
-            lane.name,
-            lane.branch,
-            if lane.base_branch.is_empty() {
-                "default branch"
-            } else {
-                &lane.base_branch
-            }
-        )
-    }
-}
-
-/// What has to be true on the remote before the request can be opened: Hive does not push.
-fn pull_request_hint(branch: &str) -> String {
-    let branch = if branch.is_empty() {
-        "The branch".to_owned()
-    } else {
-        format!("Branch {branch}")
-    };
-    format!(
-        "{branch} must already be committed and pushed. Hive opens the request with your gh or glab sign-in and does not push for you."
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-    use super::{lane_label, pull_request_hint};
-    use hive_core::pipeline::Lane;
-
-    #[test]
-    fn a_delivery_row_names_the_lane_and_its_branch() {
-        let mut lane = Lane {
-            name: "API".into(),
-            ..Default::default()
-        };
-        assert_eq!(lane_label(&lane), "API");
-        lane.branch = "feature/login".into();
-        assert_eq!(lane_label(&lane), "API  ·  feature/login → default branch");
-        assert!(pull_request_hint("feature/login").starts_with("Branch feature/login must"));
-        assert!(pull_request_hint("").starts_with("The branch must"));
-    }
+fn checkout_diff(
+    run: &Run,
+    representative: usize,
+    repo_diffs: &[(usize, DiffSummary)],
+) -> Option<DiffSummary> {
+    let worktree = &run.lanes()[representative].worktree;
+    repo_diffs
+        .iter()
+        .find(|(repo_lane, _)| {
+            *repo_lane == representative
+                || (!worktree.as_os_str().is_empty()
+                    && run
+                        .lanes()
+                        .get(*repo_lane)
+                        .is_some_and(|l| &l.worktree == worktree))
+        })
+        .map(|(_, stats)| *stats)
 }
