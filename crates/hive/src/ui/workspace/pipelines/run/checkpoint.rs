@@ -210,9 +210,10 @@ impl RunView {
                 ));
             }
             Phase::Decision(_) => {
-                row = row.child(button(
+                row = row.child(button_with_icon(
                     "review-findings",
                     "Review findings",
+                    Lucide::ScanEye,
                     ButtonLook::Primary,
                     w,
                     cx,
