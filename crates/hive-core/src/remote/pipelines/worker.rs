@@ -266,6 +266,10 @@ fn drive_locked(journal: &Journal) -> Result<(), String> {
             match result? {
                 Work::Prepared(..) => {}
                 Work::Dispatch => return Ok(true),
+                Work::RetireReview(ticket) => {
+                    r.run.retire_review(ticket)?;
+                    r.retire_finished();
+                }
                 Work::Checked(checks, revision) => r.run.checked_at(checks, revision)?,
                 Work::Regression(result) => r.run.record_regression(result)?,
                 Work::ReviewRevision(hash, trees, paths) => {

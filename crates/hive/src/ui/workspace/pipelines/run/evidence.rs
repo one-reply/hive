@@ -236,7 +236,7 @@ impl RunView {
         for (i, review) in r.template().reviews.iter().enumerate() {
             let stage = Stage::Review(i);
             let state = stage.status(r, &stage.observations(r));
-            let latest = r.stage_reports(stage).next_back().map(|(_, report)| report);
+            let latest = r.stage_reports(stage).next_back();
             let mut label = state.label().to_owned();
             let mut color = match state {
                 StageStatus::Complete => cx.theme().success,
@@ -245,16 +245,22 @@ impl RunView {
                 _ => cx.theme().muted_foreground,
             };
             if !matches!(state, StageStatus::InProgress | StageStatus::Interrupted)
-                && let Some(hive_core::pipeline::Report::Review { findings, .. }) = latest
+                && let Some((ticket, hive_core::pipeline::Report::Review { findings, .. })) = latest
             {
-                let passed;
-                (label, passed) = review_outcome(findings);
-                color = if passed {
-                    cx.theme().success
+                if r.is_earlier_review(ticket) {
+                    label = "Before later fixes".into();
+                    color = cx.theme().muted_foreground;
                 } else {
-                    cx.theme().warning
-                };
+                    let passed;
+                    (label, passed) = review_outcome(findings);
+                    color = if passed {
+                        cx.theme().success
+                    } else {
+                        cx.theme().warning
+                    };
+                }
             }
+            let accessible = format!("{} · {label}", review.name);
             let color = theme::readable(color, cx.theme().background);
             let expanded = self.expanded_reviews.contains(&i);
             let unfolded = openness(ElementId::from(("review-unfold", i)), expanded, w, cx);
@@ -290,16 +296,10 @@ impl RunView {
                         .size_3(),
                     )
                     .map(|row| {
-                        actionable(
-                            row,
-                            format!("{} · {state}", review.name),
-                            Some(expanded),
-                            cx,
-                            move |v, cx| {
-                                toggle(&mut v.expanded_reviews, i);
-                                cx.notify();
-                            },
-                        )
+                        actionable(row, accessible, Some(expanded), cx, move |v, cx| {
+                            toggle(&mut v.expanded_reviews, i);
+                            cx.notify();
+                        })
                     }),
             );
             if unfolded > 0. {

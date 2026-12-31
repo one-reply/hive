@@ -2,7 +2,7 @@
 //! a red check sends back, and what a reviewer should not have to rediscover.
 use super::gate::RepairNotes;
 use super::transitions::check_excerpt;
-use super::{Phase, Run, Ticket};
+use super::{Phase, Report, ReviewRole, Run, Ticket};
 use crate::agent::launch::ResumeSession;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -132,18 +132,11 @@ impl Run {
     }
 
     /// Appends what a reviewer starts with: the checks Hive already ran on these changes and
-    /// the findings the user accepted at this review.
+    /// the findings the user accepted.
     pub(super) fn write_review_context(&self, review: usize, prompt: &mut String) {
         if !self.review_brief.is_empty() {
             let _ = writeln!(prompt, "Previous review request:\n{}", self.review_brief);
-            for (lane, (old, new)) in self
-                .feedback_trees
-                .iter()
-                .zip(&self.review_trees)
-                .enumerate()
-            {
-                let _ = writeln!(prompt, "Lane {lane} repaired changes: git diff {old} {new}");
-            }
+            self.write_repair_diff(prompt);
         }
         if let Some((lane, line)) = &self.qa_focus {
             let _ = writeln!(
@@ -151,6 +144,65 @@ impl Run {
                 "Recheck this acceptance criterion in lane {lane}: {line}"
             );
         }
+        if !self.is_test() && review == self.template.qa_index() {
+            // Only completed groups can inform QA. Parallel reports may arrive in either order.
+            let first = self.template.review_group(review).start;
+            for (ticket, phase, report) in &self.reports {
+                if !self.is_earlier_review(*ticket)
+                    && let (Phase::Review(i), Report::Review { summary, .. }) = (phase, report)
+                    && *i < first
+                    && self.template.reviews[*i].review_role == ReviewRole::Code
+                {
+                    let _ = writeln!(
+                        prompt,
+                        "\nCode review observations for QA:\n{}",
+                        check_excerpt(summary)
+                    );
+                }
+            }
+        }
+        self.write_check_results(prompt);
+        for (same_stage, message) in [
+            (
+                true,
+                "\nThe user accepted these findings at this review. Do not report them again:\n",
+            ),
+            (
+                false,
+                "\nThe user dismissed these findings at other stages. Raise the same issue only if new evidence changes its impact. Explain what changed.\n",
+            ),
+        ] {
+            let mut dismissed = self
+                .dismissed
+                .iter()
+                .filter(|(gate, _)| (*gate == review) == same_stage)
+                .peekable();
+            if dismissed.peek().is_none() {
+                continue;
+            }
+            prompt.push_str(message);
+            for (_, finding) in dismissed {
+                let _ = writeln!(
+                    prompt,
+                    "- {}: {}",
+                    self.lanes[finding.lane].name, finding.description
+                );
+            }
+        }
+    }
+
+    pub(super) fn write_repair_diff(&self, prompt: &mut String) {
+        for (lane, (old, new)) in self
+            .feedback_trees
+            .iter()
+            .zip(&self.review_trees)
+            .enumerate()
+        {
+            let _ = writeln!(prompt, "Lane {lane} repaired changes: git diff {old} {new}");
+        }
+    }
+
+    pub(super) fn write_check_results(&self, prompt: &mut String) {
         if !self.commands.is_empty() {
             prompt.push_str("\nRequired checks Hive ran on these changes:\n");
             for result in &self.commands {
@@ -178,23 +230,6 @@ impl Run {
                     prompt,
                     "Lane {} also passed {more} tests not listed here; a test you cite by its exact name still counts.",
                     check.lane
-                );
-            }
-        }
-        let mut accepted = self
-            .dismissed
-            .iter()
-            .filter(|(gate, _)| *gate == review)
-            .peekable();
-        if accepted.peek().is_some() {
-            prompt.push_str(
-                "\nThe user accepted these findings at this review. Do not report them again:\n",
-            );
-            for (_, finding) in accepted {
-                let _ = writeln!(
-                    prompt,
-                    "- {}: {}",
-                    self.lanes[finding.lane].name, finding.description
                 );
             }
         }

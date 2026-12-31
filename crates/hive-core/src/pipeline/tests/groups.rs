@@ -91,11 +91,13 @@ fn findings_of_a_group_go_back_in_one_round_each_by_its_own_reviews_route() {
     assert!(qa.1.contains(&issue(0).description) && !qa.1.contains(&leak(0).description));
     assert!(security.1.contains(&leak(0).description) && !security.1.contains("task_id"));
 
-    // After the one repair the pass starts over, from the first review.
+    // Both reviewers in the group recheck the repair. Code already passed.
     for ticket in run.pending() {
         run.report(&ticket, developed()).unwrap();
     }
-    assert_eq!(run.phase, Phase::Review(0));
+    assert_eq!(run.phase, Phase::Review(1));
+    assert_eq!(run.pending().len(), 2);
+    assert_eq!(run.stage_reports(Stage::Review(0)).count(), 1);
 }
 
 #[test]
@@ -109,6 +111,32 @@ fn only_the_reviews_that_asked_for_fixes_spend_a_round() {
         run.feedback
             .starts_with("Security & performance requested fixes.")
     );
+}
+
+#[test]
+fn a_manual_group_repair_uses_the_code_verification_even_when_qa_requested_the_decision() {
+    let mut recipe = Template::default();
+    recipe.join_review(1, 0, true).unwrap();
+    let mut run = run_with_recipe(&["/api"], 1, recipe);
+    run.template.reviews[1].limit = 0;
+    run.start_direct("Tests pass").unwrap();
+    report(&mut run, developed());
+    fingerprint(&mut run, None);
+    report_review(&mut run, 0, vec![issue(0)]);
+    report_review(&mut run, 1, vec![leak(0)]);
+    assert_eq!(run.phase, Phase::Decision(1));
+    repair_all(&mut run, "");
+    report(&mut run, developed());
+    fingerprint(&mut run, None);
+    let prompt = run.prompt(&reviewer_of(&run, 0)).unwrap();
+    assert!(prompt.contains(&issue(0).description) && !prompt.contains(&leak(0).description));
+    report_review(&mut run, 1, vec![]);
+    report_review(&mut run, 0, vec![issue(0)]);
+    assert_eq!(run.phase, Phase::Decision(0));
+    repair_all(&mut run, "");
+    report(&mut run, developed());
+    assert!(run.valid_snapshot());
+    assert_eq!(run.pending(), [reviewer_of(&run, 1)]);
 }
 
 #[test]
@@ -169,7 +197,7 @@ fn a_finding_the_user_accepted_is_not_raised_again_by_the_review_that_reported_i
     assert_eq!(run.phase, Phase::Acceptance);
     // A new pass: the same words from QA are a finding, from Security they are not.
     run.recheck().unwrap();
-    report(&mut run, review(vec![]));
+    assert_eq!(run.phase, Phase::Review(1));
     report_review(&mut run, 2, vec![leak(0)]);
     assert!(run.findings.is_empty());
     report_review(&mut run, 1, vec![leak(0)]);
@@ -336,14 +364,17 @@ fn the_timeline_keeps_a_group_together_and_puts_its_decision_after_it() {
 
 #[test]
 fn a_round_shared_by_a_group_is_counted_once() {
-    let mut run = in_group(&["/api"], 3);
+    let mut run = run_with_recipe(&["/api"], 3, grouped());
+    plan(&mut run);
+    report(&mut run, developed());
+    // Code spends one round on its own, then verifies its finding.
+    report(&mut run, review(vec![issue(0)]));
+    assert_eq!(run.rounds, [1, 0, 0]);
+    assert_eq!(run.repair_rounds(), 1);
+    report(&mut run, developed());
+    report(&mut run, review(vec![]));
     report_review(&mut run, 1, vec![issue(0)]);
     report_review(&mut run, 2, vec![leak(0)]);
-    assert_eq!(run.rounds, [0, 1, 1]);
-    assert_eq!(run.repair_rounds(), 1);
-    // The next pass: code review, on its own, asks for a repair too.
-    report(&mut run, developed());
-    report(&mut run, review(vec![issue(0)]));
     assert_eq!(run.rounds, [1, 1, 1]);
     assert_eq!(run.repair_rounds(), 2);
 }

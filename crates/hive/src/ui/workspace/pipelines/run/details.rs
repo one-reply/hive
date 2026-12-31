@@ -1,6 +1,19 @@
 //! The evidence and attempt controls revealed by selecting a stage.
 use super::*;
 use hive_core::agent::launch::PipelineRole;
+use hive_core::pipeline::ReviewRole;
+
+fn code_review_progress(reports: usize, limit: u8) -> String {
+    let reports = match reports {
+        0 => "No reports yet".into(),
+        1 => "1 initial report".into(),
+        n => format!(
+            "1 initial report · {}",
+            count(n - 1, "follow-up", "follow-ups")
+        ),
+    };
+    format!("{reports} · Fix round limit · {limit}")
+}
 
 impl RunView {
     pub(super) fn stage_detail(
@@ -126,11 +139,15 @@ impl RunView {
                 }
             }
             Stage::Review(i) | Stage::Decision(i) => {
-                if let Some(step) = r.template().reviews.get(i) {
-                    detail = detail.child(subtle(
-                        format!("Repair rounds · {} of {}", r.cycles(i), step.limit),
-                        cx,
-                    ));
+                if !r.is_test()
+                    && let Some(step) = r.template().reviews.get(i)
+                {
+                    let progress = if step.review_role == ReviewRole::Code {
+                        code_review_progress(r.stage_reports(Stage::Review(i)).count(), step.limit)
+                    } else {
+                        format!("Automatic repairs · {} of {}", r.cycles(i), step.limit)
+                    };
+                    detail = detail.child(subtle(progress, cx));
                 }
                 if r.phase() == Phase::Decision(i) || r.phase() == Phase::Commands(i) {
                     for f in r.findings() {
@@ -217,5 +234,30 @@ impl RunView {
             )));
         }
         detail
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_review_progress;
+
+    #[test]
+    fn the_initial_report_is_separate_from_follow_ups_and_the_limit() {
+        assert_eq!(
+            code_review_progress(0, 1),
+            "No reports yet · Fix round limit · 1"
+        );
+        assert_eq!(
+            code_review_progress(1, 1),
+            "1 initial report · Fix round limit · 1"
+        );
+        assert_eq!(
+            code_review_progress(2, 1),
+            "1 initial report · 1 follow-up · Fix round limit · 1"
+        );
+        assert_eq!(
+            code_review_progress(6, 1),
+            "1 initial report · 5 follow-ups · Fix round limit · 1"
+        );
     }
 }

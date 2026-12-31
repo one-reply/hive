@@ -113,7 +113,7 @@ impl Run {
         {
             return Err(Error::InvalidInput("Invalid review trees"));
         }
-        if self.phase == Phase::Review(0)
+        if self.needs_review_revision()
             && let Some(r) = self.regression.as_mut()
             && r.candidate_revision.as_ref() != Some(&revision)
         {
@@ -158,12 +158,12 @@ impl Run {
         self.skipped = skipped;
         // The first group was scheduled before its conditions could be judged: the reviewers
         // of the reviews now left out are withdrawn, and a group left out whole is passed.
-        if self.phase == Phase::Review(0) {
+        if let Phase::Review(first) = self.phase {
             let skipped = &self.skipped;
             self.outstanding
-                .retain(|ticket| !skipped.contains(&ticket.review.unwrap_or(0)));
+                .retain(|ticket| !skipped.contains(&ticket.review.unwrap_or(first)));
             if self.outstanding.is_empty() {
-                self.enter_review(self.template.review_group(0).end);
+                self.enter_review(self.template.review_group(first).end);
             }
         }
     }
@@ -204,6 +204,11 @@ impl Run {
         &self.sessions
     }
 
+    /// Whether a review ticket predates the current QA pass and its evidence.
+    pub fn is_earlier_review(&self, ticket: Ticket) -> bool {
+        ticket.attempt < self.first_review_attempt
+    }
+
     /// Reports of one stage, oldest first, matched by phase and lane rather than by name.
     pub fn stage_reports(
         &self,
@@ -234,10 +239,15 @@ impl Run {
         self.sessions.push((ticket, session));
     }
 
+    // A completed code review can leave a later group first in a new pass.
+    pub(super) fn needs_review_revision(&self) -> bool {
+        matches!(self.phase, Phase::Review(_)) && self.review_revision.is_none()
+    }
+
     /// Records the fingerprint of the changes the first QA review looks at, taken once the
     /// required checks have stopped writing to the worktree.
     pub fn record_review_revision(&mut self, revision: String) -> Result<(), Error> {
-        if self.phase != Phase::Review(0) {
+        if !self.needs_review_revision() {
             return Err(Error::WrongStage(
                 "The changes are fingerprinted before the first review",
             ));
