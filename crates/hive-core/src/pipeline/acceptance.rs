@@ -1,14 +1,43 @@
 //! Criterion provenance at the reviewed revision, shared by the gate, the UI and delivery.
-use super::{Error, Phase, Report, Run};
+use super::{Assignment, Error, Phase, Report, Run};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+
+pub(super) const PLAN_GUIDANCE: &str = "Choose the 5–7 most important acceptance criteria across all lanes combined. \
+    Use fewer for a small change. List observable outcomes in priority order, one per line \
+    with one owning lane. Keep detailed test cases, commands and implementation steps in \
+    the assignment's task. Each assigned lane needs at least one criterion. The limit is \
+    7 total unless more than 7 lanes need work, in which case give each exactly one.";
+
+fn criterion_lines(criteria: &str) -> impl Iterator<Item = &str> {
+    criteria
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+}
+
+pub(super) fn check_plan_size(assignments: &[Assignment]) -> Result<(), Error> {
+    // Every assigned lane needs a criterion, even when the plan spans more than seven lanes.
+    let limit = 7.max(assignments.len());
+    let count = assignments
+        .iter()
+        .flat_map(|a| criterion_lines(&a.criteria))
+        .count();
+    if count > limit {
+        return Err(Error::InvalidInput(
+            "Too many acceptance criteria. Resubmit at most 7 across all lanes, or one per lane \
+             if more than 7 lanes need work. Move supporting checks into each assignment's task.",
+        ));
+    }
+    Ok(())
+}
 
 /// An explicit user decision for one criterion.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CriterionDecision {
     /// The user exercised the scenario and recorded the observation.
     Manual(String),
-    /// The user accepted the outstanding risk for this revision.
+    /// The user accepted the outstanding risk for this revision, optionally giving a reason.
     Exception(String),
 }
 
@@ -44,6 +73,9 @@ impl fmt::Display for EvidenceSource<'_> {
         match self {
             Self::Test(test) => write!(f, "Hive test · {test}"),
             Self::User(CriterionDecision::Manual(note)) => write!(f, "Manually verified · {note}"),
+            Self::User(CriterionDecision::Exception(note)) if note.trim().is_empty() => {
+                f.write_str("Accepted exception")
+            }
             Self::User(CriterionDecision::Exception(note)) => {
                 write!(f, "Accepted exception · {note}")
             }
@@ -60,13 +92,7 @@ impl Run {
             .iter()
             .enumerate()
             .filter(|(_, l)| l.is_assigned())
-            .flat_map(|(i, l)| {
-                l.criteria
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(move |s| (i, s))
-            })
+            .flat_map(|(i, l)| criterion_lines(&l.criteria).map(move |s| (i, s)))
     }
 
     /// Resolve current evidence. Old decisions stay in the run history after a repair.
@@ -151,9 +177,10 @@ impl Run {
         decision: CriterionDecision,
     ) -> Result<(), Error> {
         self.check_criterion(lane, line, revision)?;
-        let (CriterionDecision::Manual(note) | CriterionDecision::Exception(note)) = &decision;
-        if note.trim().is_empty() {
-            return Err(Error::InvalidInput("Enter an observation or reason."));
+        if let CriterionDecision::Manual(note) = &decision
+            && note.trim().is_empty()
+        {
+            return Err(Error::InvalidInput("Enter an observation."));
         }
         self.history
             .push(format!("{line} — {}", EvidenceSource::User(&decision)));

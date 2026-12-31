@@ -229,9 +229,9 @@ impl RunView {
                         label,
                         line.clone(),
                         if manual {
-                            "What did you observe?"
+                            reason::Details::Required("What did you observe?")
                         } else {
-                            "Why accept this risk?"
+                            reason::Details::Optional("Why accept this risk?")
                         },
                         w,
                         cx,
