@@ -66,6 +66,10 @@ fn kick(id: u64) -> Result<(), String> {
 
 pub(in crate::remote) fn handle(operation: Operation) -> Result<Reply, String> {
     match operation {
+        Operation::Delete { id, revision } => {
+            Journal::at(id)?.delete(revision)?;
+            Ok(Reply::Deleted(id))
+        }
         Operation::Models(agent) => {
             let _ = crate::host::environment::load();
             crate::agent::launch::pipeline_models(agent)

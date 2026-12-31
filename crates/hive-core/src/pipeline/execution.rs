@@ -97,11 +97,13 @@ pub fn advance(
 /// working folder. A test run has no checkout to prepare; the folder is where its testers
 /// keep their evidence.
 fn prepare_test_folder(run: &Run, folder: &Path) -> Result<(), String> {
-    if folder.is_dir() {
-        return Ok(());
+    if folder != super::run_folder(run.id()) {
+        return Err("The evidence folder belongs to a different profile.".into());
     }
-    check_agents(run, std::iter::empty())?;
-    std::fs::create_dir_all(folder)
+    if !folder.is_dir() {
+        check_agents(run, std::iter::empty())?;
+    }
+    super::testing::ensure_test_folder(run.id())
         .map_err(|e| format!("Creating the run folder {}: {e}", folder.display()))
 }
 

@@ -7,9 +7,9 @@ impl GitPanel {
     pub(super) fn with_facts<R>(&self, cx: &App, read: impl FnOnce(&Facts) -> R) -> R {
         let git = self.git.read(cx);
         let message = self.message.read(cx).value();
-        let push = PushTarget::of(git.push_action().as_ref(), git.status.as_ref());
+        let push = PushTarget::of(git.push_action().as_ref(), git.status.as_deref());
         read(&Facts {
-            status: git.status.as_ref(),
+            status: git.status.as_deref(),
             message: &message,
             has_remote: git.remote.is_some(),
             push,
@@ -74,7 +74,7 @@ impl GitPanel {
     }
 
     fn head(&self, cx: &App) -> Option<String> {
-        self.git.read(cx).status.as_ref()?.oid.clone()
+        self.git.read(cx).status.as_deref()?.oid.clone()
     }
 
     /// Stages every unstaged and untracked file, whatever the list filter shows.
@@ -100,15 +100,18 @@ impl GitPanel {
 
     fn commit_and_push(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Action::Push {
-            remote, publish, ..
+            remote,
+            publish,
+            branch,
         }) = self.git.read(cx).push_action()
         else {
             return;
         };
         let description = format!(
-            "Commit staged changes and publish this branch to {remote}, setting its upstream."
+            "Commit staged changes on {branch} and publish it to {remote}/{branch}, setting its upstream."
         );
         let action = Action::CommitAndPush {
+            branch,
             message: self.message.read(cx).value().to_string(),
             remote,
             publish,
@@ -191,12 +194,24 @@ impl GitPanel {
     }
 
     fn commit_and_sync(&self, cx: &mut Context<Self>) {
-        let Some(remote) = self.upstream_remote(cx) else {
+        let Some(Action::Push {
+            remote,
+            branch,
+            publish: false,
+        }) = self.git.read(cx).push_action()
+        else {
             return;
         };
         let message = self.message.read(cx).value().to_string();
         self.git.update(cx, |git, cx| {
-            git.perform(Action::CommitAndSync { message, remote }, cx)
+            git.perform(
+                Action::CommitAndSync {
+                    message,
+                    remote,
+                    branch,
+                },
+                cx,
+            )
         });
     }
 
@@ -222,6 +237,8 @@ impl GitPanel {
                             risk: git_controls::Risk::DestructiveAfterRead,
                         };
                         let action = Action::ForcePush {
+                            branch: preview.branch,
+                            destination: preview.destination,
                             remote,
                             expected: preview.expected,
                             head: preview.head,
@@ -229,7 +246,7 @@ impl GitPanel {
                         git_controls::confirm_at(git, target, action, confirmation, window, cx);
                     }
                     Err(error) => {
-                        tracing::warn!(%error, path = ?target.path, "force push preview failed");
+                        tracing::warn!(kind = error.log_kind(), path = ?target.path, "force push preview failed");
                         git.update(cx, |git, cx| {
                             git.report_message(&target, error.to_string(), cx)
                         });
@@ -324,6 +341,8 @@ mod tests {
     fn preview(total: usize, discarded: &[&str]) -> ForcePushPreview {
         ForcePushPreview {
             upstream: "origin/feature".into(),
+            branch: "feature".into(),
+            destination: "refs/heads/feature".into(),
             expected: "0123abcd".into(),
             head: "4567ef01".into(),
             discarded: discarded.iter().map(|commit| commit.to_string()).collect(),

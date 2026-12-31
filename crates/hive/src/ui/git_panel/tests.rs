@@ -73,13 +73,13 @@ fn open<'a>(
     });
     let projects = cx.new(|cx| Projects::new(&store, cx));
     let git = cx.new(|cx| Git::new(projects.clone(), cx));
-    let requests = cx.new(|cx| PullRequests::new(projects, git.clone(), cx));
+    let requests = cx.new(|cx| PullRequests::new(projects.clone(), git.clone(), cx));
     // Opening the window lets the empty project list settle before a worktree is shown.
     let cx = cx.add_empty_window();
     git.update(cx, |git, _| git.target = shown.cloned());
     let panel = cx.update(|window, cx| {
         let git = git.clone();
-        cx.new(|cx| GitPanel::over(git, store, requests, window, cx))
+        cx.new(|cx| GitPanel::over(git, projects, store, requests, window, cx))
     });
     (git, panel, cx)
 }
@@ -143,7 +143,7 @@ fn dragging_the_top_edge_can_triple_the_commit_message_height(cx: &mut TestAppCo
     use gpui_kit::{MouseButton::Left, base::Root, point, px, size};
 
     let (git, panel, cx) = open(Some(&worktree("/unused/project")), cx);
-    git.update(cx, |git, _| git.status = Some(staged_file_status()));
+    git.update(cx, |git, _| git.status = Some(staged_file_status().into()));
     cx.update(|window, cx| {
         cx.set_reduce_motion(true);
         window.replace_root(cx, |window, cx| Root::new(panel, window, cx));
@@ -233,7 +233,7 @@ fn closing_filters_stop_accepting_input_during_the_animation(cx: &mut TestAppCon
     use std::time::Duration;
 
     let (git, panel, cx) = open(Some(&worktree("/unused/project")), cx);
-    git.update(cx, |git, _| git.status = Some(staged_file_status()));
+    git.update(cx, |git, _| git.status = Some(staged_file_status().into()));
     let (files, commits) = panel.read_with(cx, |panel, _| {
         (panel.filter.clone(), panel.commit_filter.clone())
     });
@@ -279,7 +279,7 @@ fn closing_filters_stop_accepting_input_during_the_animation(cx: &mut TestAppCon
     let message = panel.read_with(cx, |panel, _| panel.message.clone());
     cx.update(|window, cx| message.focus_handle(cx).focus(window, cx));
     git.update(cx, |git, cx| {
-        git.status = Some(super::Status::default());
+        git.status = Some(super::Status::default().into());
         cx.notify();
     });
     cx.update(|window, cx| assert!(message.focus_handle(cx).is_focused(window)));
@@ -310,6 +310,57 @@ fn the_filter_and_folded_groups_stay_with_their_worktree(cx: &mut TestAppContext
     show(&git, &second, cx);
     assert_eq!(filter(&panel, cx), "");
     assert_eq!(folded(&panel, cx), ["Changes"]);
+}
+
+#[gpui::test]
+fn a_scan_removing_the_visible_checkout_drops_its_filters_and_review(cx: &mut TestAppContext) {
+    use hive_core::projects::{Head, Project, Worktree};
+
+    cx.update(gpui_kit::init);
+    let store = cx.new(Store::with_held_recovery);
+    let projects = cx.new(|cx| Projects::new(&store, cx));
+    let git = cx.new(|cx| Git::new(projects.clone(), cx));
+    let requests = cx.new(|cx| PullRequests::new(projects.clone(), git.clone(), cx));
+    cx.run_until_parked();
+    let cx = cx.add_empty_window();
+    let panel = cx.update(|window, cx| {
+        cx.new(|cx| GitPanel::over(git.clone(), projects.clone(), store, requests, window, cx))
+    });
+    let target = worktree("/unused/worktree");
+    let select = |cx: &mut VisualTestContext| {
+        projects.update(cx, |projects, cx| {
+            projects.items = vec![Project {
+                host: Host::Local,
+                name: "test".into(),
+                path: target.project.clone(),
+                identity: Default::default(),
+                filter: Default::default(),
+                worktrees: vec![Worktree {
+                    path: target.path.clone(),
+                    head: Head::Detached,
+                }],
+            }];
+            projects.select(&target.host, &target.project, Some(&target.path), cx);
+        });
+    };
+    select(cx);
+    set_filter(&panel, "lib", cx);
+    panel.update(cx, |panel, cx| panel.toggle_group("Staged", cx));
+    git.update(cx, |git, cx| {
+        git.section = super::Section::History;
+        git.set_draft(target.clone(), "old draft".into(), cx);
+    });
+    // The test store lists no projects. Its accepted scan removes even the active one.
+    projects.update(cx, |projects, cx| projects.rescan(cx).detach());
+    cx.run_until_parked();
+    assert!(git.read_with(cx, |git, _| git.target.is_none()));
+    select(cx);
+    assert_eq!(filter(&panel, cx), "");
+    assert!(folded(&panel, cx).is_empty());
+    git.read_with(cx, |git, _| {
+        assert_eq!(git.section, super::Section::Changes);
+        assert!(git.draft(&target).is_empty());
+    });
 }
 
 #[gpui::test]
@@ -403,17 +454,17 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
     });
     let projects = cx.new(|cx| Projects::new(&store, cx));
     let git = cx.new(|cx| Git::new(projects.clone(), cx));
-    let requests = cx.new(|cx| PullRequests::new(projects, git.clone(), cx));
+    let requests = cx.new(|cx| PullRequests::new(projects.clone(), git.clone(), cx));
     // Let the empty project scan finish before setting the shown worktree.
     cx.run_until_parked();
     let mut panel_handle = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         git.update(cx, |git, cx| {
             git.target = Some(shown.clone());
-            git.status = Some(staged_file_status());
+            git.status = Some(staged_file_status().into());
             git.set_draft(shown.clone(), "initial draft".into(), cx);
         });
-        let panel = cx.new(|cx| GitPanel::over(git.clone(), store, requests, window, cx));
+        let panel = cx.new(|cx| GitPanel::over(git.clone(), projects, store, requests, window, cx));
         panel_handle = Some(panel.clone());
         Root::new(panel, window, cx)
     });
@@ -505,4 +556,74 @@ fn regenerating_replaces_entered_text_instead_of_appending_to_it(cx: &mut TestAp
         message.read_with(cx, |message, _| message.value().to_string()),
         "refactor(checkout): initialize payment form earlier"
     );
+}
+
+#[gpui::test]
+fn changes_share_the_status_and_release_it_when_the_worktree_becomes_clean(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::base::Root;
+    let (git, panel, cx) = open(Some(&worktree("/unused/project")), cx);
+    let mut status = staged_file_status();
+    status.files = (0..10000)
+        .map(|i| {
+            let mut f = status.files[0].clone();
+            f.path = format!("my_project/src/worktree-example/branch/fixture_{i}.rs");
+            f
+        })
+        .collect();
+    let status = std::sync::Arc::new(status);
+    let weak = std::sync::Arc::downgrade(&status);
+    git.update(cx, |g, cx| {
+        g.status = Some(status);
+        cx.notify();
+    });
+    cx.update(|w, cx| {
+        w.replace_root(cx, |w, cx| Root::new(panel.clone(), w, cx));
+        w.draw(cx).clear(cx);
+    });
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.change_files().len(), 10000);
+        assert!(std::ptr::eq(
+            p.change_files().as_ptr(),
+            weak.upgrade().unwrap().files.as_ptr()
+        ));
+        p.changes_list.scroll_to(gpui::ListOffset {
+            item_ix: 9_000,
+            ..Default::default()
+        });
+    });
+    git.update(cx, |g, cx| {
+        g.status = Some(super::Status::default().into());
+        cx.notify();
+    });
+    cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+    assert_eq!(
+        panel.read_with(cx, |p, _| (p.change_files().len(), p.change_rows.len())),
+        (0, 0)
+    );
+    assert!(
+        weak.upgrade().is_none(),
+        "clean panel retained the old status"
+    );
+    git.update(cx, |g, cx| {
+        g.status = Some(staged_file_status().into());
+        cx.notify();
+    });
+    cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+    panel.read_with(cx, |p, _| {
+        assert_eq!(p.change_files().len(), 1);
+        assert_eq!(p.change_rows.len(), 2);
+        assert_eq!(
+            p.changes_list.logical_scroll_top(),
+            gpui::ListOffset::default()
+        );
+        assert!(p.selected_change.is_none());
+    });
 }

@@ -78,6 +78,28 @@ pub fn browse(
     }
 }
 
+pub(crate) fn discard_versions(
+    host: &Host,
+    root: &Path,
+    paths: &[String],
+) -> Result<Vec<String>, Error> {
+    let request = Request::DiscardVersions {
+        root: root.into(),
+        paths: paths.to_vec(),
+    };
+    match request_with(host, request, &command::Cancellation::default())? {
+        Response::DiscardVersions(versions)
+            if versions.len() == paths.len()
+                && versions
+                    .iter()
+                    .all(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit())) =>
+        {
+            Ok(versions)
+        }
+        _ => Err(Error::Protocol("invalid worktree fingerprints".into())),
+    }
+}
+
 fn request_with(
     host: &Host,
     request: Request,

@@ -66,6 +66,10 @@ pub(crate) enum Signal {
 
 /// What the text between `OSC` and its terminator says to Hive.
 fn sequence(body: &[u8]) -> Option<Signal> {
+    // A program echoing our own answer must not start another query/reply cycle.
+    if body == &QUERY_REPLY[INTRODUCER.len()..QUERY_REPLY.len() - b"\x1b\\".len()] {
+        return None;
+    }
     if let Some(payload) = body.strip_prefix(b"7501;") {
         return parse(payload);
     }
@@ -335,6 +339,7 @@ mod tests {
     fn the_support_query_is_recognized() {
         assert_eq!(parse(b"?"), Some(Signal::Query));
         assert_eq!(scan(&[b"\x1b]7501;?\x1b\\"]), vec![Signal::Query]);
+        assert!(scan(&[super::QUERY_REPLY]).is_empty());
     }
 
     #[test]

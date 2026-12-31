@@ -328,10 +328,9 @@ fn file_lines(root: &Path, relative: &Path, regex: &Regex) -> Result<Vec<LineMat
     let path = resolve_within(root, relative)?;
     let bytes = read_bytes(&path, MAX_FILE_BYTES, "file is too large to search")?;
     let text = document_text(&path, &bytes)?;
-    // Columns must match the editor, which drops the BOM.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let text = super::editor_text(text, super::uniform_crlf_count(text));
     // Read one extra match so the collector can report a truncated single file.
-    Ok(lines::matches(text, regex, MAX_MATCHED_LINES + 1))
+    Ok(lines::matches(&text, regex, MAX_MATCHED_LINES + 1))
 }
 
 /// Compile a query; literal text is escaped, whole words get Unicode word boundaries.

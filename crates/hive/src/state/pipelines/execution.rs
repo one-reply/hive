@@ -109,7 +109,7 @@ impl Pipelines {
                     Ok(Work::Prepared(members, path)) => {
                         let saved = p.store.update(cx, |s, cx| {
                             s.checkpoint_pipelines(cx, |library| {
-                                if let Some(run) = library.runs.iter_mut().find(|r| r.id() == id) {
+                                if let Some(run) = library.run_mut(id) {
                                     for index in members {
                                         run.record_worktree(index, path.clone());
                                     }

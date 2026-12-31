@@ -59,7 +59,7 @@ impl BranchPicker {
                         );
                     }
                     Err(error) => {
-                        tracing::warn!(%error, path = ?picker.target.path, "remote branch deletion preview failed");
+                        tracing::warn!(kind = error.log_kind(), path = ?picker.target.path, "remote branch deletion preview failed");
                         picker.git.update(cx, |git, cx| {
                             git.report_message(&picker.target, error.to_string(), cx)
                         });
@@ -92,7 +92,7 @@ fn confirm_local_delete(
                 return;
             };
             let merged = merged.unwrap_or_else(|error| {
-                tracing::warn!(%error, branch = %name, "merge check failed");
+                tracing::warn!(kind = error.log_kind(), branch = %name, "merge check failed");
                 true
             });
             let confirmation = if merged {

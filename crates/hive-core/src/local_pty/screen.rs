@@ -3,7 +3,7 @@
 
 use super::snapshot;
 use crate::program_status::{self, ProgramState, QUERY_REPLY, Scanner, Signal};
-use crate::pty_server::{Attachment, Mirror, Running};
+use crate::pty_server::{Attachment, Mirror, REPLY_BATCH, Running};
 use crate::terminal::{self, KeyboardStackGuard, TerminalSize};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::term::{Config, Term};
@@ -42,6 +42,15 @@ struct Said {
     size: TerminalSize,
 }
 
+impl Said {
+    fn answer(&mut self, bytes: &[u8]) {
+        // Keep only whole escape sequences when a program floods us with queries.
+        if bytes.len() <= REPLY_BATCH - self.answers.len() {
+            self.answers.extend_from_slice(bytes);
+        }
+    }
+}
+
 impl Replies {
     fn lock(&self) -> MutexGuard<'_, Said> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
@@ -52,10 +61,10 @@ impl EventListener for Replies {
     fn send_event(&self, event: Event) {
         let mut said = self.lock();
         match event {
-            Event::PtyWrite(text) => said.answers.extend_from_slice(text.as_bytes()),
+            Event::PtyWrite(text) => said.answer(text.as_bytes()),
             Event::ColorRequest(index, format) => {
                 if let Some(color) = terminal::reported_color(index) {
-                    said.answers.extend_from_slice(format(color).as_bytes());
+                    said.answer(format(color).as_bytes());
                 }
             }
             Event::TextAreaSizeRequest(format) => {
@@ -66,7 +75,7 @@ impl EventListener for Replies {
                     cell_width: size.cell_width,
                     cell_height: size.cell_height,
                 });
-                said.answers.extend_from_slice(reply.as_bytes());
+                said.answer(reply.as_bytes());
             }
             Event::Title(title) => said.title = Some(title),
             Event::ResetTitle => said.title = None,
@@ -140,7 +149,7 @@ impl Mirror for Screen {
         let (status, replies) = (&mut self.status, &self.replies);
         self.scanner.feed(bytes, |signal| match signal {
             Signal::Report(state) => *status = Some(state),
-            Signal::Query => replies.lock().answers.extend_from_slice(QUERY_REPLY),
+            Signal::Query => replies.lock().answer(QUERY_REPLY),
             // The attached pane reads the sequence itself in the output it is sent.
             Signal::Notify => {}
         });

@@ -535,3 +535,46 @@ fn the_whole_match_reference_is_an_identity_only_in_regex_mode() {
         assert_eq!(apply_replacements("xX", &edits), replacement.repeat(2));
     }
 }
+
+#[test]
+fn search_and_replacement_use_the_same_text_for_open_and_closed_files() {
+    let f = Fixture::new();
+    for (raw, matched) in [
+        ("a\r\nb\r\n", r"a\nb"),
+        ("\u{feff}a\r\nb\r\n", r"a\nb"),
+        ("\u{feff}a\r\nb\n", r"a\r\nb"),
+    ] {
+        let paths = [f.write("a.txt", raw)];
+        let input = crate::files::Snapshot::parse(&paths[0], raw.as_bytes()).unwrap();
+        for pattern in [r"a\nb", r"a\r\nb"] {
+            let query = Query {
+                text: pattern.into(),
+                regex: true,
+                ..Query::default()
+            };
+            let (closed, _) = f.search(&paths, &query);
+            let mut open = Vec::new();
+            search_with_buffers(
+                &f.0,
+                &paths,
+                &query,
+                &Cancellation::default(),
+                |_| Some(input.text()),
+                |file| open.push(file),
+            )
+            .unwrap();
+            let matcher = Matcher::new(&query).unwrap();
+            let edits = matcher.replacements(&input.text(), "x", 1, 100).unwrap();
+            assert_eq!(closed, open);
+            assert_eq!(closed.len(), usize::from(pattern == matched));
+            assert_eq!(edits.len(), closed.len());
+            if let Some(file) = closed.first() {
+                let row = &file.lines[0];
+                assert_eq!((row.line, row.column), (0, 0));
+                assert_eq!(row.end, Some(lsp_types::Position::new(1, 1)));
+                let replaced = apply_replacements(&input.text(), &edits);
+                assert_eq!(input.encode(&replaced), raw.replace("a\r\nb", "x"));
+            }
+        }
+    }
+}

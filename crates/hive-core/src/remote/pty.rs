@@ -195,6 +195,9 @@ pub fn history(
 pub struct Foreground {
     /// Recognized agent in the PTY's foreground process group.
     pub agent: Option<crate::agent::AgentKind>,
+    /// Process that matched the agent. Older helpers only identified its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pid: Option<u32>,
     /// Conversation identified from the CLI's own records.
     pub conversation: Option<crate::agent::launch::ResumeSession>,
     /// Host activity and explicit lifecycle reports, when the PTY owner supports them.
@@ -209,6 +212,8 @@ pub struct Foreground {
 pub struct Signals {
     /// The agent's explicit hook or OSC 7501 status.
     pub reported: Option<crate::agent::AgentStatus>,
+    /// Whether this report is Claude's reminder that a new prompt is welcome.
+    pub idle_prompt: bool,
     /// Recent output independent of input, echo or resize.
     pub streaming: bool,
     /// Turns the agent reported starting since the PTY opened, so a turn shorter than the
@@ -325,6 +330,42 @@ mod tests {
         .unwrap();
         let signals = row.signals.unwrap();
         assert_eq!((signals.turns, signals.streaming), (0, true));
+        assert_eq!(row.agent_pid, None);
+        assert!(!signals.idle_prompt);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn older_clients_can_read_the_agent_from_a_new_foreground_report() {
+        #[derive(Deserialize)]
+        struct PreviousSignals {
+            reported: Option<crate::agent::AgentStatus>,
+        }
+        #[derive(Deserialize)]
+        struct Previous {
+            agent: Option<crate::agent::AgentKind>,
+            signals: Option<PreviousSignals>,
+        }
+        let report = Foreground {
+            agent: Some(crate::agent::AgentKind::ClaudeCode),
+            agent_pid: Some(42),
+            signals: Some(Signals {
+                reported: Some(crate::agent::AgentStatus::WaitingInput),
+                idle_prompt: true,
+                ..Signals::default()
+            }),
+            ..Foreground::default()
+        };
+        let bytes = serde_json::to_vec(&report).unwrap();
+        let old: Previous = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(old.agent, report.agent);
+        assert_eq!(
+            old.signals.unwrap().reported,
+            report.signals.unwrap().reported
+        );
+        let current: Foreground = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(current.agent_pid, Some(42));
+        assert!(current.signals.unwrap().idle_prompt);
     }
 
     #[test]

@@ -178,21 +178,43 @@ impl Document {
             // Even undoing to the previous baseline can leave edits after the write lands.
             self.pending_focus_save = Some(self.revision);
         } else if self.dirty {
-            self.start_save(None, window, cx);
+            self.start_save(None, self.editor.read(cx).text().clone(), window, cx);
         }
     }
 
-    /// Completion is true only if this exact buffer is clean after the serialized write.
+    /// A close guard can join an autosave without requesting another write.
+    pub(crate) fn save_for_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> async_channel::Receiver<bool> {
+        if self.saving {
+            self.wait_for_save()
+        } else {
+            self.save(None, window, cx)
+        }
+    }
+
+    fn wait_for_save(&mut self) -> async_channel::Receiver<bool> {
+        let (done, receiver) = async_channel::bounded(1);
+        self.save_waiters.retain(|waiter| !waiter.is_closed());
+        self.save_waiters.push(done);
+        receiver
+    }
+
+    /// Completion is true only if the editor is clean after the last requested write.
     pub fn save(
         &mut self,
         overwrite: Option<Snapshot>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> async_channel::Receiver<bool> {
-        let (done, receiver) = async_channel::bounded(1);
-        self.save_waiters.push(done);
-        if !self.saving {
-            self.start_save(overwrite, window, cx);
+        let receiver = self.wait_for_save();
+        let text = self.editor.read(cx).text().clone();
+        if self.saving {
+            self.pending_save = Some(text);
+        } else {
+            self.start_save(overwrite, text, window, cx);
         }
         receiver
     }
@@ -206,6 +228,7 @@ impl Document {
     fn start_save(
         &mut self,
         overwrite: Option<Snapshot>,
+        text: Rope,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -233,12 +256,13 @@ impl Document {
         self.loading = false;
         self.saving = true;
         self.error = None;
-        let (target, path, text) = (self.target.clone(), self.path.clone(), self.text(cx));
+        let (target, path) = (self.target.clone(), self.path.clone());
         self._save = Some(cx.spawn_in(window, async move |this, cx| {
+            let writing = text.clone();
             let result =
                 crate::state::file_io::run(cx.background_executor().clone(), move |cancellation| {
                     files::Access::new(&target.host, cancellation)
-                        .save(&target.path, &path, &expected, &text)
+                        .save(&target.path, &path, &expected, &writing.to_string())
                         .map_err(|e| e.to_string())
                 })
                 .await;
@@ -246,6 +270,7 @@ impl Document {
                 this.saving = false;
                 cx.notify();
                 let focus_revision = this.pending_focus_save.take();
+                let pending = this.pending_save.take();
                 match result {
                     Ok(snapshot) => {
                         this.base = Some(snapshot);
@@ -253,13 +278,17 @@ impl Document {
                         this.update_dirty(cx);
                         this._backup = None;
                         this.flush_recovery(cx);
-                        this.language_saved(cx);
+                        this.language_saved(&text, cx);
                         this.emit(DocumentEvent::Saved(this.target.clone()), cx);
-                        if focus_revision == Some(this.revision)
-                            && this.dirty
+                        let next = if focus_revision == Some(this.revision)
                             && this.saves_on_focus_change(cx)
                         {
-                            this.start_save(None, window, cx);
+                            this.dirty.then(|| this.editor.read(cx).text().clone())
+                        } else {
+                            pending.filter(|next| *next != text)
+                        };
+                        if let Some(next) = next {
+                            this.start_save(None, next, window, cx);
                             return;
                         }
                     }
@@ -276,6 +305,7 @@ impl Document {
                 let _ = this.update(cx, |this, cx| {
                     this.saving = false;
                     this.pending_focus_save = None;
+                    this.pending_save = None;
                     this.finish_save(false);
                     cx.notify();
                 });

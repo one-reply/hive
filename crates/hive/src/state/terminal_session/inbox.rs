@@ -37,6 +37,40 @@ pub(crate) struct Message {
     pub(crate) done: Delivered,
 }
 
+pub(super) struct Queued {
+    message: Message,
+    pasted: Option<Pasted>,
+}
+
+struct Pasted {
+    shell: u32,
+    agent_pid: u32,
+    typed_at: Option<Instant>,
+    before: Option<String>,
+}
+
+impl Queued {
+    fn finish(self, result: Result<(), ApiError>, cx: &mut App) {
+        let result = result.map_err(|mut error| {
+            if self.pasted.is_some() {
+                error.message = format!("Hive sent the paste but did not press Enter. Check the pane before retrying. {}", error.message);
+            }
+            error
+        });
+        (self.message.done)(result, cx);
+    }
+}
+
+fn check_deadline(deadline: Instant) -> Result<(), ApiError> {
+    if Instant::now() >= deadline {
+        return Err(ApiError::new(
+            ErrorCode::Timeout,
+            "The delivery deadline passed",
+        ));
+    }
+    Ok(())
+}
+
 /// What Hive knows about the recipient, from [`crate::state::agents::Agents::recipient`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Recipient {
@@ -45,6 +79,8 @@ pub(crate) struct Recipient {
     pub(crate) exact: bool,
     /// The agent takes typed input during a turn and runs it next, as Claude Code does.
     pub(crate) queues_input: bool,
+    /// Only Claude's explicit idle reminder lets a WaitingInput prompt receive Enter.
+    pub(crate) idle_prompt: bool,
     /// Claude Code started by Hive that has not reported yet: it may show a trust prompt.
     pub(crate) awaiting_report: bool,
     /// When the agent last reported `idle` after another status.
@@ -92,7 +128,10 @@ impl TerminalSession {
     }
 
     pub(crate) fn queue_message(&mut self, message: Message, cx: &mut Context<Self>) {
-        self.inbox.push_back(message);
+        self.inbox.push_back(Queued {
+            message,
+            pasted: None,
+        });
         if self.inbox_task.is_none() {
             self.deliver_inbox(cx);
         }
@@ -108,7 +147,7 @@ impl TerminalSession {
         // Answering may update `Agents`; never from inside this entity's update.
         cx.defer(move |cx| {
             for message in messages {
-                (message.done)(
+                message.finish(
                     Err(ApiError::new(
                         ErrorCode::AgentGone,
                         "The recipient's terminal exited",
@@ -126,7 +165,7 @@ impl TerminalSession {
                     let next = this
                         .inbox
                         .front()
-                        .map(|message| (message.agent, message.deadline));
+                        .map(|queued| (queued.message.agent, queued.message.deadline));
                     if next.is_none() {
                         this.inbox_task = None;
                     }
@@ -142,12 +181,16 @@ impl TerminalSession {
                 if result.is_err() {
                     tracing::info!(terminal = ?this.entity_id(), "agent message not delivered");
                 }
-                cx.update(|cx| (message.done)(result, cx));
+                cx.update(|cx| message.finish(result, cx));
             }
         }));
     }
 
-    fn message_step(&self, agent: AgentKind, cx: &Context<Self>) -> Result<(Step, u32), ApiError> {
+    fn message_step(
+        &self,
+        agent: AgentKind,
+        recipient: Recipient,
+    ) -> Result<(Step, u32), ApiError> {
         if let SessionStatus::Failed(error) = &self.status {
             return Err(ApiError::new(ErrorCode::AgentGone, error.clone()));
         }
@@ -167,7 +210,6 @@ impl TerminalSession {
         if !terminal.mode().contains(TermMode::BRACKETED_PASTE) {
             return Ok((Step::Retry("The agent's prompt is not open"), pid));
         }
-        let recipient = AppState::get(cx).agents.read(cx).recipient(cx.entity_id());
         let now = Instant::now();
         let activity = terminal.activity();
         let step = step(
@@ -180,48 +222,88 @@ impl TerminalSession {
         Ok((step, pid))
     }
 
-    /// Pastes the next message if the terminal still allows it; returns the screen before the
-    /// paste when Enter must wait for it to change, `Ok(None)` to retry later.
+    /// Recheck after the foreground lookup. A busy agent can be retried only before the paste.
     fn paste_message(
         &mut self,
-        agent: AgentKind,
-        pid: u32,
+        shell: u32,
+        foreground: Option<(AgentKind, u32)>,
+        recipient: Recipient,
         cx: &mut Context<Self>,
-    ) -> Result<Option<Option<String>>, ApiError> {
-        let (step, current) = self.message_step(agent, cx)?;
+    ) -> Result<bool, ApiError> {
+        let message = &self.inbox.front().ok_or_else(gone)?.message;
+        check_deadline(message.deadline)?;
+        let (step, current) = self.message_step(message.agent, recipient)?;
         let verify = match step {
-            Step::Paste { verify } if current == pid => verify,
+            Step::Paste { verify } if current == shell => verify,
             Step::Refuse(code, reason) => return Err(ApiError::new(code, reason)),
-            _ => return Ok(None),
+            _ => return Ok(false),
+        };
+        let Some((_, agent_pid)) = foreground.filter(|(agent, _)| *agent == message.agent) else {
+            return Err(ApiError::new(
+                ErrorCode::NoAgent,
+                "Could not verify the recipient process in the foreground of its pane",
+            ));
         };
         let terminal = self.terminal().ok_or_else(gone)?;
-        let text = &self.inbox.front().ok_or_else(gone)?.text;
-        let bytes = hive_core::agent::draft::paste_bytes(text, terminal.mode())
+        let bytes = hive_core::agent::draft::paste_bytes(&message.text, terminal.mode())
             .ok_or_else(|| ApiError::new(ErrorCode::NotReady, "The agent's prompt is not open"))?;
         let before = verify.then(|| screen(terminal));
+        check_deadline(message.deadline)?;
         self.enqueue_input(Input::Bytes(bytes), cx);
-        Ok(Some(before))
+        self.inbox.front_mut().ok_or_else(gone)?.pasted = Some(Pasted {
+            shell,
+            agent_pid,
+            typed_at: self.typed_at,
+            before,
+        });
+        Ok(true)
     }
 
     fn submit_message(
         &mut self,
-        before: Option<String>,
+        foreground: Option<(AgentKind, u32)>,
+        recipient: Recipient,
         cx: &mut Context<Self>,
     ) -> Result<(), ApiError> {
+        let queued = self.inbox.front().ok_or_else(gone)?;
+        let pasted = queued.pasted.as_ref().ok_or_else(gone)?;
         let terminal = self.terminal().filter(|_| !self.exited).ok_or_else(gone)?;
-        let recipient = AppState::get(cx).agents.read(cx).recipient(cx.entity_id());
-        if recipient.status == Some(AgentStatus::WaitingApproval) {
+        if self.shell_pid() != Some(pasted.shell)
+            || foreground != Some((queued.message.agent, pasted.agent_pid))
+        {
             return Err(ApiError::new(
-                ErrorCode::AgentBlocked,
-                "A permission prompt appeared after the message was pasted; it was not submitted and stays in the agent's prompt",
+                ErrorCode::AgentGone,
+                "The foreground process changed",
             ));
         }
-        if before.is_some_and(|before| before == screen(terminal)) {
+        if self.typed_at != pasted.typed_at
+            || self.paste_task.is_some()
+            || !self.pending_input.is_empty()
+        {
             return Err(ApiError::new(
                 ErrorCode::NotReady,
-                "The agent did not show the pasted message, so it may be displaying a dialog; nothing was submitted",
+                "The pane received other input",
             ));
         }
+        let now = Instant::now();
+        let verify = match step(recipient, terminal.activity().is_streaming(now), false, now) {
+            Step::Paste { verify } => verify,
+            Step::Retry(reason) => return Err(ApiError::new(ErrorCode::NotReady, reason)),
+            Step::Refuse(code, reason) => return Err(ApiError::new(code, reason)),
+        };
+        if !terminal.mode().contains(TermMode::BRACKETED_PASTE)
+            || (verify && pasted.before.is_none())
+            || pasted
+                .before
+                .as_ref()
+                .is_some_and(|before| *before == screen(terminal))
+        {
+            return Err(ApiError::new(
+                ErrorCode::NotReady,
+                "Could not confirm the agent's prompt",
+            ));
+        }
+        check_deadline(queued.message.deadline)?;
         self.enqueue_input(Input::Bytes(b"\r".to_vec()), cx);
         Ok(())
     }
@@ -234,54 +316,47 @@ async fn deliver(
     deadline: Instant,
     cx: &mut AsyncApp,
 ) -> Result<(), ApiError> {
+    check_deadline(deadline)?;
     let agents = cx.update(|cx| AppState::get(cx).agents.clone());
     let refresh = |cx: &mut AsyncApp| {
-        agents.update(cx, |agents, cx| agents.refresh_reports(cx));
+        agents.update(cx, |agents, cx| {
+            agents.refresh_reports(cx);
+            agents.recipient(this.entity_id())
+        })
     };
     loop {
-        refresh(cx);
+        check_deadline(deadline)?;
+        let recipient = refresh(cx);
         let (step, pid) = this
-            .update(cx, |this, cx| this.message_step(agent, cx))
+            .read_with(cx, |this, _| this.message_step(agent, recipient))
             .map_err(|_| gone())??;
-        let reason = match step {
+        match step {
             Step::Refuse(code, reason) => return Err(ApiError::new(code, reason)),
-            Step::Retry(reason) => reason,
+            Step::Retry(_) => {}
             Step::Paste { .. } => {
-                if foreground_agent(this, &agents, pid, cx).await? != Some(agent) {
-                    return Err(ApiError::new(
-                        ErrorCode::NoAgent,
-                        format!(
-                            "{} is no longer in the foreground of its pane",
-                            agent.name()
-                        ),
-                    ));
-                }
-                refresh(cx);
+                let foreground = foreground_agent(this, &agents, pid, cx).await?;
+                let recipient = refresh(cx);
                 let pasted = this
-                    .update(cx, |this, cx| this.paste_message(agent, pid, cx))
+                    .update(cx, |this, cx| {
+                        this.paste_message(pid, foreground, recipient, cx)
+                    })
                     .map_err(|_| gone())??;
-                if let Some(before) = pasted {
+                if pasted {
                     cx.background_executor().timer(ECHO_DELAY).await;
-                    refresh(cx);
-                    // An SSH pane's status comes from its host: a permission prompt that
-                    // appeared after the paste must be seen before Enter answers it.
-                    if this
-                        .read_with(cx, |this, _| this.remote_pty.is_some())
-                        .unwrap_or(false)
-                    {
-                        foreground_agent(this, &agents, pid, cx).await?;
-                    }
+                    check_deadline(deadline)?;
+                    let foreground = foreground_agent(this, &agents, pid, cx).await?;
+                    let recipient = refresh(cx);
                     return this
-                        .update(cx, |this, cx| this.submit_message(before, cx))
+                        .update(cx, |this, cx| {
+                            this.submit_message(foreground, recipient, cx)
+                        })
                         .map_err(|_| gone())?;
                 }
-                "The agent became busy"
             }
-        };
-        if Instant::now() >= deadline {
-            return Err(ApiError::new(ErrorCode::NotReady, reason));
         }
-        cx.background_executor().timer(RETRY).await;
+        cx.background_executor()
+            .timer(RETRY.min(deadline.saturating_duration_since(Instant::now())))
+            .await;
     }
 }
 
@@ -292,7 +367,7 @@ async fn foreground_agent(
     agents: &Entity<Agents>,
     pid: u32,
     cx: &mut AsyncApp,
-) -> Result<Option<AgentKind>, ApiError> {
+) -> Result<Option<(AgentKind, u32)>, ApiError> {
     let remote = this
         .read_with(cx, |this, _| {
             this.remote_pty.clone().map(|pty| (this.host.clone(), pty))
@@ -301,10 +376,12 @@ async fn foreground_agent(
     if let Some((host, pty)) = remote {
         let session = this.entity_id();
         let observed = Agents::look_now(&agents.downgrade(), session, host, pty, cx).await?;
-        return Ok(observed.agent);
+        return Ok(observed
+            .agent
+            .zip(observed.agent_pid.filter(|pid| *pid != 0)));
     }
     cx.background_executor()
-        .spawn(async move { ProcessTable::snapshot().map(|table| table.foreground_agent(pid)) })
+        .spawn(async move { ProcessTable::snapshot().map(|table| table.foreground_agent_process(pid)) })
         .await
         .map_err(|error| ApiError::new(ErrorCode::NotReady, error.to_string()))
 }
@@ -319,6 +396,12 @@ fn step(recipient: Recipient, streaming: bool, typing: bool, now: Instant) -> St
                 "The agent waits for a permission decision; ask the user to look at its pane",
             );
         }
+        Some(AgentStatus::WaitingInput) if !recipient.idle_prompt => {
+            return Step::Refuse(
+                ErrorCode::AgentBlocked,
+                "The agent may be asking the user a question",
+            );
+        }
         None => return Step::Retry("The agent has not appeared in its pane yet"),
         Some(_) => {}
     }
@@ -330,7 +413,7 @@ fn step(recipient: Recipient, streaming: bool, typing: bool, now: Instant) -> St
     if typing {
         return Step::Retry("The user is typing in this pane");
     }
-    // WaitingInput also covers Claude's question dialogs, which hooks do not tell apart.
+    // Even an idle reminder requires a visible echo before submission.
     if recipient.exact
         && recipient.queues_input
         && recipient.status != Some(AgentStatus::WaitingInput)
@@ -355,153 +438,4 @@ fn gone() -> ApiError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{AgentStatus, ErrorCode, IDLE_SETTLE, Recipient, Step};
-    use std::time::{Duration, Instant};
-
-    /// A moment well after the agent's last `idle` report, so the report has settled.
-    fn now() -> Instant {
-        epoch() + IDLE_SETTLE + Duration::from_secs(1)
-    }
-
-    fn epoch() -> Instant {
-        static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        *EPOCH.get_or_init(Instant::now)
-    }
-
-    fn step(recipient: Recipient, streaming: bool, typing: bool) -> Step {
-        super::step(recipient, streaming, typing, now())
-    }
-
-    fn recipient(status: AgentStatus, exact: bool) -> Recipient {
-        Recipient {
-            status: Some(status),
-            exact,
-            queues_input: exact,
-            awaiting_report: false,
-            idle_since: exact.then(epoch),
-        }
-    }
-
-    #[test]
-    fn permission_prompts_are_never_answered() {
-        for exact in [true, false] {
-            assert!(matches!(
-                step(recipient(AgentStatus::WaitingApproval, exact), false, false),
-                Step::Refuse(ErrorCode::AgentBlocked, _)
-            ));
-        }
-    }
-
-    #[test]
-    fn claude_with_hooks_takes_messages_even_while_working() {
-        assert_eq!(
-            step(recipient(AgentStatus::Working, true), true, false),
-            Step::Paste { verify: false }
-        );
-        assert_eq!(
-            step(recipient(AgentStatus::Done, true), false, false),
-            Step::Paste { verify: false }
-        );
-    }
-
-    #[test]
-    fn estimated_agents_wait_for_a_pause_and_verify_the_paste() {
-        assert!(matches!(
-            step(recipient(AgentStatus::Working, false), true, false),
-            Step::Retry(_)
-        ));
-        assert_eq!(
-            step(recipient(AgentStatus::Idle, false), false, false),
-            Step::Paste { verify: true }
-        );
-        assert_eq!(
-            step(recipient(AgentStatus::WaitingInput, true), false, false),
-            Step::Paste { verify: true }
-        );
-    }
-
-    #[test]
-    fn exact_agents_that_do_not_queue_input_wait_for_the_turn_and_verify_the_paste() {
-        let codex = |status| Recipient {
-            queues_input: false,
-            ..recipient(status, true)
-        };
-        assert!(matches!(
-            step(codex(AgentStatus::Working), false, false),
-            Step::Retry(_)
-        ));
-        assert_eq!(
-            step(codex(AgentStatus::Idle), false, false),
-            Step::Paste { verify: true }
-        );
-        // Its prompt animation keeps output flowing while it reports Idle.
-        assert_eq!(
-            step(codex(AgentStatus::Idle), true, false),
-            Step::Paste { verify: true }
-        );
-        // An Idle that has just arrived may still turn back into Working.
-        let fresh = Recipient {
-            idle_since: Some(now() - IDLE_SETTLE / 2),
-            ..codex(AgentStatus::Idle)
-        };
-        assert!(matches!(step(fresh, false, false), Step::Retry(_)));
-        assert!(matches!(
-            step(codex(AgentStatus::WaitingApproval), false, false),
-            Step::Refuse(ErrorCode::AgentBlocked, _)
-        ));
-    }
-
-    #[test]
-    fn startup_and_typing_users_hold_messages_back() {
-        let starting = Recipient {
-            awaiting_report: true,
-            ..recipient(AgentStatus::Idle, false)
-        };
-        assert!(matches!(step(starting, false, false), Step::Retry(_)));
-        assert!(matches!(
-            step(recipient(AgentStatus::Idle, true), false, true),
-            Step::Retry(_)
-        ));
-        let unseen = Recipient {
-            status: None,
-            exact: false,
-            queues_input: false,
-            awaiting_report: false,
-            idle_since: None,
-        };
-        assert!(matches!(step(unseen, false, false), Step::Retry(_)));
-    }
-
-    #[test]
-    fn a_pause_never_covers_a_dialog_or_a_turn() {
-        for exact in [true, false] {
-            for status in [AgentStatus::Working, AgentStatus::WaitingApproval] {
-                assert!(!recipient(status, exact).has_paused(false, now()));
-            }
-        }
-        let unseen = Recipient {
-            status: None,
-            ..recipient(AgentStatus::Idle, false)
-        };
-        assert!(!unseen.has_paused(false, now()));
-    }
-
-    #[test]
-    fn a_report_decides_the_pause_and_output_decides_without_one() {
-        let codex = recipient(AgentStatus::Idle, true);
-        assert!(codex.has_paused(true, now()));
-        assert!(!codex.has_paused(false, epoch() + IDLE_SETTLE / 2));
-        assert!(codex.has_paused(false, epoch() + IDLE_SETTLE));
-        for status in [
-            AgentStatus::Done,
-            AgentStatus::WaitingInput,
-            AgentStatus::Failed,
-        ] {
-            assert!(recipient(status, true).has_paused(true, epoch()));
-        }
-        let estimated = recipient(AgentStatus::Idle, false);
-        assert!(estimated.has_paused(false, now()));
-        assert!(!estimated.has_paused(true, now()));
-    }
-}
+mod tests;

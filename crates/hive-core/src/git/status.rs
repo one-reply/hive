@@ -116,7 +116,7 @@ impl Status {
 
 /// Blocking, non-locking status read. Unknown porcelain headers are ignored.
 pub fn read(host: &Host, cwd: &Path) -> Result<Status, GitError> {
-    porcelain(host, cwd, &[])
+    porcelain(host, cwd, &[], |_, _, _| {})
 }
 
 /// Blocking: read status with line counts and this worktree's stash entries for display,
@@ -125,7 +125,7 @@ pub fn read(host: &Host, cwd: &Path) -> Result<Status, GitError> {
 pub fn read_with_stats(host: &Host, cwd: &Path) -> Result<Status, GitError> {
     // The header counts the whole repository's stash for free; only a repository that has
     // one pays for reading which entries are this worktree's.
-    let mut status = porcelain(host, cwd, &["--show-stash"])?;
+    let mut status = porcelain(host, cwd, &["--show-stash"], |_, _, _| {})?;
     if status.stashes > 0 {
         status.stashes = stash::count(host, cwd).unwrap_or_else(|error| {
             tracing::warn!(%error, path = %cwd.display(), "stash entries unavailable");
@@ -136,7 +136,13 @@ pub fn read_with_stats(host: &Host, cwd: &Path) -> Result<Status, GitError> {
     Ok(status)
 }
 
-fn porcelain(host: &Host, cwd: &Path, extra: &[&str]) -> Result<Status, GitError> {
+/// Also yields each changed tracked path's index mode and blob from the same status read.
+pub(super) fn porcelain(
+    host: &Host,
+    cwd: &Path,
+    extra: &[&str],
+    index_entry: impl FnMut(&str, &str, &str),
+) -> Result<Status, GitError> {
     let mut args = vec![
         "--no-optional-locks",
         "status",
@@ -146,7 +152,10 @@ fn porcelain(host: &Host, cwd: &Path, extra: &[&str]) -> Result<Status, GitError
         "--untracked-files=all",
     ];
     args.extend_from_slice(extra);
-    parse(&bytes(host, cwd, &args, None, READ_LIMIT, false)?)
+    parse_with_index(
+        &bytes(host, cwd, &args, None, READ_LIMIT, false)?,
+        index_entry,
+    )
 }
 
 fn change(code: u8) -> Result<Option<Change>, GitError> {
@@ -167,7 +176,15 @@ fn unknown() -> GitError {
     GitError::Invalid("Unknown Git status; refresh or inspect it in the terminal.".into())
 }
 
+#[cfg(test)]
 fn parse(raw: &[u8]) -> Result<Status, GitError> {
+    parse_with_index(raw, |_, _, _| {})
+}
+
+fn parse_with_index(
+    raw: &[u8],
+    mut index_entry: impl FnMut(&str, &str, &str),
+) -> Result<Status, GitError> {
     let mut result = Status::default();
     let mut compared = false;
     let mut records = raw.split(|b| *b == 0).filter(|r| !r.is_empty());
@@ -218,6 +235,9 @@ fn parse(raw: &[u8]) -> Result<Status, GitError> {
         let fields: Vec<_> = line.splitn(count, ' ').collect();
         if fields.len() != count || fields[1].len() != 2 {
             return Err(malformed());
+        }
+        if kind != b'u' {
+            index_entry(fields[count - 1], fields[4], fields[7]);
         }
         let xy = fields[1].as_bytes();
         let conflict = if kind == b'u' {

@@ -71,10 +71,10 @@ impl Git {
                         Ok(_) if this.target.as_ref() == Some(&target) => this.refresh(false, cx),
                         Ok(_) => {}
                         Err(error) if cancelled.is_cancelled() => {
-                            tracing::debug!(path = ?target.path, %error, "background fetch cancelled");
+                            tracing::debug!(path = ?target.path, kind = error.log_kind(), "background fetch cancelled");
                         }
                         Err(error) => {
-                            tracing::warn!(path = ?target.path, %error, "background fetch failed");
+                            tracing::warn!(path = ?target.path, kind = error.log_kind(), "background fetch failed");
                         }
                     }
                 });

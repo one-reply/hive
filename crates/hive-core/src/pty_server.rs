@@ -36,6 +36,10 @@ pub(crate) const ACK: u8 = b'+';
 const DATA: u8 = b'D';
 const SIZE: u8 = b'S';
 const CHUNK: usize = 8192;
+/// Maximum bytes of answers to a single PTY read.
+pub(crate) const REPLY_BATCH: usize = 4096;
+/// A startup handshake can send several queries before the writer gets scheduled.
+const REPLY_BACKLOG: usize = 8;
 /// Output chunks a client may be behind by.
 const BACKLOG: usize = 64;
 
@@ -230,6 +234,22 @@ pub(crate) fn serve<S: Mirror>(
 /// Feeds the screen and the attached client with what the job writes, until the PTY closes.
 fn forward_output<S: Mirror>(mut master: File, screen: Arc<Mutex<S>>) -> io::Result<Receiver<()>> {
     let mut answer = master.try_clone()?;
+    // A detached job can fill both sides of the PTY. Never make its reader wait on a write.
+    let (send, replies) = mpsc::sync_channel::<(u64, Vec<u8>)>(REPLY_BACKLOG);
+    let attached = screen.clone();
+    thread::Builder::new()
+        .name("pty-replies".into())
+        .spawn(move || {
+            for (generation, reply) in replies {
+                if lock(&attached).attachment().generation != generation {
+                    continue;
+                }
+                if let Err(error) = answer.write_all(&reply) {
+                    tracing::debug!(%error, "terminal stopped accepting replies");
+                    break;
+                }
+            }
+        })?;
     let (done, drained) = mpsc::channel();
     thread::Builder::new()
         .name("pty-output".into())
@@ -240,11 +260,15 @@ fn forward_output<S: Mirror>(mut master: File, screen: Arc<Mutex<S>>) -> io::Res
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
-                let (reply, client) = {
+                let client = {
                     let mut screen = lock(&screen);
                     screen.foreground(tcgetpgrp(&master).ok());
                     let reply = screen.output(&bytes[..n]);
-                    (reply, screen.attachment().sender())
+                    let attachment = screen.attachment();
+                    if !reply.is_empty() && reply.len() <= REPLY_BATCH {
+                        let _ = send.try_send((attachment.generation, reply));
+                    }
+                    attachment.sender()
                 };
                 // Sent outside the lock: a client that reads slowly holds up only this thread.
                 if let Some((generation, client)) = client {
@@ -254,9 +278,6 @@ fn forward_output<S: Mirror>(mut master: File, screen: Arc<Mutex<S>>) -> io::Res
                     } else if client.try_send(chunk).is_err() {
                         lock(&screen).attachment().detach(generation);
                     }
-                }
-                if !reply.is_empty() {
-                    let _ = answer.write_all(&reply);
                 }
             }
             let _ = done.send(());

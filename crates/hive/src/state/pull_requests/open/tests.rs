@@ -48,11 +48,11 @@ fn hosting(
     answer: Result<&'static str, &'static str>,
 ) -> (
     Asked,
-    impl Fn(&Target, &Draft) -> Result<Opened, String> + Send + 'static,
+    impl Fn(&Target, &str, &Draft) -> Result<Opened, String> + Send + 'static,
 ) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let record = asked.clone();
-    let request = move |_: &Target, draft: &Draft| {
+    let request = move |_: &Target, _: &str, draft: &Draft| {
         record.lock().unwrap().push(draft.title.clone());
         answer
             .map(|url| Opened {
@@ -88,7 +88,7 @@ fn completed_requests_release_their_tasks_across_worktrees(cx: &mut TestAppConte
             let (_, hosting) = hosting(Ok("https://example.invalid/pull/1"));
             requests.open_with(
                 git.clone(),
-                worktree(&format!("/unused/{i}")),
+                (worktree(&format!("/unused/{i}")), "feature".into()),
                 draft("Title"),
                 None,
                 hosting,
@@ -111,7 +111,7 @@ fn an_opened_request_is_announced_and_its_draft_is_spent(cx: &mut TestAppContext
     requests.update(cx, |requests, cx| {
         requests.open_with(
             git.clone(),
-            target.clone(),
+            (target.clone(), "feature".into()),
             draft("Add menu"),
             None,
             hosting,
@@ -120,7 +120,14 @@ fn an_opened_request_is_announced_and_its_draft_is_spent(cx: &mut TestAppContext
         assert!(requests.is_opening(&target));
         // A second click while the first request is on its way opens nothing more.
         let (_, again) = super::tests::hosting(Ok("https://example.invalid/pull/2"));
-        requests.open_with(git.clone(), target.clone(), draft("Again"), None, again, cx);
+        requests.open_with(
+            git.clone(),
+            (target.clone(), "feature".into()),
+            draft("Again"),
+            None,
+            again,
+            cx,
+        );
     });
     cx.run_until_parked();
 
@@ -134,7 +141,11 @@ fn an_opened_request_is_announced_and_its_draft_is_spent(cx: &mut TestAppContext
     );
     requests.read_with(cx, |requests, _| {
         assert!(!requests.is_opening(&target));
-        assert!(!requests.drafts.contains_key(&key(&target)));
+        assert!(
+            !requests
+                .drafts
+                .contains_key(&(key(&target), "feature".into()))
+        );
         // The card is read again at once instead of at the next minute.
         assert!(requests.retry.contains(&key(&target)));
     });
@@ -155,7 +166,7 @@ async fn a_failed_request_keeps_the_draft_and_lands_in_its_worktrees_error(
     requests.update(cx, |requests, cx| {
         requests.open_with(
             git.clone(),
-            target.clone(),
+            (target.clone(), "feature".into()),
             draft("Add menu"),
             None,
             hosting,
@@ -171,7 +182,7 @@ async fn a_failed_request_keeps_the_draft_and_lands_in_its_worktrees_error(
     );
     let kept = requests.read_with(cx, |requests, cx| {
         assert!(!requests.is_opening(&target));
-        requests.prefill(&target, "develop".into(), cx)
+        requests.prefill(&target, "feature", "develop".into(), cx)
     });
     // The next dialog starts from what the user wrote, not from the commit subject.
     assert_eq!(kept.await, draft("Add menu"));
@@ -196,7 +207,7 @@ fn a_push_that_cannot_start_opens_nothing(cx: &mut TestAppContext) {
     requests.update(cx, |requests, cx| {
         requests.open_with(
             git.clone(),
-            target.clone(),
+            (target.clone(), "feature".into()),
             draft("Add menu"),
             Some(push),
             hosting,
@@ -207,7 +218,7 @@ fn a_push_that_cannot_start_opens_nothing(cx: &mut TestAppContext) {
         let (_, direct) = super::tests::hosting(Ok("https://example.invalid/pull/2"));
         requests.open_with(
             git.clone(),
-            target.clone(),
+            (target.clone(), "feature".into()),
             draft("Add menu"),
             None,
             direct,
@@ -240,7 +251,7 @@ fn a_request_waits_for_its_push_and_is_dropped_when_the_push_fails(cx: &mut Test
     requests.update(cx, |requests, cx| {
         requests.open_with(
             git.clone(),
-            target.clone(),
+            (target.clone(), "feature".into()),
             draft("Add menu"),
             Some(push),
             hosting,
@@ -257,7 +268,11 @@ fn a_request_waits_for_its_push_and_is_dropped_when_the_push_fails(cx: &mut Test
     requests.read_with(cx, |requests, _| {
         assert!(!requests.is_opening(&target));
         // What the user wrote survives the failed push.
-        assert!(requests.drafts.contains_key(&key(&target)));
+        assert!(
+            requests
+                .drafts
+                .contains_key(&(key(&target), "feature".into()))
+        );
     });
 }
 
@@ -292,4 +307,37 @@ fn only_a_cli_that_ran_may_have_opened_the_request_anyway() {
         creation_failure(&refused),
         "gh: a pull request already exists"
     );
+}
+
+#[gpui::test]
+async fn a_failed_pr_draft_belongs_to_its_source_branch(cx: &mut TestAppContext) {
+    let (git, requests) = states(cx);
+    let target = worktree("/unused/worktree");
+    for (branch, title) in [("branch-a", "Draft A"), ("branch-b", "Draft B")] {
+        let (_, hosting) = hosting(Err("cancelled"));
+        requests.update(cx, |r, cx| {
+            assert!(!r.drafts.contains_key(&(key(&target), branch.into())));
+            r.open_with(
+                git.clone(),
+                (target.clone(), branch.into()),
+                draft(title),
+                None,
+                hosting,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+    }
+    for (branch, title) in [("branch-b", "Draft B"), ("branch-a", "Draft A")] {
+        let form = requests
+            .read_with(cx, |r, cx| r.prefill(&target, branch, "develop".into(), cx))
+            .await;
+        assert_eq!(form, draft(title));
+    }
+    requests.update(cx, |r, _| {
+        r.forget(&worktree("/unused/other"));
+        assert_eq!(r.drafts.len(), 2);
+        r.forget(&target);
+        assert!(r.drafts.is_empty());
+    });
 }

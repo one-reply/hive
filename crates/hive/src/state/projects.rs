@@ -45,6 +45,15 @@ pub struct Projects {
     _store_observer: Subscription,
 }
 
+/// A scan confirmed that a previously listed checkout is gone.
+pub(crate) struct WorktreeRemoved {
+    pub target: Target,
+    /// Another registered project may still list the same linked worktree.
+    pub last_owner: bool,
+}
+
+impl EventEmitter<WorktreeRemoved> for Projects {}
+
 impl Projects {
     /// The settings in effect, for state that follows a project but obeys a preference.
     pub(crate) fn settings<'a>(&self, cx: &'a App) -> &'a hive_core::settings::Settings {
@@ -353,6 +362,7 @@ impl Projects {
                     return;
                 }
                 let (mut items, errors) = merge_scans(&this.items, items);
+                let removed = removed_targets(&this.items, &items);
                 // The picker can change identity while this scan is in flight.
                 sync_identities(&mut items, &this.store.read(cx).state.projects);
                 let retained_selection = this
@@ -375,6 +385,18 @@ impl Projects {
                     }
                     this.save_selection(cx);
                     cx.notify();
+                    if !removed.is_empty() {
+                        // The selection change notifies Git, which in turn parks the old
+                        // panel's filters. Deliver removals after those notifications.
+                        let projects = cx.entity();
+                        cx.defer(move |cx| {
+                            projects.update(cx, |_, cx| {
+                                for event in removed {
+                                    cx.emit(event);
+                                }
+                            })
+                        });
+                    }
                 }
             })
             .ok();
@@ -421,6 +443,40 @@ fn merge_scans(
         }
     }).collect();
     (items, errors)
+}
+
+/// Failed scans already carry their previous worktrees forward.
+fn removed_targets(previous: &[Project], current: &[Project]) -> Vec<WorktreeRemoved> {
+    fn checkouts(items: &[Project]) -> impl Iterator<Item = (&Host, &Path, &Path)> {
+        items.iter().flat_map(|project| {
+            let root = project.path.as_path();
+            let paths = project
+                .worktrees
+                .iter()
+                .map(|w| w.path.as_path())
+                .filter(move |path| *path != root);
+            std::iter::once(root)
+                .chain(paths)
+                .map(move |path| (&project.host, root, path))
+        })
+    }
+    let live: HashSet<_> = checkouts(current).collect();
+    let missing = checkouts(previous).filter(|key| !live.contains(key));
+    let mut missing = missing.peekable();
+    if missing.peek().is_none() {
+        return Vec::new();
+    }
+    let owners: HashSet<_> = live.iter().map(|&(host, _, path)| (host, path)).collect();
+    missing
+        .map(|(host, project, path)| WorktreeRemoved {
+            last_owner: !owners.contains(&(host, path)),
+            target: Target {
+                host: host.clone(),
+                project: project.into(),
+                path: path.into(),
+            },
+        })
+        .collect()
 }
 
 /// Accept a complete scan atomically, before notifying views that may close project tabs.
@@ -676,9 +732,43 @@ mod tests {
             &[local, remote.clone()],
             vec![(reference, Err("offline".into()))],
         );
+        assert!(super::removed_targets(std::slice::from_ref(&remote), &items).is_empty());
         assert_eq!(items[0].host, remote.host);
         assert_eq!(items[0].worktrees[1].path, remote.worktrees[1].path);
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn a_successful_scan_only_forgets_deleted_checkouts_on_that_host() {
+        let local = project();
+        let mut remote = local.clone();
+        remote.host = Host::Ssh {
+            target: "test".into(),
+        };
+        let gone = Target::of(&remote, remote.worktrees.last());
+        let before = [local.clone(), remote.clone()];
+        remote.worktrees.pop();
+        let removed = super::removed_targets(&before, &[local, remote]);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].target, gone);
+        assert!(removed[0].last_owner);
+        assert_eq!(super::removed_targets(&before, &[]).len(), 4);
+    }
+
+    #[test]
+    fn unregistering_a_linked_project_keeps_shared_checkout_state() {
+        let main = project();
+        let mut linked = main.clone();
+        linked.path = main.worktrees[1].path.clone();
+        let previous = [main.clone(), linked.clone()];
+        let removed = super::removed_targets(&previous, &[main]);
+        assert_eq!(removed.len(), 2);
+        for event in removed {
+            assert_eq!(event.target.project, linked.path);
+            assert!(!event.last_owner);
+        }
+        let removed = super::removed_targets(&[linked], &[]);
+        assert!(removed.iter().all(|event| event.last_owner));
     }
 
     #[test]

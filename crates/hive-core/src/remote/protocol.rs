@@ -51,6 +51,11 @@ pub(super) enum Request {
         #[serde(with = "path")]
         path: PathBuf,
     },
+    DiscardVersions {
+        #[serde(with = "path")]
+        root: PathBuf,
+        paths: Vec<String>,
+    },
     Image {
         #[serde(with = "path")]
         root: PathBuf,
@@ -131,6 +136,7 @@ pub(super) enum Response {
     Index(FileIndex),
     Snapshot(#[serde(with = "snapshot")] Snapshot),
     Image(String),
+    DiscardVersions(Vec<String>),
     Definition(Option<Definition>),
     Paths(#[serde(with = "path::many")] Vec<PathBuf>),
     Done,
@@ -239,6 +245,7 @@ impl From<FileError> for Failure {
                 path,
             ),
             FileError::Unsupported { path, .. }
+            | FileError::TooLarge { path, .. }
             | FileError::PartialPaste { path, .. }
             | FileError::Listing { path, .. }
             | FileError::Recovery { path, .. } => (FailureKind::Other, path),

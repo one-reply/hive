@@ -44,7 +44,20 @@ impl RunKind {
 /// The working folder of the test run `id`: the testers' current directory, where they keep
 /// screenshots and recordings. Removed together with the run.
 pub fn run_folder(id: u64) -> PathBuf {
-    hive_dir().join(FOLDER).join(id.to_string())
+    hive_dir().join(relative_folder(id))
+}
+
+fn relative_folder(id: u64) -> PathBuf {
+    Path::new(FOLDER).join(id.to_string())
+}
+
+pub(super) fn ensure_test_folder(id: u64) -> Result<(), crate::files::FileError> {
+    crate::files::ensure_directory(&hive_dir(), &relative_folder(id))
+}
+
+/// Blocking. Remove only this test run's evidence in the active profile, after saving its deletion.
+pub fn remove_test_folder(id: u64) -> Result<(), crate::files::FileError> {
+    crate::files::delete_directory(&hive_dir(), &relative_folder(id))
 }
 
 impl Run {
@@ -198,7 +211,10 @@ impl Run {
             RunKind::Change => self.template.kind == RecipeKind::Change,
             RunKind::Test { context } => {
                 self.template.kind == RecipeKind::Test
+                    && self.host().is_local()
                     && self.lanes.len() == 1
+                    && self.lanes[0].project == run_folder(self.id())
+                    && self.lanes[0].worktree == self.lanes[0].project
                     && self.regression.is_none()
                     && context.iter().all(|path| path.is_absolute())
             }

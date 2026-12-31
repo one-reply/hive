@@ -158,6 +158,8 @@ struct Watched {
     program: ProgramStatus,
     /// The agent's last report, or the startup prompt inferred before its first report.
     reported: Option<AgentStatus>,
+    /// Claude's idle reminder and a question both appear as WaitingInput.
+    idle_prompt: bool,
     /// When the agent last reported a status.
     reported_at: Option<Instant>,
     /// The agent reported `working` since it appeared here; see [`ended_turn`].
@@ -182,6 +184,10 @@ struct Watched {
 impl Watched {
     fn has_report(&self) -> bool {
         self.reported.is_some() && self.reported_at.is_some()
+    }
+
+    fn changed_report(&self, signals: &hive_core::remote::pty::Signals) -> bool {
+        signals.reported != self.reported || signals.idle_prompt != self.idle_prompt
     }
 }
 
@@ -399,6 +405,7 @@ impl Agents {
         self.watched.push(Watched {
             program: terminal.program_status(),
             reported: None,
+            idle_prompt: false,
             reported_at: None,
             worked: false,
             turn_open: false,
@@ -666,14 +673,20 @@ impl Agents {
             }
             if let Some(status) = report.status {
                 let id = watched.id;
-                self.report_status(id, Some(status), cx);
+                self.record_status(
+                    id,
+                    Some(status),
+                    Some(Instant::now()),
+                    report.idle_prompt,
+                    cx,
+                );
             }
         }
     }
 
     /// Applies a status the agent in terminal `id` reported itself; `None` withdraws it.
     fn report_status(&mut self, id: EntityId, status: Option<AgentStatus>, cx: &mut Context<Self>) {
-        self.record_status(id, status, Some(Instant::now()), cx);
+        self.record_status(id, status, Some(Instant::now()), false, cx);
     }
 
     fn record_status(
@@ -681,6 +694,7 @@ impl Agents {
         id: EntityId,
         status: Option<AgentStatus>,
         reported_at: Option<Instant>,
+        idle_prompt: bool,
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self
@@ -699,6 +713,7 @@ impl Agents {
         let Some(watched) = self.watched.iter_mut().find(|watched| watched.id == id) else {
             return;
         };
+        watched.idle_prompt = idle_prompt && status == Some(AgentStatus::WaitingInput);
         let Some(status) = status else {
             if watched.reported.take().is_some() {
                 cx.notify();
@@ -771,14 +786,19 @@ impl Agents {
         let report = foreground
             .signals
             .filter(|_| foreground.agent.is_some() && foreground.agent == watched.sighted)
-            .map(|signals| signals.reported)
-            .filter(|reported| *reported != watched.reported);
+            .filter(|signals| watched.changed_report(signals));
         watched.probe.remote = Some(foreground);
         if started {
             self.note_status(id, AgentStatus::Working);
         }
-        if let Some(reported) = report {
-            self.report_status(id, reported, cx);
+        if let Some(signals) = report {
+            self.record_status(
+                id,
+                signals.reported,
+                Some(Instant::now()),
+                signals.idle_prompt,
+                cx,
+            );
         }
     }
 
@@ -864,6 +884,7 @@ impl Agents {
             if left || kind.is_some() && reported_unseen(watched.reported_at, watched.unsighted_at)
             {
                 watched.reported = None;
+                watched.idle_prompt = false;
                 watched.worked = false;
                 watched.turn_open = false;
                 watched.idle_since = None;
@@ -921,12 +942,18 @@ impl Agents {
                 if seen.get(&w.id)?.0 != remote.agent? {
                     return None;
                 }
-                let reported = remote.signals?.reported;
-                (w.reported != reported).then_some((w.id, reported))
+                let signals = remote.signals?;
+                w.changed_report(&signals).then_some((w.id, signals))
             })
             .collect();
-        for (id, reported) in changed {
-            self.report_status(id, reported, cx);
+        for (id, signals) in changed {
+            self.record_status(
+                id,
+                signals.reported,
+                Some(Instant::now()),
+                signals.idle_prompt,
+                cx,
+            );
         }
         // After the sightings and reports: only an agent still here and still without a
         // status of its own can call this way.
@@ -1381,7 +1408,7 @@ mod tests {
         let pane = Pane::new(claude, false, cx);
         let id = pane.session.entity_id();
         pane.agents.update(cx, |agents, cx| {
-            agents.record_status(id, Some(WaitingApproval), None, cx);
+            agents.record_status(id, Some(WaitingApproval), None, false, cx);
         });
         for confirmed in [false, true] {
             if confirmed {
@@ -1712,10 +1739,12 @@ mod tests {
                 probe.host = host.clone();
                 probe.remote = Some(Foreground {
                     agent: Some(AgentKind::Codex),
+                    agent_pid: None,
                     conversation: None,
                     signals: Some(Signals {
                         streaming,
                         reported,
+                        idle_prompt: false,
                         turns: 0,
                     }),
                 });
@@ -1998,5 +2027,23 @@ mod tests {
             AgentStatus::WaitingInput
         ));
         assert!(!unread);
+    }
+
+    #[gpui::test]
+    fn claude_hook_distinguishes_idle_reminders_from_questions(cx: &mut gpui::TestAppContext) {
+        let pane = Pane::new(AgentKind::ClaudeCode, false, cx);
+        let id = pane.session.entity_id();
+        poll_hears(&pane, b"", Some(AgentKind::ClaudeCode), cx);
+        let idle = br#"{"hook_event_name":"Notification","notification_type":"idle_prompt"}"#;
+        let question = br#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#;
+        pane.agents.update(cx, |agents, cx| {
+            for (event, expected) in [(idle.as_slice(), true), (question.as_slice(), false)] {
+                let report = hive_core::agent::hooks::parse(id.as_u64(), event).unwrap();
+                agents.apply_reports(vec![report], cx);
+                let recipient = agents.recipient(id);
+                assert_eq!(recipient.status, Some(AgentStatus::WaitingInput));
+                assert_eq!(recipient.idle_prompt, expected);
+            }
+        });
     }
 }

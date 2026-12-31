@@ -14,17 +14,32 @@ use std::path::Path;
 
 /// A session whose server queue holds one message at a time.
 fn busy_session(cx: &mut TestAppContext) -> (Entity<LanguageSession>, Outbox) {
-    let (client, outbox) = Session::detached(1);
+    cx.update(|cx| detached_session(Path::new("/repo"), 1, false, cx))
+}
+
+pub(super) fn detached_session(
+    root: &Path,
+    capacity: usize,
+    include: bool,
+    cx: &mut gpui::App,
+) -> (Entity<LanguageSession>, Outbox) {
+    let (client, outbox) = Session::detached(capacity);
     let session = cx.new(|_| LanguageSession {
         host: Host::Local,
-        root: "/repo".into(),
+        root: root.into(),
         family: Family::TypeScript,
         capabilities: Some(ServerCapabilities {
             text_document_sync: Some(TextDocumentSyncCapability::Options(
                 TextDocumentSyncOptions {
                     open_close: Some(true),
                     change: Some(TextDocumentSyncKind::FULL),
-                    save: Some(TextDocumentSyncSaveOptions::Supported(true)),
+                    save: Some(if include {
+                        TextDocumentSyncSaveOptions::SaveOptions(lsp_types::SaveOptions {
+                            include_text: Some(true),
+                        })
+                    } else {
+                        TextDocumentSyncSaveOptions::Supported(true)
+                    }),
                     ..Default::default()
                 },
             )),
@@ -86,7 +101,7 @@ fn a_save_and_a_close_the_full_queue_refused_reach_the_server_in_order(cx: &mut 
         sync(session).unwrap();
     });
     session.update(cx, |session, cx| {
-        session.saved(uri.clone(), None, cx);
+        session.saved(uri.clone(), path, &Rope::from("one"), cx);
         session.close(&uri, cx);
     });
     assert_eq!(outbox.take(), Some("textDocument/didOpen"));
@@ -106,4 +121,29 @@ fn a_save_and_a_close_the_full_queue_refused_reach_the_server_in_order(cx: &mut 
         sync(session).unwrap();
     });
     assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+}
+
+#[gpui::test]
+fn a_busy_server_receives_the_saved_version_before_save_and_close(cx: &mut TestAppContext) {
+    let (session, outbox) = busy_session(cx);
+    let uri = position::uri(Path::new("/repo/a.ts")).unwrap();
+    let path = Path::new("a.ts");
+    session.update(cx, |session, cx| {
+        session
+            .sync(uri.clone(), path, &Rope::from("first"))
+            .unwrap();
+        session.saved(uri.clone(), path, &Rope::from("second"), cx);
+        session.close(&uri, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(outbox.take(), Some("textDocument/didOpen"));
+    wait_out_the_resync(cx);
+    let (method, params) = outbox.notification().unwrap();
+    assert_eq!(method, "textDocument/didChange");
+    assert_eq!(params["contentChanges"][0]["text"], "second");
+    wait_out_the_resync(cx);
+    assert_eq!(outbox.take(), Some("textDocument/didSave"));
+    wait_out_the_resync(cx);
+    assert_eq!(outbox.take(), Some("textDocument/didClose"));
+    assert!(session.read_with(cx, |s, _| s.documents.is_empty() && s.unsent.is_empty()));
 }

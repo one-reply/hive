@@ -64,6 +64,24 @@ impl Git {
         self.prepare(target, check, cx)
     }
 
+    /// Capture every selected version before asking whether to discard the changes.
+    pub(crate) fn prepare_discard(
+        &mut self,
+        target: &Target,
+        kind: git::changes::Discard,
+        paths: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<async_channel::Receiver<Result<Action, git::GitError>>> {
+        if self.target.as_ref() != Some(target) || self.is_busy_at(target) {
+            return None;
+        }
+        let (host, path) = (target.host.clone(), target.path.clone());
+        let read = cx
+            .background_executor()
+            .spawn(async move { kind.preview(&host, &path, paths) });
+        self.prepare(target, read, cx)
+    }
+
     /// Resolves the selected tracking ref and records its tip for the deletion confirmation.
     pub(crate) fn prepare_remote_branch_deletion(
         &mut self,

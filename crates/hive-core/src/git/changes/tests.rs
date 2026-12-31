@@ -346,10 +346,11 @@ fn literal_paths_unborn_unstage_discard_and_index_only_commit() {
     repo.write(path, "two");
     repo.action(Action::Stage(vec![path.into()])).unwrap();
     repo.write(path, "three");
-    repo.action(Action::Discard {
-        kind: Discard::Restore,
-        paths: vec![path.into()],
-    })
+    repo.action(
+        Discard::Restore
+            .preview(&Host::Local, &repo.0, vec![path.into()])
+            .unwrap(),
+    )
     .unwrap();
     assert_eq!(std::fs::read_to_string(repo.0.join(path)).unwrap(), "two");
     repo.write(path, "three");
@@ -360,10 +361,11 @@ fn literal_paths_unborn_unstage_discard_and_index_only_commit() {
     std::fs::create_dir(repo.0.join("dir")).unwrap();
     repo.write(untracked, "gone");
     repo.write("dir/keep", "keep");
-    repo.action(Action::Discard {
-        kind: Discard::Delete,
-        paths: vec![untracked.into()],
-    })
+    repo.action(
+        Discard::Delete
+            .preview(&Host::Local, &repo.0, vec![untracked.into()])
+            .unwrap(),
+    )
     .unwrap();
     assert!(!repo.0.join(untracked).exists());
     assert!(repo.0.join("dir/keep").exists());
@@ -700,10 +702,13 @@ fn every_action_that_runs_hooks_or_asks_a_remote_can_be_stopped() {
     let slow = [
         Action::Sync { remote: origin() },
         Action::CommitAndSync {
+            branch: "main".into(),
             message: "message".into(),
             remote: origin(),
         },
         Action::ForcePush {
+            branch: "main".into(),
+            destination: "refs/heads/main".into(),
             remote: origin(),
             expected: "0123abcd".into(),
             head: "4567ef01".into(),
@@ -908,4 +913,33 @@ fn discarding_one_hunk_keeps_the_other_and_the_index() {
     assert!(on_disk.contains("line 2\n") && on_disk.contains("last\n"));
     assert!(repo.git(&["show", ":file"]).contains("last"));
     assert!(repo.git(&["diff"]).is_empty());
+}
+
+#[test]
+fn action_logs_omit_drafts_and_file_names_even_for_large_groups() {
+    let secret = "private-marker";
+    let paths = vec![secret.to_string(); 10_000];
+    assert_eq!(
+        format!("{:?}", Action::Stage(paths.clone())),
+        "Stage(10000 paths)"
+    );
+    for action in [
+        Action::Commit(secret.into()),
+        Action::CommitAndPush {
+            message: secret.into(),
+            remote: secret.into(),
+            branch: secret.into(),
+            publish: true,
+        },
+        Action::Unstage(paths.clone()),
+        Action::Discard {
+            kind: Discard::Delete,
+            paths,
+            versions: vec![secret.into(); 10_000],
+        },
+    ] {
+        let logged = format!("{:?}", Some(action));
+        assert!(logged.len() < 64);
+        assert!(!logged.contains(secret));
+    }
 }

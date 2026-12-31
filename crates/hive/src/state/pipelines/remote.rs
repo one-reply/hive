@@ -160,6 +160,45 @@ impl Pipelines {
         Ok(())
     }
 
+    pub(super) fn remote_writing(&self, id: u64) -> bool {
+        self.remote.get(&id).is_some_and(|state| state.writing)
+    }
+
+    /// Keep the local entry until the host confirms deletion of this exact checkpoint.
+    pub(crate) fn delete_on_host(&mut self, id: u64, cx: &mut Context<Self>) -> Result<(), String> {
+        let run = self.run_snapshot(id, cx)?;
+        if !self.store.read(cx).can_save() {
+            return Err("Hive cannot save changes on this Mac. Nothing was deleted.".into());
+        }
+        if run.host().is_local()
+            || !self.registered_on(run.host(), run.owner(), cx)
+            || !matches!(run.phase(), Phase::Accepted | Phase::Cancelled)
+        {
+            return Err("Select a finished run on a registered SSH host.".into());
+        }
+        let expected = run.clone();
+        self.remote.entry(id).or_default().begin_write()?;
+        let work = cx.background_executor().spawn(async move {
+            rpc::delete(
+                std::sync::Arc::unwrap_or_clone(expected),
+                &Cancellation::default(),
+            )
+            .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |p, cx| {
+                let Some(state) = p.remote.get_mut(&id) else { return };
+                state.writing = false;
+                if let Err(error) = result.and_then(|()| p.delete_run(id, cx)) {
+                    tracing::warn!(id, %error, "SSH run deletion not confirmed");
+                    cx.emit(RunCleanupFailed(format!("Could not confirm deletion on the SSH host. The local record was kept. {error}")));
+                }
+            });
+        }).detach();
+        Ok(())
+    }
+
     pub(crate) fn decide(
         &mut self,
         id: u64,
@@ -176,11 +215,7 @@ impl Pipelines {
             ) {
                 return self.store.update(cx, |s, cx| {
                     s.try_edit_pipelines(cx, |lib| {
-                        let run = lib
-                            .runs
-                            .iter_mut()
-                            .find(|r| r.id() == id)
-                            .ok_or("Run unavailable")?;
+                        let run = lib.run_mut(id).ok_or("Run unavailable")?;
                         decision.apply_edit(run)
                     })
                 });
@@ -281,7 +316,7 @@ impl Pipelines {
             self.store.update(cx, |store, cx| {
                 store.edit_pipelines(cx, |lib| {
                     if let Some(run) = lib.runs.iter_mut().find(|r| r.id() == id) {
-                        *run = snapshot.run;
+                        *run = snapshot.run.into();
                     }
                 });
             });

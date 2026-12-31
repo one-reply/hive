@@ -135,7 +135,8 @@ fn a_second_focus_loss_during_a_save_writes_the_version_that_lost_focus(cx: &mut
             other.focus(window, cx);
             window.draw(cx).clear(cx);
         });
-        let joined = cx.update(|window, cx| document.update(cx, |d, cx| d.save(None, window, cx)));
+        let joined =
+            cx.update(|window, cx| document.update(cx, |d, cx| d.save_for_close(window, cx)));
         if let Some(later) = later {
             cx.update(|window, cx| editor.focus(window, cx));
             edit(&document, later, cx);
@@ -152,4 +153,81 @@ fn a_second_focus_loss_during_a_save_writes_the_version_that_lost_focus(cx: &mut
             later.unwrap_or(blurred)
         );
     }
+}
+
+#[gpui::test]
+fn a_second_explicit_save_writes_the_new_revision(cx: &mut TestAppContext) {
+    let tree = Worktree::new();
+    let (doc, editor, _, cx) = open(cx, &tree);
+    cx.update(|window, cx| {
+        doc.read(cx).store.clone().update(cx, |store, _| {
+            store.state.settings.files.save_on_focus_change = false;
+        });
+        window.activate_window();
+        editor.focus(window, cx);
+    });
+    cx.run_until_parked();
+    edit(&doc, "first", cx);
+    let first = cx.update(|window, cx| doc.update(cx, |d, cx| d.save(None, window, cx)));
+    edit(&doc, "second", cx);
+    let second = cx.update(|window, cx| {
+        assert!(doc.read(cx).saving && editor.is_focused(window));
+        assert_eq!(doc.read(cx).text(cx), "second");
+        doc.update(cx, |d, cx| d.save(None, window, cx))
+    });
+    cx.run_until_parked();
+    let disk = fs::read_to_string(tree.0.join("focus.txt")).unwrap();
+    let dirty = cx.read(|cx| doc.read(cx).dirty);
+    let (one, two) = (first.try_recv(), second.try_recv());
+    assert_eq!(
+        (disk.as_str(), dirty, two),
+        ("second", false, Ok(true)),
+        "first waiter = {one:?}"
+    );
+}
+
+#[gpui::test]
+fn repeated_save_pins_the_last_request_and_leaves_later_typing_dirty(cx: &mut TestAppContext) {
+    let tree = Worktree::new();
+    let (doc, _, _, cx) = open(cx, &tree);
+    for text in ["first", "superseded", "second"] {
+        edit(&doc, text, cx);
+        cx.update(|window, cx| {
+            doc.update(cx, |d, cx| {
+                d.save(None, window, cx);
+            });
+        });
+    }
+    edit(&doc, "still typing", cx);
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(tree.0.join("focus.txt")).unwrap(),
+        "second"
+    );
+    cx.read(|cx| {
+        let d = doc.read(cx);
+        assert!(d.dirty && !d.saving);
+        assert_eq!(d.text(cx), "still typing");
+    });
+}
+
+#[gpui::test]
+fn a_conflict_cancels_the_queued_save_and_keeps_the_last_draft(cx: &mut TestAppContext) {
+    let tree = Worktree::new();
+    let (doc, _, _, cx) = open(cx, &tree);
+    let path = tree.0.join("focus.txt");
+    fs::write(&path, "external").unwrap();
+    edit(&doc, "first", cx);
+    let first = cx.update(|window, cx| doc.update(cx, |d, cx| d.save(None, window, cx)));
+    edit(&doc, "second", cx);
+    let second = cx.update(|window, cx| doc.update(cx, |d, cx| d.save(None, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(first.try_recv(), Ok(false));
+    assert_eq!(second.try_recv(), Ok(false));
+    assert_eq!(fs::read_to_string(path).unwrap(), "external");
+    cx.read(|cx| {
+        let d = doc.read(cx);
+        assert!(d.dirty && d.conflict.is_some() && d.pending_save.is_none());
+        assert_eq!(d.text(cx), "second");
+    });
 }

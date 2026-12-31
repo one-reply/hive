@@ -16,6 +16,10 @@ impl<T> Default for WorktreeMemory<T> {
 }
 
 impl<T: Default + PartialEq> WorktreeMemory<T> {
+    pub(crate) fn forget(&mut self, target: &Target) {
+        self.parked.remove(target);
+    }
+
     /// Parks `current` under `from` and returns what `to` had, or the default on a first
     /// visit. A default value is not kept, so only worktrees that differ from it take space.
     pub(crate) fn switch(&mut self, from: Option<&Target>, to: Option<&Target>, current: T) -> T {

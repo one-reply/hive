@@ -49,7 +49,7 @@ impl Git {
                         this.drafts.insert(target.clone(), message);
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "commit generation failed");
+                        tracing::warn!("commit generation failed");
                         let message = error.to_string();
                         this.failures.insert(target.clone(), message.clone());
                         if this.target.as_ref() == Some(&target) {
@@ -77,7 +77,7 @@ impl Git {
         let Some(cancellation) = self.generations.remove(target) else {
             return;
         };
-        tracing::info!(path = ?target.path, "commit generation stopped by the user");
+        tracing::info!(path = ?target.path, "commit generation stopped");
         cancellation.cancel();
         // The worktree was busy with the generation alone, so this is its task.
         self.operations.remove(target);

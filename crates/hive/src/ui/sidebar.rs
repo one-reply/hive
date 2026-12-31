@@ -36,7 +36,7 @@ use reorder::DraggedProject;
 mod header_tests;
 
 use crate::app::AppState;
-use crate::state::projects::Projects;
+use crate::state::projects::{Projects, WorktreeRemoved};
 use crate::state::store::Store;
 use crate::ui::agent_status;
 use crate::ui::disclosure::reveal;
@@ -109,6 +109,14 @@ impl Sidebar {
             cx.observe(&AppState::get(cx).pipelines.clone(), |_, _, cx| cx.notify()),
             cx.observe(&pull_requests, |_, _, cx| cx.notify()),
             cx.observe(&projects, |_, _, cx| cx.notify()),
+            cx.subscribe(&projects, |this, _, event: &WorktreeRemoved, _| {
+                if !event.last_owner {
+                    return;
+                }
+                let target = &event.target;
+                this.agents_open
+                    .remove(&(target.host.clone(), target.path.clone()));
+            }),
             cx.observe(&agents, |_, _, cx| cx.notify()),
             cx.observe(&store, |this, _, cx| this.forget_removed_projects(cx)),
         ];
@@ -664,8 +672,7 @@ impl Render for Sidebar {
                 }
             })
             .collect();
-        // Every Working indicator is built by now: folded projects and rows build none.
-        self.working.keep_ticking(cx);
+        let view = cx.weak_entity();
         let add_hover = Hover::new("add-project", window, cx);
         let theme = cx.theme();
         let (fg, muted_fg) = (theme.sidebar_foreground, theme.muted_foreground);
@@ -674,6 +681,9 @@ impl Render for Sidebar {
             .size_full()
             .bg(theme.title_bar)
             .text_color(fg)
+            .on_children_prepainted(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| this.working.keep_ticking_if_visible(cx));
+            })
             .child(
                 h_flex()
                     .justify_between()

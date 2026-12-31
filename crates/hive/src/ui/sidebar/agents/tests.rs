@@ -114,3 +114,88 @@ fn a_card_flashes_only_for_an_agent_that_just_came_to_need_the_user() {
         "the freshest arrival wins"
     );
 }
+
+struct ScrollingAgents {
+    working: crate::ui::stepped_spinner::SteppedSpinner,
+    scroll: gpui::ScrollHandle,
+    expanded: bool,
+    renders: usize,
+}
+
+impl Render for ScrollingAgents {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let icon = self.expanded.then(|| {
+            super::status_icon(
+                "worktree",
+                hive_core::agent::AgentStatus::Working,
+                &self.working,
+                window,
+                cx,
+            )
+        });
+        let view = cx.weak_entity();
+        div()
+            .on_children_prepainted(move |_, _, cx| {
+                let _ = view.update(cx, |this, cx| this.working.keep_ticking_if_visible(cx));
+            })
+            .id("test-project-list")
+            .flex()
+            .flex_col()
+            .size(px(80.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(div().h(px(120.)).flex_none())
+            .children(icon)
+            .child(div().h(px(120.)).flex_none())
+    }
+}
+
+#[gpui::test]
+fn working_ticks_only_for_visible_rows_with_motion_enabled(cx: &mut TestAppContext) {
+    cx.update(gpui::init);
+    let (view, cx) = cx.add_window_view(|_, cx| ScrollingAgents {
+        working: crate::ui::stepped_spinner::SteppedSpinner::new(cx),
+        scroll: gpui::ScrollHandle::new(),
+        expanded: true,
+        renders: 0,
+    });
+    let count = |cx: &gpui::VisualTestContext| view.read_with(cx, |v, _| v.renders);
+    let pass = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..5 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(80));
+            cx.run_until_parked();
+        }
+    };
+    cx.run_until_parked();
+    for (offset, expanded, reduced, active) in [
+        (0., true, false, false),
+        (45., true, false, true),
+        (100., true, false, true),
+        (150., true, false, false),
+        (100., true, true, false),
+        (100., false, false, false),
+        (100., true, false, true),
+    ] {
+        cx.update(|_, cx| cx.set_reduce_motion(reduced));
+        view.update(cx, |v, cx| {
+            v.scroll.set_offset(point(px(0.), px(-offset)));
+            v.expanded = expanded;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        pass(cx);
+        let before = count(cx);
+        pass(cx);
+        let ticks = count(cx) - before;
+        assert!(
+            if active {
+                (4..=6).contains(&ticks)
+            } else {
+                ticks == 0
+            },
+            "offset {offset}, expanded {expanded}, reduced {reduced}, renders {ticks}"
+        );
+    }
+}

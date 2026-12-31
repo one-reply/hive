@@ -158,7 +158,6 @@ impl Git {
             self.stops.insert(target.clone(), stop.clone());
         }
         self.start_remote_operation(&target, action.as_ref());
-        tracing::info!(path = ?target.path, ?action, hunk = hunk.is_some(), "source control mutation");
         let background_fetch = self.stop_background_fetch(&target);
         cx.notify();
         let key = target.clone();
@@ -167,12 +166,13 @@ impl Git {
                 fetch.await;
             }
             let t = target.clone();
-            let operation = action.clone();
-            let result = cx
+            let (result, action) = cx
                 .background_executor()
                 .spawn(async move {
-                    if let Some(action) = operation {
-                        git::changes::execute(&t.host, &t.path, &action, &stop)
+                    let started = std::time::Instant::now();
+                    let edit = hunk.as_ref().map(|(_, _, _, edit)| *edit);
+                    let result = if let Some(action) = &action {
+                        git::changes::execute(&t.host, &t.path, action, &stop)
                     } else if let Some((request, diff, index, edit)) = hunk {
                         match edit {
                             HunkEdit::Toggle => git::diff::apply_hunk(
@@ -194,7 +194,15 @@ impl Git {
                         .map(|()| None)
                     } else {
                         Ok(None)
-                    }
+                    };
+                    tracing::info!(
+                        operation = ?action,
+                        hunk = ?edit,
+                        success = result.is_ok(),
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "source control mutation"
+                    );
+                    (result, action)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -240,8 +248,7 @@ impl Git {
                 if let Err(error) = result {
                     if error.outcome_unknown() {
                         this.unverified.insert(target.clone());
-                        this.interrupted_actions
-                            .insert(target.clone(), action.clone());
+                        this.interrupted_actions.insert(target.clone(), action);
                     }
                     this.report(&target, error, cx);
                 }
@@ -370,7 +377,7 @@ mod tests {
                 ..Status::default()
             };
             let mut publishes = |status: &Status| {
-                git.status = Some(status.clone());
+                git.status = Some(status.clone().into());
                 match git.push_action() {
                     Some(Action::Push {
                         remote, publish, ..
@@ -415,11 +422,13 @@ mod tests {
     fn a_draft_is_spent_once_its_commit_exists_whatever_followed_it() {
         let commit = Action::Commit("message".into());
         let push = Action::CommitAndPush {
+            branch: "main".into(),
             message: "message".into(),
             remote: "origin".into(),
             publish: false,
         };
         let sync = Action::CommitAndSync {
+            branch: "main".into(),
             message: "message".into(),
             remote: "origin".into(),
         };
@@ -433,8 +442,14 @@ mod tests {
             assert_eq!(committed_message(Some(action), &Err(failed())), None);
         }
         let after_commit = |wrap: fn(Box<GitError>) -> GitError| Err(wrap(Box::new(failed())));
-        let pushed = after_commit(|source| GitError::PushAfterCommit { source });
-        let synced = after_commit(|source| GitError::SyncAfterCommit { source });
+        let pushed = after_commit(|source| GitError::PushAfterCommit {
+            branch: "main".into(),
+            source,
+        });
+        let synced = after_commit(|source| GitError::SyncAfterCommit {
+            branch: "main".into(),
+            source,
+        });
         assert_eq!(committed_message(Some(&push), &pushed), Some("message"));
         assert_eq!(committed_message(Some(&sync), &synced), Some("message"));
         // Each wrapper belongs to its own action.

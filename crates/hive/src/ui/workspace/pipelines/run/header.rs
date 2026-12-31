@@ -224,12 +224,16 @@ impl RunView {
             .children(shown.iter().map(|tab| {
                 // `Tab::icon` would drop the label, so the icon goes in as content.
                 // Without its own color it follows the tab's selected and idle text.
-                Tab::new().aria_label(tab.label()).cursor_pointer().child(
-                    h_flex()
-                        .gap_1p5()
-                        .child(Icon::new(tab.icon()).size_3p5())
-                        .child(tab.label()),
-                )
+                Tab::new()
+                    .hover_key(*tab as u64)
+                    .aria_label(tab.label())
+                    .cursor_pointer()
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(Icon::new(tab.icon()).size_3p5())
+                            .child(tab.label()),
+                    )
             }))
             .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                 if let Some(tab) = shown.get(*ix) {

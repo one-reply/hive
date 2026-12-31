@@ -225,6 +225,46 @@ impl Journal {
         Ok(record)
     }
 
+    /// Keep publication, execution and checkpoint writes out until the private refs
+    /// and journal are gone. Never remove a checkout or an unresolved publication.
+    pub fn delete(&self, revision: u64) -> Result<(), String> {
+        use crate::pipeline::{Phase, workspace};
+        let root = crate::state::hive_dir();
+        for dir in [&root, &root.join("pipelines"), &self.dir] {
+            if !fs::symlink_metadata(dir).map_err(io_message)?.is_dir() {
+                return Err("The pipeline folder is not a real directory.".into());
+            }
+        }
+        let worker = self.lock_file("worker.lock")?;
+        let publication = self.lock_file("publication.lock")?;
+        for file in [&worker, &publication] {
+            file.try_lock()
+                .map_err(|e| format!("The SSH run is busy. Retry when it stops. {e}"))?;
+        }
+        let _lock = self.lock()?;
+        let record = self.read()?;
+        if record.revision != revision {
+            return Err("The remote run changed. Refresh before deleting it.".into());
+        }
+        if !matches!(record.run.phase(), Phase::Accepted | Phase::Cancelled)
+            || !record.attempts.is_empty()
+            || !record.closing.is_empty()
+            || !record.publications.is_empty()
+            || record.intent.is_some()
+        {
+            return Err(
+                "Stop the run and resolve any pending publication before deleting it.".into(),
+            );
+        }
+        let id = record.run.id();
+        let relative = Path::new("pipelines").join(id.to_string());
+        if self.dir != root.join(&relative) {
+            return Err("Unexpected SSH run directory.".into());
+        }
+        workspace::release_trees(id, record.run.lanes()).map_err(|e| e.to_string())?;
+        crate::files::delete_directory(&root, &relative).map_err(|e| e.to_string())
+    }
+
     pub fn edit<T>(
         &self,
         edit: impl FnOnce(&mut Record) -> Result<T, String>,

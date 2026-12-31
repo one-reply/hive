@@ -4,7 +4,7 @@
 
 use async_channel::Receiver;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
 
 mod colors;
@@ -129,8 +129,7 @@ pub struct Listener {
     activity: Activity,
     program_status: ProgramStatus,
     clipboard: Arc<std::sync::Mutex<Option<String>>>,
-    /// Filled in once the event loop exists; requests before that are dropped.
-    pty: Arc<std::sync::Mutex<Option<EventLoopSender>>>,
+    input: Arc<Mutex<Input>>,
     size: Arc<std::sync::Mutex<WindowSize>>,
 }
 
@@ -168,10 +167,39 @@ impl EventListener for Listener {
 }
 
 impl Listener {
-    fn write(&self, bytes: Vec<u8>) {
-        if let Some(pty) = self.pty.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            Notifier(pty.clone()).notify(bytes);
+    fn write(&self, bytes: impl Into<std::borrow::Cow<'static, [u8]>>) {
+        let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = bytes.into();
+        if input.reserve_reply(&bytes)
+            && let Some(sender) = &input.sender
+        {
+            Notifier(sender.clone()).notify(bytes);
         }
+    }
+}
+
+// Alacritty's channel and write list are unbounded. Only a successful PTY write
+// frees space, even after the event loop has taken the bytes off the channel.
+const REPLY_BUDGET: usize = 4096;
+
+#[derive(Default)]
+struct Input {
+    sender: Option<EventLoopSender>,
+    pending: usize,
+    last_reply: Vec<u8>,
+}
+
+impl Input {
+    fn reserve_reply(&mut self, bytes: &[u8]) -> bool {
+        if bytes.len() > REPLY_BUDGET.saturating_sub(self.pending)
+            || (self.pending >= REPLY_BUDGET / 2 && self.last_reply == bytes)
+        {
+            return false;
+        }
+        self.pending += bytes.len();
+        self.last_reply.clear();
+        self.last_reply.extend_from_slice(bytes);
+        true
     }
 }
 
@@ -179,6 +207,7 @@ impl Listener {
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     pty: Arc<Notifier>,
+    input: Arc<Mutex<Input>>,
     events: Option<Receiver<TerminalUpdate>>,
     size: Arc<std::sync::Mutex<WindowSize>>,
     cwd: Option<PathBuf>,
@@ -236,7 +265,7 @@ impl Terminal {
             activity: activity.clone(),
             program_status: program_status.clone(),
             clipboard: Arc::default(),
-            pty: Arc::new(std::sync::Mutex::new(None)),
+            input: Arc::default(),
             size: Arc::new(std::sync::Mutex::new(window_size)),
         };
 
@@ -271,7 +300,11 @@ impl Terminal {
         let event_loop = EventLoop::new(term.clone(), listener.clone(), pty, true, false)
             .map_err(TerminalError::EventLoop)?;
         let sender = event_loop.channel();
-        *listener.pty.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender.clone());
+        listener
+            .input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sender = Some(sender.clone());
         drop(event_loop.spawn());
         let pty = Arc::new(Notifier(sender));
         let control = TerminalControl {
@@ -282,6 +315,7 @@ impl Terminal {
         Ok(Terminal {
             term,
             pty,
+            input: listener.input,
             events: Some(rx),
             size: listener.size,
             cwd: cwd.map(Path::to_path_buf),
@@ -332,7 +366,11 @@ impl Terminal {
     /// Send bytes to the shell's stdin.
     pub fn write(&self, bytes: impl Into<Vec<u8>>) {
         self.activity.record_input();
-        self.pty.notify(bytes.into());
+        let bytes = bytes.into();
+        // Keystrokes and pastes always get through, even at the reply limit.
+        let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
+        input.pending += bytes.len();
+        self.pty.notify(bytes);
     }
 
     pub fn resize(&mut self, size: TerminalSize) {

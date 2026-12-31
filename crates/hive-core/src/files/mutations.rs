@@ -75,6 +75,63 @@ pub fn relocated_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Read exact worktree bytes without following symlinks or opening special files.
+pub(crate) fn discard_versions(root: &Path, paths: &[String]) -> Result<Vec<String>, FileError> {
+    let mut buffer = vec![0; 64 * 1024];
+    paths
+        .iter()
+        .map(|path| discard_version(root, Path::new(path), &mut buffer))
+        .collect()
+}
+
+fn discard_version(root: &Path, path: &Path, buffer: &mut [u8]) -> Result<String, FileError> {
+    use sha2::{Digest, Sha256};
+    use std::io::{ErrorKind, Read};
+
+    let mut hash = Sha256::new();
+    hash.update(path.as_os_str().as_bytes());
+    hash.update([0]);
+    let (dir, name) = match parent(&Host::Local, root, path) {
+        Err(FileError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
+            return Ok(crate::git::sha256_hex(&hash.finalize()));
+        }
+        other => other?,
+    };
+    let failed = |e: rustix::io::Errno| io_error("inspect", path, e.into());
+    let stat = match fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(rustix::io::Errno::NOENT) => return Ok(crate::git::sha256_hex(&hash.finalize())),
+        other => other.map_err(failed)?,
+    };
+    hash.update(stat.st_mode.to_be_bytes());
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Symlink => hash.update(
+            fs::readlinkat(&dir, &name, Vec::new())
+                .map_err(failed)?
+                .as_bytes(),
+        ),
+        FileType::RegularFile => {
+            let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+            let file = fs::openat(&dir, &name, flags, Mode::empty()).map_err(failed)?;
+            let mut file = std::fs::File::from(file);
+            loop {
+                match file.read(buffer) {
+                    Ok(0) => break,
+                    Ok(n) => hash.update(&buffer[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(io_error("read", path, e)),
+                }
+            }
+        }
+        _ => {
+            return Err(unsupported(
+                path,
+                "cannot discard a directory or special file",
+            ));
+        }
+    }
+    Ok(crate::git::sha256_hex(&hash.finalize()))
+}
+
 fn parent(host: &Host, root: &Path, path: &Path) -> Result<(OwnedFd, OsString), FileError> {
     if host != &Host::Local || !root.is_absolute() {
         return Err(unsupported(
@@ -277,9 +334,46 @@ pub fn delete_entry(host: &Host, root: &Path, path: &Path) -> Result<(), FileErr
             &crate::command::Cancellation::default(),
         );
     }
-    let (directory, name) = parent(host, root, path)?;
+    delete_local(root, path, false)
+}
+
+/// Create or reopen a private data directory one component at a time.
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+pub(crate) fn ensure_directory(root: &Path, path: &Path) -> Result<(), FileError> {
+    let mut directory = fs::open(root, DIRECTORY_FLAGS, Mode::empty())
+        .map_err(|e| io_error("open data folder", root, e.into()))?;
+    for part in path.components() {
+        let Component::Normal(name) = part else {
+            return Err(unsupported(path, "expected a relative data directory"));
+        };
+        match fs::mkdirat(&directory, name, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(io_error("create directory", path, e.into())),
+        }
+        directory = fs::openat(&directory, name, DIRECTORY_FLAGS, Mode::empty())
+            .map_err(|e| io_error("open directory", path, e.into()))?;
+    }
+    Ok(())
+}
+
+/// Remove a reserved data directory without following a substituted parent or leaf.
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+pub(crate) fn delete_directory(root: &Path, path: &Path) -> Result<(), FileError> {
+    match delete_local(root, path, true) {
+        Err(FileError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn delete_local(root: &Path, path: &Path, directory_only: bool) -> Result<(), FileError> {
+    let (directory, name) = parent(&Host::Local, root, path)?;
     let absolute = root.join(path);
     let entry_kind = kind(&directory, &name, &absolute)?;
+    if directory_only && entry_kind != FileType::Directory {
+        return Err(unsupported(path, "expected a directory owned by Hive"));
+    }
     if !matches!(entry_kind, FileType::RegularFile | FileType::Directory) {
         return Err(unsupported(
             path,

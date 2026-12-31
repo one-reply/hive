@@ -82,6 +82,13 @@ fn dirty_check_agrees_with_the_saved_bytes_for_any_line_ending() {
                 base.encode(text) == *raw,
                 "saved {raw:?}, editor {text:?}"
             );
+            for split in text.char_indices().map(|(i, _)| i) {
+                let chunks = [&text[..split], &text[split..]];
+                assert_eq!(
+                    base.matches_chunks(text.len(), chunks.into_iter()),
+                    base.matches(text)
+                );
+            }
         }
     }
 }
@@ -478,4 +485,17 @@ fn recovery_preserves_byte_paths_and_distinguishes_hosts_with_legacy_defaults() 
     let old: recovery::Draft = serde_json::from_value(old).unwrap();
     assert_eq!(old.host, Host::Local);
     assert_eq!(old.path, Path::new("notes.txt"));
+}
+
+#[test]
+fn old_snapshots_recompute_the_line_ending_cache_after_deserialization() {
+    let raw = "\u{feff}a\r\nb\r\n";
+    let old = serde_json::json!({"raw":raw});
+    let snapshot: Snapshot = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(snapshot.text(), "a\nb\n");
+    assert_eq!(snapshot.encode("z\n"), "\u{feff}z\r\n");
+    assert!(!snapshot.matches("a\nb\nx"));
+    assert!(snapshot.matches("a\nb\n"));
+    assert!(snapshot.matches_chunks(5, ["a\r", "\nb\n"].into_iter()));
+    assert_eq!(serde_json::to_value(snapshot).unwrap(), old);
 }

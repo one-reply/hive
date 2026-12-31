@@ -448,3 +448,225 @@ fn tooltips_rise_on_enter_glide_between_nearby_triggers_and_fade_out_on_leave(
     );
     assert_eq!(asked, 0);
 }
+
+#[gpui::test]
+fn selected_tab_hover_does_not_schedule_invisible_frames(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| SidebarTabs(0));
+    frame(cx);
+    frame(cx);
+    let away = gpui::point(gpui::px(300.), gpui::px(300.));
+    cx.simulate_mouse_move(away, None, Default::default());
+    frame(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    frame(cx);
+    assert_eq!(frame(cx), 0);
+    let selected = tab_fill(cx);
+    let scale = cx.update(|window, _| window.scale_factor());
+    let center = gpui::point(
+        gpui::px((selected.left().0 + selected.right().0) / (2. * scale)),
+        gpui::px((selected.top().0 + selected.bottom().0) / (2. * scale)),
+    );
+    let fills = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .painted_quads()
+                .into_iter()
+                .map(|q| (q.bounds, q.background, q.border_color))
+                .collect::<Vec<_>>()
+        })
+    };
+    let original = fills(cx);
+    let mut samples = Vec::new();
+    for pos in [gpui::point(gpui::px(400.), gpui::px(400.)), center, away] {
+        cx.simulate_mouse_move(pos, None, Default::default());
+        frame(cx);
+        let mut requested = 0;
+        for _ in 0..24 {
+            cx.executor().advance_clock(Duration::from_micros(8_333));
+            let callbacks = frame(cx);
+            requested += usize::from(callbacks > 0);
+            assert_eq!(fills(cx), original);
+        }
+        assert_eq!(frame(cx), 0);
+        samples.push(requested);
+    }
+    assert_eq!(samples, [0, 0, 0]);
+}
+
+#[gpui::test]
+fn reopened_tab_slot_does_not_inherit_removed_tab_hover(cx: &mut TestAppContext) {
+    struct Dock {
+        count: usize,
+        active: usize,
+        generation: u64,
+    }
+
+    impl Render for Dock {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui_kit::InteractiveElement as _;
+            use gpui_kit::component::{Selectable as _, tab::Tab};
+            TabBar::new("tab-bar").children((0..self.count).map(|ix| {
+                let selected = self.active == ix;
+                Tab::new()
+                    .hover_key(self.generation + ix as u64)
+                    .label("Terminal")
+                    .selected(selected)
+                    .selection(if selected { 1. } else { 0. })
+                    .debug_selector(move || format!("terminal-{ix}"))
+            }))
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let (dock, cx) = cx.add_window_view(|_, _| Dock {
+        count: 2,
+        active: 0,
+        generation: 0,
+    });
+    let settle = |cx: &mut VisualTestContext| {
+        frame(cx);
+        cx.executor().advance_clock(Duration::from_millis(300));
+        frame(cx);
+        frame(cx);
+    };
+    let lit = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|q| q.background == cx.theme().list_hover.into())
+                .count()
+        })
+    };
+    let change = |count, active, cx: &mut VisualTestContext| {
+        dock.update(cx, |dock, cx| {
+            dock.count = count;
+            dock.active = active;
+            cx.notify();
+        });
+        settle(cx);
+    };
+    let away = gpui::point(gpui::px(400.), gpui::px(400.));
+    settle(cx);
+    cx.simulate_mouse_move(away, None, Default::default());
+    settle(cx);
+    let original = lit(cx);
+    let last = cx.debug_bounds("terminal-1").expect("second tab").center();
+    cx.simulate_mouse_move(last, None, Default::default());
+    settle(cx);
+    assert_eq!(lit(cx), original + 1, "the second tab lights up");
+
+    // Close the rightmost tab under the pointer, move into the pane, then use Cmd-T and Cmd-1.
+    change(1, 0, cx);
+    cx.simulate_mouse_move(away, None, Default::default());
+    settle(cx);
+    change(2, 1, cx);
+    change(2, 0, cx);
+    assert_eq!(lit(cx), original, "a new second tab should start unlit");
+
+    cx.simulate_mouse_move(last, None, Default::default());
+    settle(cx);
+    assert_eq!(lit(cx), original + 1);
+    // The active project can replace both panels in one frame without an empty bar in between.
+    dock.update(cx, |dock, cx| {
+        dock.generation += 2;
+        cx.notify();
+    });
+    frame(cx);
+    assert_eq!(
+        lit(cx),
+        original,
+        "replacing both tabs resets the old hover immediately"
+    );
+}
+
+struct RegressionSegments(u8);
+
+impl Render for RegressionSegments {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::ui::segmented::{Segment, custom_segmented};
+        div().p_6().child(custom_segmented(
+            "git-section-tabs",
+            [
+                Segment::new(0, "Changes").compact(),
+                Segment::new(1, "Compare").compact(),
+                Segment::new(2, "History").compact(),
+            ],
+            self.0,
+            |_, _, _| {},
+            w,
+            cx,
+        ))
+    }
+}
+
+fn segment_backdrop(cx: &mut VisualTestContext) -> gpui::Bounds<ScaledPixels> {
+    cx.update(|window, cx| {
+        let quads = window.painted_quads();
+        let mut fills = quads
+            .iter()
+            .filter(|q| q.background == cx.theme().button_hover.into());
+        let fill = fills.next().expect("selected segment backdrop");
+        assert!(fills.next().is_none(), "only one selected segment backdrop");
+        fill.bounds
+    })
+}
+
+#[gpui::test]
+fn segmented_static_backdrop_stops_requesting_frames_after_layout(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|_, _| RegressionSegments(0));
+    frame(cx);
+    frame(cx);
+    let original = segment_backdrop(cx);
+    let mut ticks = Vec::new();
+    for i in 1..=35 {
+        cx.executor().advance_clock(Duration::from_micros(8_333));
+        let requested = frame(cx);
+        if requested > 0 {
+            ticks.push(i);
+        }
+        assert_eq!(segment_backdrop(cx), original);
+    }
+    assert_eq!(frame(cx), 0);
+    assert!(
+        ticks.is_empty(),
+        "a stationary backdrop should have no animation"
+    );
+}
+
+#[gpui::test]
+fn segmented_backdrop_reverses_without_jumping(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (segments, cx) = cx.add_window_view(|_, _| RegressionSegments(0));
+    let select = |ix, cx: &mut VisualTestContext| {
+        segments.update(cx, |v, cx| {
+            v.0 = ix;
+            cx.notify();
+        });
+        frame(cx);
+    };
+    frame(cx);
+    frame(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    frame(cx);
+    let origin = segment_backdrop(cx);
+    select(1, cx);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    frame(cx);
+    let moving = segment_backdrop(cx);
+    select(0, cx);
+    let reversed = segment_backdrop(cx);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    frame(cx);
+    assert_eq!(origin, segment_backdrop(cx));
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    select(1, cx);
+    let target = segment_backdrop(cx);
+    assert!(origin.left() < moving.left() && moving.left() < target.left());
+    assert_eq!(
+        moving, reversed,
+        "reversal at the same instant should preserve geometry"
+    );
+}

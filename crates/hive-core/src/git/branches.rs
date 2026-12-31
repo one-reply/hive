@@ -254,7 +254,7 @@ pub(crate) fn require_current(current: Option<&str>, confirmed: &str) -> Result<
         return Ok(());
     }
     Err(GitError::Invalid(format!(
-        "{confirmed} is no longer checked out in this worktree, so nothing was done."
+        "{confirmed} is no longer checked out in this worktree. Check the current branch before retrying."
     )))
 }
 

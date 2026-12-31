@@ -185,6 +185,8 @@ impl Document {
                     let before = rename_source(&disk, open.get(&path), doc.version)?;
                     let invalid = "The server returned invalid or overlapping edits.";
                     let after = edits::apply(&before, &doc.edits).ok_or(invalid)?;
+                    disk.encode_for_save(&path, &after)
+                        .map_err(|e| e.to_string())?;
                     let byte_edits = byte_edits(&before, &doc.edits).ok_or(invalid)?;
                     size += before.len() + after.len();
                     if size > PREVIEW_BYTES {
