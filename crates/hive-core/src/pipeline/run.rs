@@ -384,7 +384,28 @@ impl Run {
         if self.phase == Phase::Regression(RegressionStep::Author) {
             return self.regression_prompt();
         }
-        let mut prompt = format!("{}\n\nUser task:\n{}\n", step.instruction, self.task);
+        let scope = match self.ticket_phase(ticket) {
+            Phase::Review(review) => self.review_scope(review),
+            _ => code_review::Scope::Full,
+        };
+        let mut prompt = match &scope {
+            code_review::Scope::Complete => return Err(Error::InactiveAttempt),
+            code_review::Scope::Full => step.instruction.clone(),
+            code_review::Scope::Verify(_) => {
+                let mut prompt = String::from(
+                    "Verify only the fixes listed below. Keep all worktrees read-only. Do not start a new review.",
+                );
+                if step.instruction != stock::CODE_REVIEWER.text {
+                    let _ = write!(
+                        prompt,
+                        "\nApply these stage instructions within that scope only:\n{}",
+                        step.instruction
+                    );
+                }
+                prompt
+            }
+        };
+        let _ = writeln!(prompt, "\n\nUser task:\n{}", self.task);
         if self.template.shared_contract {
             if self.phase == Phase::Planning {
                 prompt.push_str("\nSupply one top-level contract string in the plan report for all lanes: interface, errors, compatibility, rollout where applicable. Reference it from each assignment.\n");
@@ -413,6 +434,9 @@ impl Run {
                 lane.assignment,
                 lane.criteria
             );
+        }
+        if let code_review::Scope::Verify(open) = scope {
+            return self.verification_prompt(prompt, &open);
         }
         let handoff = self.handoff(ticket);
         if !reviewing && !handoff.is_empty() {

@@ -92,7 +92,7 @@ impl Run {
             let (Phase::Review(ix), Report::Review { evidence, .. }) = (phase, report) else {
                 continue;
             };
-            if ticket.attempt < self.first_review_attempt {
+            if self.is_earlier_review(*ticket) {
                 continue;
             }
             for claim in evidence

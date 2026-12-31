@@ -43,7 +43,7 @@ fn condition_summary(limited: bool) -> &'static str {
     if limited {
         "This review runs only when the change touches one of these paths. Otherwise Hive skips it and says so on the run's timeline."
     } else {
-        "This review runs on every pass. List folders, file names or globs to run it only when the change touches one of them."
+        "All paths are included. List folders, file names or globs to run this review only when the change touches one of them."
     }
 }
 
@@ -53,7 +53,7 @@ mod tests {
 
     #[test]
     fn the_summary_says_whether_the_review_can_be_skipped() {
-        assert!(condition_summary(false).starts_with("This review runs on every pass."));
+        assert!(condition_summary(false).starts_with("All paths are included."));
         assert!(condition_summary(true).contains("Otherwise Hive skips it"));
     }
 }

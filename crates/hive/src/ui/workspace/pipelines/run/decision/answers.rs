@@ -125,11 +125,9 @@ pub(super) fn apply_label(resolution: &Resolution) -> String {
 /// What follows the apply button, said under it.
 pub(super) fn consequence(resolution: &Resolution) -> &'static str {
     if fixes(resolution) == 0 {
-        "The run moves past this review. The review that raised a dismissed finding is asked \
-         not to raise it again."
+        "The run moves past this review. Hive tells reviewers which findings you dismissed."
     } else {
-        "The developer gets the issues to fix with your notes, then the checks and the reviews \
-         run again. This round is not counted against the review."
+        "The developer gets your notes and the issues you selected. Hive reruns any required checks before QA."
     }
 }
 

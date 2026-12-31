@@ -48,7 +48,7 @@ fn non_empty(note: Option<&String>) -> Option<&str> {
 impl Run {
     /// Applies the user's answer to the repair decision. Dismissed findings are remembered
     /// for the review that raised them. Anything left to fix goes back for one more repair,
-    /// which no review is charged for; with nothing left the run moves past the review.
+    /// without replenishing any verification limit. With nothing left the run moves on.
     pub fn resolve(&mut self, resolution: Resolution) -> Result<(), Error> {
         let Phase::Decision(ix) = self.phase else {
             return Err(Error::WrongStage("No review is awaiting a decision"));

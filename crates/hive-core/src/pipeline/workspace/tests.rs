@@ -35,6 +35,89 @@ impl Drop for Scratch {
 fn git(path: &Path, args: &[&str]) {
     crate::git::testing::run(path, args);
 }
+
+#[test]
+fn qa_gets_fresh_trees_when_code_review_was_completed_before_a_repair() {
+    use crate::pipeline::execution::{Work, advance};
+
+    let dir = Scratch::new("repair-snapshot");
+    let mut lane = dir.lane("api");
+    let cancel = Cancellation::default();
+    lane.worktree = prepare(1, &lane, &cancel).unwrap();
+    let file = lane.worktree.join("contract");
+    let mut run = Run::new(
+        1,
+        lane.project.clone(),
+        "Update API".into(),
+        Template::default(),
+        vec![lane],
+    )
+    .unwrap();
+    run.start_direct("Contract matches").unwrap();
+    let snapshot = |run: &mut Run, expected| {
+        run.report(
+            &run.pending()[0],
+            Report::Developed {
+                summary: "Done".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(run.phase(), Phase::Review(expected));
+        let Work::ReviewRevision(hash, trees, paths) =
+            advance(run, &cancel, &CheckProgress::default()).unwrap()
+        else {
+            panic!("The first active reviewer needs a fresh snapshot");
+        };
+        run.record_review_trees(hash, trees, paths.as_deref())
+            .unwrap();
+        assert!(matches!(
+            advance(run, &cancel, &CheckProgress::default()).unwrap(),
+            Work::Dispatch
+        ));
+        run.review_trees()[0].clone()
+    };
+    fs::write(&file, "first").unwrap();
+    let first = snapshot(&mut run, 0);
+    for _ in 0..3 {
+        run.report(
+            &run.pending()[0],
+            Report::Review {
+                summary: "Checked".into(),
+                evidence: vec![],
+                findings: vec![],
+            },
+        )
+        .unwrap();
+    }
+    run.request_changes("Correct the field name").unwrap();
+    fs::write(file, "fixed").unwrap();
+    assert_ne!(first, snapshot(&mut run, 1));
+
+    // The same checkpoint saved by an older Hive would still have Code queued ahead of QA.
+    let mut saved = serde_json::to_value(&run).unwrap();
+    saved["phase"] = serde_json::json!({"review": 0});
+    saved["outstanding"][0]["review"] = 0.into();
+    let mut legacy: Run = serde_json::from_value(saved).unwrap();
+    assert!(legacy.valid_snapshot());
+    let Work::RetireReview(ticket) = advance(&legacy, &cancel, &CheckProgress::default()).unwrap()
+    else {
+        panic!("An older checkpoint must not restart code review");
+    };
+    assert!(legacy.prompt(&ticket).is_err());
+    assert!(matches!(
+        legacy.report(&ticket, legacy.reports()[1].2.clone()),
+        Err(crate::pipeline::Error::InactiveAttempt)
+    ));
+    legacy.retire_review(ticket).unwrap();
+    assert_eq!(legacy.phase(), Phase::Review(1));
+    assert_eq!(legacy.reports(), run.reports());
+    assert!(legacy.retire_review(ticket).is_err());
+    assert!(matches!(
+        advance(&legacy, &cancel, &CheckProgress::default()).unwrap(),
+        Work::Dispatch
+    ));
+}
+
 #[test]
 fn multi_repo_checks_and_acceptance_use_task_worktrees_and_report_new_files() {
     let dir = Scratch::new("end-to-end");
