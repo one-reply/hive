@@ -82,7 +82,7 @@ pub(crate) struct TerminalSession {
     /// layout reopens the pane as a plain shell and never reruns the command.
     pub(crate) command: Option<String>,
     /// Messages from other agents, delivered one at a time.
-    inbox: VecDeque<Message>,
+    inbox: VecDeque<inbox::Queued>,
     inbox_task: Option<Task<()>>,
     _start: Task<()>,
     _events: Option<Task<()>>,

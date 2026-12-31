@@ -22,7 +22,7 @@ use crate::state::agents::{AgentSession, AgentsEvent};
 use crate::state::attention_queue::{Waiter, interrupts};
 use crate::state::files::SearchMode;
 use crate::state::pipelines::{RunWaits, Waiting};
-use crate::state::projects::Projects;
+use crate::state::projects::{Projects, WorktreeRemoved};
 use crate::terminal::TerminalPanel;
 use crate::ui::hover::{ButtonLook, Hover, SmoothButton as _};
 use crate::ui::sidebar::Sidebar;
@@ -213,6 +213,16 @@ impl Workspace {
             cx.subscribe_in(
                 &pipeline_runs,
                 window,
+                |_, _, event: &crate::state::pipelines::RunCleanupFailed, window, cx| {
+                    window.push_notification(
+                        Notification::error(event.0.clone()).title("Run cleanup failed"),
+                        cx,
+                    );
+                },
+            ),
+            cx.subscribe_in(
+                &pipeline_runs,
+                window,
                 |this, _, event: &crate::state::pipelines::RevealRun, window, cx| {
                     this.show_pipeline_run(event.0, None, window, cx)
                 },
@@ -267,6 +277,9 @@ impl Workspace {
                     Notification::error(error.0.clone()).title("Could not save state"),
                     cx,
                 );
+            }),
+            cx.subscribe(&projects, |this, _, WorktreeRemoved { target, .. }, _| {
+                this.right_tabs.forget(target);
             }),
             cx.observe_in(&projects, window, |this, _, window, cx| {
                 this.sync_right_sidebar(window, cx);

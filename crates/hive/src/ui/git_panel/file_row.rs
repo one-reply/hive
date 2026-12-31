@@ -225,7 +225,9 @@ impl GitPanel {
                 })
                 .smooth_hover(ButtonLook::Ghost, &open_hover, cx),
         );
-        if let Some(kind) = discard {
+        if let Some(kind) = discard
+            && let Some(target) = self.git.read(cx).target.clone()
+        {
             let path = file.path.clone();
             actions = actions.child(
                 action_button(
@@ -239,9 +241,10 @@ impl GitPanel {
                             return;
                         }
                         cx.stop_propagation();
-                        git_controls::confirm(
-                            this.git.clone(),
-                            Action::Discard { kind, paths: vec![path.clone()] },
+                        this.confirm_discard(
+                            target.clone(),
+                            kind,
+                            vec![path.clone()],
                             if untracked {
                                 git_controls::Confirmation {
                                     title: "Delete File",
@@ -249,7 +252,7 @@ impl GitPanel {
                                         "{path} is not tracked by Git and will be deleted. It cannot be recovered."
                                     ),
                                     ok_text: "Delete",
-                                    risk: git_controls::Risk::Destructive,
+                                    risk: git_controls::Risk::DestructiveAfterRead,
                                 }
                             } else {
                                 git_controls::Confirmation {
@@ -258,7 +261,7 @@ impl GitPanel {
                                         "{path} will be restored from its staged version. Unstaged edits are lost and cannot be recovered."
                                     ),
                                     ok_text: "Discard",
-                                    risk: git_controls::Risk::Destructive,
+                                    risk: git_controls::Risk::DestructiveAfterRead,
                                 }
                             },
                             window,

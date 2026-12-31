@@ -147,6 +147,7 @@ mod tests {
                 terminal,
                 session: None,
                 status: Some(AgentStatus::Working),
+                idle_prompt: false,
                 path: None,
             };
             // Another run of Hive may have had a pane with this entity id.

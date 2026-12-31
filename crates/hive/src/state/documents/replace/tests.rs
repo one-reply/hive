@@ -117,3 +117,44 @@ fn an_exactly_full_preview_skips_an_unchanged_file_and_refuses_one_more_edit() {
     .unwrap_err();
     assert!(error.contains("Too many matches"));
 }
+
+#[test]
+fn replace_preview_refuses_unrecoverable_output() {
+    let before = "x\n".repeat(4096);
+    let error = preview_files(
+        &paths(&["a.txt"]),
+        &BTreeMap::new(),
+        |_| Ok(disk(&before)),
+        &matcher("x"),
+        &"y".repeat(1024),
+    )
+    .unwrap_err();
+    assert!(error.contains("a.txt") && error.contains("4198400") && error.contains("1048576"));
+}
+
+#[test]
+fn one_unsavable_file_invalidates_the_entire_preview_after_encoding() {
+    use hive_core::files::MAX_FILE_BYTES;
+    let paths = paths(&["a.txt", "b.txt"]);
+    let preview = |replacement: &str| {
+        preview_files(
+            &paths,
+            &BTreeMap::new(),
+            |path| {
+                Ok(disk(if path == paths[0] {
+                    "x"
+                } else {
+                    "\u{feff}x\r\n"
+                }))
+            },
+            &matcher("x"),
+            replacement,
+        )
+    };
+    let mut replacement = "y".repeat(MAX_FILE_BYTES - 5);
+    assert_eq!(preview(&replacement).unwrap().len(), 2);
+    replacement.push('z');
+    let error = preview(&replacement).unwrap_err();
+    assert!(error.contains("b.txt") && error.contains("1048577"));
+    assert!(preview("a\0b").unwrap_err().contains("NUL"));
+}

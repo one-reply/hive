@@ -10,6 +10,7 @@ fn sync() -> Action {
 
 fn commit_and_sync() -> Action {
     Action::CommitAndSync {
+        branch: "main".into(),
         message: "feat: commit staged content".into(),
         remote: "origin".into(),
     }
@@ -51,6 +52,35 @@ fn sync_rebases_local_commits_onto_incoming_ones_then_pushes() {
         "ours"
     );
     assert_eq!(repo.action(sync()).unwrap(), synced(0, 0));
+}
+
+#[test]
+fn commit_and_sync_does_not_rebase_onto_a_different_upstream_after_fetch() {
+    let (repo, remote) = published();
+    let before = head(&repo);
+    let other = colleague(&remote);
+    other.write("unrelated", "not for main");
+    other.commit();
+    other.git(&["push", "origin", "HEAD:other"]);
+    repo.write("ours", "only main");
+    repo.git(&["add", "ours"]);
+    testing::hook(
+        &repo.0,
+        "reference-transaction",
+        r#"if [ "$1" = committed ] && grep -q 'refs/remotes/origin/other$'; then
+            git config branch.main.merge refs/heads/other
+        fi"#,
+    );
+    let error = repo.action(commit_and_sync()).unwrap_err();
+    assert!(matches!(error, GitError::SyncAfterCommit { .. }), "{error}");
+    assert_eq!(
+        repo.git(&["config", "branch.main.merge"]),
+        "refs/heads/other"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD^"]), before);
+    assert!(!repo.0.join("unrelated").exists());
+    assert_eq!(remote.git(&["rev-parse", "main"]), before);
+    assert_eq!(remote.git(&["rev-parse", "other"]), head(&other));
 }
 
 #[test]
@@ -181,6 +211,8 @@ fn a_branch_whose_upstream_was_pruned_is_unpublished_until_it_is_published_again
     // Nothing to compare with or pull from: each refusal names the way out the panel offers.
     let head = head(&repo);
     let force_push = Action::ForcePush {
+        branch: "main".into(),
+        destination: "refs/heads/main".into(),
         remote: "origin".into(),
         expected: head.clone(),
         head: head.clone(),
@@ -607,4 +639,20 @@ fn a_sync_failure_after_the_commit_keeps_it_and_says_so() {
         "feat: commit staged content"
     );
     assert_eq!(remote.git(&["rev-parse", "main"]), published);
+}
+
+#[test]
+fn commit_and_sync_refuses_another_branch_with_the_same_head() {
+    let (repo, remote) = published();
+    let before = head(&repo);
+    repo.git(&["branch", "other"]);
+    repo.git(&["push", "-u", "origin", "other"]);
+    repo.write("details", "only main");
+    repo.git(&["add", "details"]);
+    let action = commit_and_sync();
+    repo.git(&["switch", "other"]);
+    assert!(repo.action(action).is_err());
+    assert_eq!(head(&repo), before);
+    assert_eq!(repo.git(&["show", ":details"]), "only main");
+    assert_eq!(remote.git(&["rev-parse", "other"]), before);
 }

@@ -518,6 +518,7 @@ pub struct Tab {
     /// Whether the [`super::TabBar`] reports the pointer over this tab. Kept
     /// there rather than in a hover group, which would replace the caller's.
     pub(super) hovered: bool,
+    pub(super) hover_key: Option<u64>,
     /// Eased 0..1 hover progress supplied by [`super::TabBar`].
     pub(super) hover_amount: f32,
     pub(super) max_width: Option<Pixels>,
@@ -572,6 +573,7 @@ impl Default for Tab {
             indicator_epoch: 0,
             separator: false,
             hovered: false,
+            hover_key: None,
             hover_amount: 0.,
             prefix: None,
             suffix: None,
@@ -588,6 +590,12 @@ impl Tab {
     /// Create a new tab with a label.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Distinguish tabs that replace one another at the same index, even with identical labels.
+    pub fn hover_key(mut self, key: u64) -> Self {
+        self.hover_key = Some(key);
+        self
     }
 
     /// Set label for the tab.

@@ -35,7 +35,7 @@ pub fn upstream_remote(host: &Host, cwd: &Path, branch: &str) -> Result<Option<S
     }
 }
 
-fn remote_exists(host: &Host, cwd: &Path, name: &str) -> Result<(), GitError> {
+pub(in crate::git) fn remote_exists(host: &Host, cwd: &Path, name: &str) -> Result<(), GitError> {
     if name.starts_with('-') || !remotes(host, cwd)?.iter().any(|r| r == name) {
         return Err(GitError::Invalid("Select a configured remote.".into()));
     }
@@ -143,7 +143,9 @@ pub(super) fn push_branch(
 ) -> Result<Synced, GitError> {
     let (branch, destination) = push_route(host, cwd, remote, publish)?;
     branches::require_current(Some(&branch), confirmed)?;
-    let ahead = status::read(host, cwd)?.ahead;
+    let current = status::read(host, cwd)?;
+    branches::require_current(current.branch.as_deref(), confirmed)?;
+    let ahead = current.ahead;
     push(host, cwd, remote, publish, &branch, &destination, stop)?;
     Ok(if publish {
         Synced::Published {
@@ -331,9 +333,13 @@ pub(super) fn sync(
     host: &Host,
     cwd: &Path,
     remote: &str,
+    confirmed: Option<&str>,
     stop: &Cancellation,
 ) -> Result<Option<Synced>, GitError> {
     let (branch, destination) = upstream_route(host, cwd, remote)?;
+    if let Some(confirmed) = confirmed {
+        branches::require_current(Some(&branch), confirmed)?;
+    }
     branches::require_clean(host, cwd)?;
     // Replaying onto a stale ref and pushing would bring a merged and deleted branch back.
     if remote_tip(host, cwd, remote, &destination)?.is_none() {
@@ -347,6 +353,13 @@ pub(super) fn sync(
             "The worktree left {branch} during the sync; nothing was replayed or pushed."
         )));
     }
+    // A hook can repoint the upstream without switching away from this branch.
+    let (active, upstream_ref) = push_route(host, cwd, remote, false)?;
+    if active != branch || upstream_ref != destination {
+        return Err(GitError::Invalid(
+            "The branch or its upstream changed during fetch. Review the sync again.".into(),
+        ));
+    }
     if fetched.behind > 0 {
         if fetched.ahead > 0 {
             refuse_rewritten(host, cwd, &fetched, &upstream)?;
@@ -355,9 +368,11 @@ pub(super) fn sync(
             return Ok(None);
         }
     }
-    let pushed = status::read(host, cwd)?.ahead;
+    let current = status::read(host, cwd)?;
+    branches::require_current(current.branch.as_deref(), &branch)?;
+    let pushed = current.ahead;
     if pushed > 0 {
-        push(host, cwd, remote, false, &branch, &destination, stop)?;
+        push_branch(host, cwd, &branch, remote, false, stop)?;
     }
     Ok(Some(Synced::PulledAndPushed {
         remote: remote.into(),
@@ -412,6 +427,10 @@ pub(super) fn refuse_rewritten(
 /// What a force push would replace, read for its confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForcePushPreview {
+    /// Local branch checked out for this preview.
+    pub branch: String,
+    /// Full remote ref covered by the lease.
+    pub destination: String,
     /// Display name of the remote branch, such as `origin/feature`.
     pub upstream: String,
     /// The commit the remote branch is at, as the remote itself confirmed; the push is bound
@@ -434,7 +453,7 @@ pub fn force_push_preview(
     cwd: &Path,
     remote: &str,
 ) -> Result<ForcePushPreview, GitError> {
-    let (_, destination) = upstream_route(host, cwd, remote)?;
+    let (branch, destination) = upstream_route(host, cwd, remote)?;
     let expected = upstream_commit(host, cwd)?;
     match remote_tip(host, cwd, remote, &destination)? {
         None => return Err(deleted_on_remote(host, cwd, remote, &destination)?),
@@ -454,7 +473,9 @@ pub fn force_push_preview(
         .map(String::from)
         .collect();
     Ok(ForcePushPreview {
-        upstream: run(host, cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"])?,
+        upstream: format!("{remote}/{branch}"),
+        branch,
+        destination,
         total: history::count(host, cwd, &[&range])?,
         expected,
         head,
@@ -468,20 +489,26 @@ pub(super) fn force_push(
     host: &Host,
     cwd: &Path,
     remote: &str,
+    confirmed: (&str, &str),
     expected: &str,
     head: &str,
     stop: &Cancellation,
 ) -> Result<Synced, GitError> {
-    let is_commit = |oid: &str| !oid.is_empty() && oid.bytes().all(|byte| byte.is_ascii_hexdigit());
-    if !is_commit(expected) || !is_commit(head) {
+    if !crate::git::blame::is_oid(expected) || !crate::git::blame::is_oid(head) {
         return Err(GitError::Invalid(
             "Review the remote branch again before force pushing.".into(),
         ));
     }
     let (branch, destination) = upstream_route(host, cwd, remote)?;
+    if (branch.as_str(), destination.as_str()) != confirmed {
+        return Err(GitError::Invalid(
+            "The branch or its upstream changed. Review the force push again.".into(),
+        ));
+    }
     // An agent that commits or resets in this worktree meanwhile would otherwise make the
     // push discard more than the confirmation listed.
-    if status::read(host, cwd)?.oid.as_deref() != Some(head) {
+    let current = status::read(host, cwd)?;
+    if current.branch.as_ref() != Some(&branch) || current.oid.as_deref() != Some(head) {
         return Err(GitError::Invalid(format!(
             "{branch} moved since you confirmed. Review the force push again."
         )));

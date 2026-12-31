@@ -29,7 +29,7 @@ impl Pipelines {
         {
             self.store.update(cx, |s, cx| {
                 s.edit_pipelines(cx, |lib| {
-                    if let Some(r) = lib.runs.iter_mut().find(|r| r.id() == id) {
+                    if let Some(r) = lib.run_mut(id) {
                         r.record_request(lane, url);
                     }
                 })

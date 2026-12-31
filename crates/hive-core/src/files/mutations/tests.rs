@@ -270,3 +270,36 @@ fn name_taken_is_false_without_a_listing() {
     assert!(!name_taken(&Host::Local, [], "main.rs", None));
     assert!(!name_taken(&Host::Local, [Path::new("тест.rs")], "", None));
 }
+
+#[test]
+#[cfg(any(feature = "desktop", feature = "remote-helper"))]
+fn cleanup_removes_only_the_owned_directory_and_never_follows_substitutions() {
+    let root = Fixture::new();
+    let other = Fixture::new();
+    let relative = Path::new("pipeline-runs/23");
+    let runs = root.0.join("pipeline-runs");
+    let folder = root.0.join(relative);
+    fs::create_dir(other.0.join("23")).unwrap();
+    let evidence = other.0.join("23/proof.png");
+    fs::write(&evidence, b"preserve").unwrap();
+    symlink(&other.0, &runs).unwrap();
+    assert!(ensure_directory(&root.0, relative).is_err());
+    assert!(delete_directory(&root.0, relative).is_err());
+    fs::remove_file(&runs).unwrap();
+    fs::create_dir(&runs).unwrap();
+    symlink(other.0.join("23"), &folder).unwrap();
+    assert!(ensure_directory(&root.0, relative).is_err());
+    assert!(delete_directory(&root.0, relative).is_err());
+    fs::remove_file(&folder).unwrap();
+    fs::write(&folder, b"not a folder").unwrap();
+    assert!(delete_directory(&root.0, relative).is_err());
+    fs::remove_file(&folder).unwrap();
+    ensure_directory(&root.0, relative).unwrap();
+    ensure_directory(&root.0, relative).unwrap();
+    fs::write(folder.join("pay.png"), b"png").unwrap();
+    symlink(&other.0, folder.join("linked")).unwrap();
+    delete_directory(&root.0, relative).unwrap();
+    assert!(!folder.exists());
+    delete_directory(&root.0, relative).unwrap();
+    assert_eq!(fs::read(evidence).unwrap(), b"preserve");
+}

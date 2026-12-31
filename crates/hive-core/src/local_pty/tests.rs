@@ -261,3 +261,51 @@ fn a_hosted_pane_keeps_one_address_that_json_can_hold() {
     assert_eq!(address(&id), (1 << 52) + 0x4567_89ab_cdef);
     assert!(address(&Id::fresh()) < 1 << 53);
 }
+
+#[test]
+fn a_detached_job_can_finish_its_output_before_reading_any_answers() {
+    let scratch = Scratch::new();
+    let hosts = scratch.hosts();
+    let id = Id::fresh();
+    let socket = hosts.socket(&id);
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&socket).unwrap();
+    let mut job = Command::new("/bin/sh");
+    job.current_dir(&scratch.0).args([
+        "-c",
+        r#"stty raw -echo; awk 'BEGIN{for(i=0;i<4096;i++) printf "\033]7501;?\007"}'; printf 'finished'; : > ready; exec /bin/cat"#,
+    ]);
+    let (child, master) = terminal::spawn_waiting(job).unwrap();
+    let owner = std::thread::spawn(move || {
+        let _cleanup = SocketPath(&socket);
+        pty_server::serve(listener, child, master, Screen::new(), io::sink())
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !scratch.0.join("ready").exists() {
+        if std::time::Instant::now() >= deadline {
+            hosts.stop(&id).unwrap();
+            panic!("the job blocked writing queries before it could read");
+        }
+        std::thread::yield_now();
+    }
+    let mut client = pty_server::request(&hosts.socket(&id), ATTACH)
+        .unwrap()
+        .unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client.write_all(&[b'S', 0, 4, 0, 24, 0, 80]).unwrap();
+    client.write_all(b"D\0\x04ping").unwrap();
+    let mut seen = Vec::new();
+    let mut bytes = [0; 4096];
+    while let Ok(n @ 1..) = client.read(&mut bytes) {
+        seen.extend_from_slice(&bytes[..n]);
+        if seen.windows(4).any(|bytes| bytes == b"ping") {
+            break;
+        }
+    }
+    hosts.stop(&id).unwrap();
+    owner.join().unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&seen).contains("finished"));
+    assert!(String::from_utf8_lossy(&seen).contains("ping"));
+}

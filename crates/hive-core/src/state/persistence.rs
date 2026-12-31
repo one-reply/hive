@@ -350,7 +350,7 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
         drafts,
         templates,
         prompts,
-        runs,
+        runs: runs.into_iter().map(Into::into).collect(),
         catalog_version: catalog_version.max(CATALOG_VERSION),
     };
     // A stage whose prompt was dropped above keeps its mirrored text as its own instructions.
@@ -577,7 +577,7 @@ mod tests {
             }],
         )
         .unwrap();
-        state.pipelines.runs.push(run.clone());
+        state.pipelines.runs.push(run.clone().into());
         state.save_to(&path).unwrap();
         let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["version"], SCHEMA_VERSION);
@@ -600,7 +600,7 @@ mod tests {
         let original = serde_json::to_vec(&saved).unwrap();
         fs::write(&path, &original).unwrap();
         let loaded = State::load_from(&fixture.0).unwrap();
-        assert_eq!(loaded.state.pipelines.runs, [run]);
+        assert_eq!(loaded.state.pipelines.runs, [run.into()]);
         assert_eq!(loaded.state.projects.len(), 1);
         let recovery = loaded.recovery.unwrap();
         assert_eq!(
@@ -691,7 +691,7 @@ mod tests {
             },
         )
         .unwrap();
-        old.runs.push(run.clone());
+        old.runs.push(run.clone().into());
         let load = |value| {
             let mut lost = vec![];
             let library = pipelines(Some(value), &mut lost);
@@ -713,7 +713,7 @@ mod tests {
         assert_eq!(upgraded.prompt_uses(15), 2);
         assert_eq!(upgraded.templates[1], old.templates[1]);
         assert_eq!(upgraded.templates[5], custom);
-        assert_eq!(upgraded.runs, [run]);
+        assert_eq!(upgraded.runs, [run.into()]);
         let mut omitted = serde_json::to_value(&old).unwrap();
         omitted["runs"][0]["template"]
             .as_object_mut()
@@ -805,7 +805,7 @@ mod tests {
             }],
         )
         .unwrap();
-        saved.runs.push(run.clone());
+        saved.runs.push(run.clone().into());
         let load = |saved: &Library| {
             let mut lost = vec![];
             let library = pipelines(Some(serde_json::to_value(saved).unwrap()), &mut lost);
@@ -822,7 +822,7 @@ mod tests {
         assert_eq!(updated.templates[0].reviews[0].instruction, current);
         assert_eq!(updated.templates[2], saved.templates[2]);
         assert_eq!(updated.prompt(copy), saved.prompt(copy));
-        assert_eq!(updated.runs, [run]);
+        assert_eq!(updated.runs, [run.into()]);
         assert_eq!(load(&updated), updated);
 
         saved
@@ -860,7 +860,7 @@ mod tests {
             }],
         )
         .unwrap();
-        saved.runs.push(run.clone());
+        saved.runs.push(run.clone().into());
         let load = |saved: &Library| {
             let mut lost = vec![];
             let library = pipelines(Some(serde_json::to_value(saved).unwrap()), &mut lost);
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(developer.text, current);
         assert_eq!(updated.templates[0].development.instruction, current);
         assert_eq!(updated.templates[2], saved.templates[2]);
-        assert_eq!(updated.runs, [run]);
+        assert_eq!(updated.runs, [run.into()]);
         assert_eq!(load(&updated), updated);
 
         saved
@@ -1021,7 +1021,7 @@ mod tests {
         assert_eq!(loaded.development, saved.development);
         assert_eq!(loaded.reviews[0], Template::default().reviews[1]);
         assert_eq!(loaded.reviews[2], stock.review_step(ReviewKind::Code));
-        assert_eq!(library.runs, [run]);
+        assert_eq!(library.runs, [run.into()]);
         let reloaded = pipelines(Some(serde_json::to_value(&library).unwrap()), &mut lost);
         assert!(lost.is_empty(), "{lost:?}");
         assert_eq!(reloaded, library);

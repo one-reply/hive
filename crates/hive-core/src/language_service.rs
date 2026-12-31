@@ -115,6 +115,14 @@ impl Outbox {
         Some((method, params))
     }
 
+    /// Receive the next notification with its serialized parameters.
+    pub fn notification(&self) -> Option<(&'static str, Value)> {
+        let Message::Notify { method, params } = self.receiver.try_recv().ok()? else {
+            return None;
+        };
+        Some((method, params))
+    }
+
     /// The LSP method of the oldest message nobody took yet.
     pub fn take(&self) -> Option<&'static str> {
         match self.receiver.try_recv().ok()? {

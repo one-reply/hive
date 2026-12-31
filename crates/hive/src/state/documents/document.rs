@@ -1,7 +1,7 @@
 use super::completions::Completions;
 use super::*;
 use gpui_kit::component::input::{
-    EditorState, InputEditsEvent, InputEvent, Position, RopeExt as _,
+    EditorState, InputEditsEvent, InputEvent, Position, Rope, RopeExt as _,
 };
 use hive_core::agent::reference::{self, CodeReference, Version};
 use hive_core::code_navigation::Navigator;
@@ -93,6 +93,8 @@ pub(crate) struct Document {
     _format: Option<Task<()>>,
     /// Save this revision after the active write if the editor lost focus again.
     pending_focus_save: Option<u64>,
+    /// Explicit Save pins that version even if typing continues during the previous write.
+    pending_save: Option<Rope>,
     /// Callers waiting for the serialized writes to finish.
     save_waiters: Vec<async_channel::Sender<bool>>,
     _backup: Option<Task<()>>,
@@ -294,6 +296,7 @@ impl Document {
             _save: None,
             _format: None,
             pending_focus_save: None,
+            pending_save: None,
             save_waiters: Vec::new(),
             _backup: None,
             _poll: poll,
@@ -487,10 +490,11 @@ impl Document {
     }
 
     fn update_dirty(&mut self, cx: &App) {
+        let text = self.editor.read(cx).text();
         self.dirty = self
             .base
             .as_ref()
-            .is_some_and(|base| !base.matches(&self.text(cx)));
+            .is_some_and(|base| !base.matches_chunks(text.len(), text.chunks()));
     }
 
     pub fn activate(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {

@@ -29,7 +29,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
         })
         .collect();
     let wanted: HashSet<_> = groups.iter().map(|(_, group, _)| *group).collect();
-    let mut jobs: HashMap<u32, (Vec<u32>, Option<AgentKind>)> = HashMap::new();
+    let mut jobs: HashMap<_, (Vec<_>, Option<_>)> = HashMap::new();
     if !wanted.is_empty() {
         for entry in fs::read_dir(proc)?.filter_map(Result::ok) {
             let Some(pid) = entry
@@ -59,7 +59,7 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
                 let mut argv = Vec::new();
                 if file.take(8192).read_to_end(&mut argv).is_ok() {
                     let argv = String::from_utf8_lossy(&argv).replace('\0', " ");
-                    job.1 = AgentKind::from_command(&argv);
+                    job.1 = AgentKind::from_command(&argv).map(|kind| (kind, pid));
                 }
             }
         }
@@ -68,8 +68,9 @@ pub(super) fn run(args: impl Iterator<Item = OsString>) -> io::Result<u8> {
         .into_iter()
         .map(|(id, group, snapshot)| {
             let mut state = Foreground::default();
-            if let Some((pids, Some(kind))) = jobs.get(&group) {
+            if let Some((pids, Some((kind, pid)))) = jobs.get(&group) {
                 state.agent = Some(*kind);
+                state.agent_pid = Some(*pid);
                 if let Some(snapshot) = snapshot {
                     state.signals = Some(snapshot.signals);
                     state.conversation = snapshot.conversation.filter(|s| s.agent() == *kind);

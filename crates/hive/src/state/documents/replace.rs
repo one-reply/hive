@@ -128,6 +128,8 @@ fn preview_files(
             continue;
         }
         let after = apply_replacements(&before, &edits);
+        disk.encode_for_save(path, &after)
+            .map_err(|e| e.to_string())?;
         count += edits.len();
         size += before.len() + after.len();
         files.push(ReviewedFile {

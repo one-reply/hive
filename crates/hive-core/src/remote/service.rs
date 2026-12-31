@@ -87,6 +87,9 @@ fn dispatch(
             ));
         }
         Request::Read { root, path } => Response::Snapshot(files::read(host, &root, &path)?),
+        Request::DiscardVersions { root, paths } => {
+            Response::DiscardVersions(files::discard_versions(&root, &paths)?)
+        }
         Request::Image { root, path } => {
             Response::Image(STANDARD.encode(files::images::read(host, &root, &path)?))
         }
@@ -190,6 +193,45 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    fn discard_versions_roundtrip_detects_binary_edits_and_rejects_escape() {
+        let root = std::env::temp_dir().join(format!(
+            "hive-remote-discard-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+        let versions = |name: &str| {
+            let request = Request::DiscardVersions {
+                root: root.clone(),
+                paths: vec![name.into()],
+            };
+            assert!(!request.is_mutation());
+            let mut output = Vec::new();
+            serve(
+                &mut protocol::encode(&request).unwrap().as_slice(),
+                &mut output,
+            )
+            .unwrap();
+            let response: Result<Response, Failure> = protocol::decode_response(&output).unwrap();
+            response.ok().map(|r| match r {
+                Response::DiscardVersions(versions) => versions,
+                _ => panic!("missing discard versions"),
+            })
+        };
+        let name = "a\nb";
+        fs::write(root.join(name), [0, 1, 0xff]).unwrap();
+        let before = versions(name).unwrap();
+        assert_eq!(
+            before,
+            files::discard_versions(&root, &[name.into()]).unwrap()
+        );
+        fs::write(root.join(name), [0, 2, 0xff]).unwrap();
+        assert_ne!(before, versions(name).unwrap());
+        assert!(versions("../other").is_none());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn remote_roundtrip_preserves_conflicts_and_never_overwrites_moves() {
         let root = std::env::temp_dir().join(format!(

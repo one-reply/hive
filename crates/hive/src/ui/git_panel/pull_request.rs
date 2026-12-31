@@ -53,7 +53,10 @@ impl GitPanel {
         let base = request_base(state.base.as_deref(), remote);
         let push = push_first.then_some(push);
         let hint = request_hint(&branch, push.as_ref());
-        let prefill = self.pull_requests.read(cx).prefill(&target, base, cx);
+        let prefill = self
+            .pull_requests
+            .read(cx)
+            .prefill(&target, &branch, base, cx);
         let (git, requests) = (self.git.clone(), self.pull_requests.clone());
         // The worktree shows busy until the dialog is there to be seen.
         let Some(prefill) = git.update(cx, |git, cx| git.prepare(&target, prefill, cx)) else {
@@ -66,6 +69,12 @@ impl GitPanel {
                     return;
                 };
                 cx.update(|window, cx| {
+                    let state = git.read(cx);
+                    if state.target.as_ref() != Some(&target)
+                        || state.status.as_ref().and_then(|s| s.branch.as_ref()) != Some(&branch)
+                    {
+                        return;
+                    }
                     pull_request_dialog::open(hint, &draft, window, cx, move |draft, _, cx| {
                         requests.update(cx, |requests, cx| {
                             requests.open(

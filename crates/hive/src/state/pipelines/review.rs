@@ -303,8 +303,9 @@ mod tests {
             });
             first.request_changes("Restore draft").unwrap();
             let mut current = ready(&first, "b");
-            p.store
-                .update(cx, |s, _| s.state.pipelines.runs[0] = current.clone());
+            p.store.update(cx, |s, _| {
+                s.state.pipelines.runs[0] = current.clone().into()
+            });
             let review = p.open_review(42, cx);
             review.update(cx, |r, _| {
                 r.repos = Some(Ok(vec![]));

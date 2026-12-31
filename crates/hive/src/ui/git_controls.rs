@@ -481,7 +481,7 @@ pub(super) fn confirm(
     cx: &mut App,
 ) {
     let Some(target) = git.read(cx).target.clone() else {
-        tracing::warn!(?action, "confirmation skipped: no active worktree");
+        tracing::warn!(operation = ?action, "confirmation skipped: no active worktree");
         return;
     };
     confirm_at(git, target, action, confirmation, window, cx);

@@ -48,16 +48,22 @@ impl ProcessTable {
     /// The agent running as the foreground job of the terminal whose shell is `shell_pid`.
     /// `None` while the shell itself is in the foreground or runs something else.
     pub fn foreground_agent(&self, shell_pid: u32) -> Option<AgentKind> {
+        self.foreground_agent_process(shell_pid)
+            .map(|(kind, _)| kind)
+    }
+
+    /// The agent and its process id, to check that the recipient of a paste is still present.
+    pub fn foreground_agent_process(&self, shell_pid: u32) -> Option<(AgentKind, u32)> {
         let shell = self.processes.iter().find(|p| p.pid == shell_pid)?;
         let foreground = Self::foreground_group(shell)?;
         if foreground == shell.pgid {
-            return AgentKind::from_command(&shell.args);
+            return AgentKind::from_command(&shell.args).map(|kind| (kind, shell.pid));
         }
         // A job may start in a wrapper (a subshell, `npx`) whose child is the agent.
         self.processes
             .iter()
             .filter(|p| p.pgid == foreground)
-            .find_map(|p| AgentKind::from_command(&p.args))
+            .find_map(|p| AgentKind::from_command(&p.args).map(|kind| (kind, p.pid)))
     }
 
     /// Every process of the foreground job of the terminal whose shell is `shell_pid`,
@@ -174,6 +180,10 @@ garbage line
     fn agent_started_through_a_subshell_is_found() {
         let table = ProcessTable::parse(SAMPLE);
         assert_eq!(table.foreground_agent(54000), Some(AgentKind::Codex));
+        assert_eq!(
+            table.foreground_agent_process(54000),
+            Some((AgentKind::Codex, 54101))
+        );
     }
 
     #[test]

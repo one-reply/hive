@@ -1,11 +1,19 @@
 use super::*;
 
 fn force_push(preview: &ForcePushPreview) -> Action {
-    confirmed(&preview.expected, &preview.head)
+    Action::ForcePush {
+        remote: "origin".into(),
+        branch: preview.branch.clone(),
+        destination: preview.destination.clone(),
+        expected: preview.expected.clone(),
+        head: preview.head.clone(),
+    }
 }
 
 fn confirmed(expected: &str, head: &str) -> Action {
     Action::ForcePush {
+        branch: "main".into(),
+        destination: "refs/heads/main".into(),
         remote: "origin".into(),
         expected: expected.into(),
         head: head.into(),
@@ -52,6 +60,15 @@ fn force_push_replaces_the_remote_commits_the_preview_listed() {
         remote.git(&["rev-parse", "main"])
     );
     assert_eq!(remote.git(&["show", "main:ours"]), "amended");
+}
+
+#[test]
+fn force_push_requires_the_exact_confirmed_destination() {
+    let (repo, remote) = rewritten();
+    let mut shown = preview(&repo).unwrap();
+    shown.destination = "refs/heads/another".into();
+    assert!(repo.action(force_push(&shown)).is_err());
+    assert_eq!(remote.git(&["rev-parse", "main"]), shown.expected);
 }
 
 #[test]
@@ -213,4 +230,23 @@ fn the_preview_lists_only_the_newest_discarded_commits_and_counts_them_all() {
     assert_eq!(preview.discarded.len(), 8);
     assert!(preview.discarded[0].ends_with(" change 9"), "{preview:?}");
     assert_eq!(preview.expected, remote.git(&["rev-parse", "main"]));
+}
+
+#[test]
+fn force_push_must_stay_on_the_previewed_ref() {
+    let (repo, remote) = rewritten();
+    remote.git(&["branch", "work-b", "main"]);
+    repo.git(&["fetch", "origin"]);
+    repo.git(&["branch", "work-b"]);
+    repo.git(&["branch", "--set-upstream-to=origin/work-b", "work-b"]);
+    let shown = preview(&repo).unwrap();
+    assert_eq!(shown.upstream, "origin/main");
+    let action = force_push(&shown);
+    repo.git(&["switch", "work-b"]);
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), shown.head);
+    assert_eq!(remote.git(&["rev-parse", "work-b"]), shown.expected);
+    assert!(repo.action(action).is_err());
+    for name in ["main", "work-b"] {
+        assert_eq!(remote.git(&["rev-parse", name]), shown.expected);
+    }
 }

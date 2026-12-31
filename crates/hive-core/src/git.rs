@@ -89,23 +89,40 @@ pub enum GitError {
     TooLarge(usize),
     /// The commit succeeded locally, but its subsequent push failed.
     #[error(
-        "Commit created locally, but push did not finish normally. Inspect the remote before retrying Push.\n{source}"
+        "Commit created locally on {branch}, but push did not finish normally. Inspect the remote before retrying Push.\n{source}"
     )]
     PushAfterCommit {
+        /// Branch selected for the local commit.
+        branch: String,
         #[source]
         source: Box<GitError>,
     },
     /// The commit succeeded locally, but the sync that followed did not finish.
     #[error(
-        "Commit created locally, but the sync did not finish. Use Sync to retry once the cause is resolved.\n{source}"
+        "Commit created locally on {branch}, but the sync did not finish. Use Sync to retry once the cause is resolved.\n{source}"
     )]
     SyncAfterCommit {
+        /// Branch selected for the local commit.
+        branch: String,
         #[source]
         source: Box<GitError>,
     },
 }
 
 impl GitError {
+    /// A fixed diagnostic label. The full command and hook output can include user text.
+    pub fn log_kind(&self) -> &'static str {
+        match self {
+            Self::Spawn { .. } => "spawn",
+            Self::Failed { .. } => "failed",
+            Self::Interrupted { .. } => "interrupted",
+            Self::Invalid(_) => "invalid",
+            Self::TooLarge(_) => "too_large",
+            Self::PushAfterCommit { .. } => "push_after_commit",
+            Self::SyncAfterCommit { .. } => "sync_after_commit",
+        }
+    }
+
     /// Whether Git reported that the working directory is outside a repository.
     pub fn is_not_repository(&self) -> bool {
         matches!(self, Self::Failed { code: Some(128), stderr, .. }
@@ -116,7 +133,7 @@ impl GitError {
     pub fn outcome_unknown(&self) -> bool {
         match self {
             Self::Interrupted { mutation, .. } => *mutation,
-            Self::PushAfterCommit { source } | Self::SyncAfterCommit { source } => {
+            Self::PushAfterCommit { source, .. } | Self::SyncAfterCommit { source, .. } => {
                 source.outcome_unknown()
             }
             _ => false,
@@ -131,7 +148,7 @@ impl GitError {
             | GitError::TooLarge(_)
             | GitError::Interrupted { .. } => "",
             GitError::Failed { stderr, .. } => stderr,
-            GitError::PushAfterCommit { source } | GitError::SyncAfterCommit { source } => {
+            GitError::PushAfterCommit { source, .. } | GitError::SyncAfterCommit { source, .. } => {
                 source.stderr()
             }
         }
@@ -381,6 +398,28 @@ fn text(bytes: &[u8]) -> Result<&str, GitError> {
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+    #[test]
+    fn hook_output_and_commit_arguments_are_only_in_the_display_error() {
+        let error = GitError::Failed {
+            host: Host::Local,
+            cwd: "/tmp/example".into(),
+            command: "merge -m private-message".into(),
+            code: Some(1),
+            stderr: "private-hook-output".into(),
+        };
+        assert_eq!(error.log_kind(), "failed");
+        assert!(error.to_string().contains("private-message"));
+        assert!(error.to_string().contains("private-hook-output"));
+        assert_eq!(
+            GitError::PushAfterCommit {
+                branch: "private-branch".into(),
+                source: Box::new(error),
+            }
+            .log_kind(),
+            "push_after_commit"
+        );
+    }
+
     #[test]
     fn only_missing_repository_diagnostics_are_classified_as_absent() {
         for host in [

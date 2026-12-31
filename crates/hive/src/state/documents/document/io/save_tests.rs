@@ -321,3 +321,20 @@ fn an_upgrade_rewrites_only_the_requirement_its_row_offers(cx: &mut TestAppConte
         "an upgrade edits the buffer; saving stays explicit"
     );
 }
+
+#[gpui::test]
+fn unchanged_save_preserves_hard_links_and_checks_the_disk(cx: &mut TestAppContext) {
+    use std::os::unix::fs::MetadataExt;
+    let tree = Worktree::new();
+    let (doc, cx) = open(cx, &tree, "a", ["same"; 3]);
+    let path = tree.0.join("a");
+    fs::hard_link(&path, tree.0.join("linked")).unwrap();
+    let before = fs::metadata(&path).unwrap().ino();
+    assert!(!cx.read(|cx| doc.read(cx).dirty));
+    assert!(save(&doc, cx));
+    assert_eq!(before, fs::metadata(&path).unwrap().ino());
+    assert_eq!(before, fs::metadata(tree.0.join("linked")).unwrap().ino());
+    fs::write(&path, "changed externally").unwrap();
+    assert!(!save(&doc, cx));
+    assert_eq!(fs::read_to_string(path).unwrap(), "changed externally");
+}

@@ -16,21 +16,28 @@ mod remote;
 pub use delete_remote::{RemoteBranchDeletion, remote_branch_for_deletion};
 pub use discard::Discard;
 pub use remote::{ForcePushPreview, force_push_preview, remotes, upstream_remote};
-pub(super) use remote::{fetch_remote, push_destination, remote_tip};
+pub(super) use remote::{fetch_remote, push_destination, remote_exists, remote_tip};
 
 /// A user-requested Git mutation, scoped by the caller to one host and worktree.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Action {
     /// Stage the listed literal paths, including deletions.
     Stage(Vec<String>),
     /// Restore the listed index paths to HEAD, preserving working files.
     Unstage(Vec<String>),
     /// Apply the confirmed operation to these exact working-tree paths.
-    Discard { kind: Discard, paths: Vec<String> },
+    Discard {
+        kind: Discard,
+        paths: Vec<String>,
+        #[serde(default)]
+        versions: Vec<String>,
+    },
     /// Commit only the index, honoring hooks and signing configuration.
     Commit(String),
     /// Commit the index, then push; a push failure leaves the local commit intact.
     CommitAndPush {
+        #[serde(default)]
+        branch: String,
         message: String,
         remote: String,
         publish: bool,
@@ -65,11 +72,20 @@ pub enum Action {
     /// push them; a conflict leaves the rebase unfinished and nothing pushed.
     Sync { remote: String },
     /// Commit the index, then sync; a failure after the commit leaves it intact.
-    CommitAndSync { message: String, remote: String },
+    CommitAndSync {
+        #[serde(default)]
+        branch: String,
+        message: String,
+        remote: String,
+    },
     /// Replace the remote branch of the same name with `head`, unless the remote has moved
     /// off `expected` or the local branch off `head`: the commits [`ForcePushPreview`] read,
     /// whose replacement the caller must have confirmed.
     ForcePush {
+        #[serde(default)]
+        branch: String,
+        #[serde(default)]
+        destination: String,
         remote: String,
         expected: String,
         head: String,
@@ -113,6 +129,41 @@ pub enum Action {
     Amend { message: String, head: String },
     /// Add a commit that undoes `commit`; a conflict leaves the revert unfinished.
     Revert { commit: String },
+}
+
+// Even a failed command can contain a private draft or thousands of file names.
+impl fmt::Debug for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Stage(paths) => return write!(f, "Stage({} paths)", paths.len()),
+            Self::Unstage(paths) => return write!(f, "Unstage({} paths)", paths.len()),
+            Self::Discard { kind, paths, .. } => {
+                return write!(f, "{kind:?}({} paths)", paths.len());
+            }
+            Self::Commit(_) => "Commit",
+            Self::CommitAndPush { .. } => "CommitAndPush",
+            Self::Switch(_) => "Switch",
+            Self::CreateBranch { .. } => "CreateBranch",
+            Self::DeleteBranch { .. } => "DeleteBranch",
+            Self::DeleteRemoteBranch(_) => "DeleteRemoteBranch",
+            Self::Fetch(_) => "Fetch",
+            Self::Pull => "Pull",
+            Self::Push { .. } => "Push",
+            Self::Sync { .. } => "Sync",
+            Self::CommitAndSync { .. } => "CommitAndSync",
+            Self::ForcePush { .. } => "ForcePush",
+            Self::Rebase { .. } => "Rebase",
+            Self::Merge { .. } => "Merge",
+            Self::ResolveWith { .. } => "ResolveWith",
+            Self::AbortOperation => "AbortOperation",
+            Self::ContinueOperation => "ContinueOperation",
+            Self::Stash => "Stash",
+            Self::PopStash => "PopStash",
+            Self::UndoCommit { .. } => "UndoCommit",
+            Self::Amend { .. } => "Amend",
+            Self::Revert { .. } => "Revert",
+        })
+    }
 }
 
 impl Action {
@@ -337,24 +388,40 @@ pub fn execute(
         } => {
             return remote::push_branch(host, cwd, branch, remote, *publish, stop).map(Some);
         }
-        Action::Sync { remote } => return remote::sync(host, cwd, remote, stop),
-        Action::CommitAndSync { message, remote } => {
+        Action::Sync { remote } => return remote::sync(host, cwd, remote, None, stop),
+        Action::CommitAndSync {
+            message,
+            remote,
+            branch,
+        } => {
             // Reject what the sync would refuse before creating a local commit.
             remote::upstream_route(host, cwd, remote)?;
             require_fully_staged(host, cwd)?;
-            commit(host, cwd, message, stop)?;
-            return remote::sync(host, cwd, remote, stop).map_err(|source| {
+            commit(host, cwd, message, Some(branch), stop)?;
+            return remote::sync(host, cwd, remote, Some(branch), stop).map_err(|source| {
                 GitError::SyncAfterCommit {
+                    branch: branch.clone(),
                     source: Box::new(source),
                 }
             });
         }
         Action::ForcePush {
+            branch,
+            destination,
             remote,
             expected,
             head,
         } => {
-            return remote::force_push(host, cwd, remote, expected, head, stop).map(Some);
+            return remote::force_push(
+                host,
+                cwd,
+                remote,
+                (branch, destination),
+                expected,
+                head,
+                stop,
+            )
+            .map(Some);
         }
         Action::Rebase { onto, branch } => {
             return rebase::onto_branch(host, cwd, branch, onto, stop);
@@ -378,23 +445,29 @@ pub fn execute(
                 )
             }
         }
-        Action::Discard { kind, paths } => kind.execute(host, cwd, paths),
+        Action::Discard {
+            kind,
+            paths,
+            versions,
+        } => kind.execute(host, cwd, paths, versions),
         Action::Commit(message) => {
-            return commit(host, cwd, message, stop).map(|()| Some(Synced::Committed));
+            return commit(host, cwd, message, None, stop).map(|()| Some(Synced::Committed));
         }
         Action::CommitAndPush {
+            branch,
             message,
             remote,
             publish,
         } => {
             // Reject an unavailable destination before creating a local commit.
-            let (branch, destination) = remote::push_route(host, cwd, remote, *publish)?;
-            commit(host, cwd, message, stop)?;
-            remote::push(host, cwd, remote, *publish, &branch, &destination, stop).map_err(
-                |source| GitError::PushAfterCommit {
+            remote::push_route(host, cwd, remote, *publish)?;
+            commit(host, cwd, message, Some(branch), stop)?;
+            remote::push_branch(host, cwd, branch, remote, *publish, stop)
+                .map(drop)
+                .map_err(|source| GitError::PushAfterCommit {
+                    branch: branch.clone(),
                     source: Box::new(source),
-                },
-            )
+                })
         }
         Action::Switch(name) => branches::switch(host, cwd, name, stop),
         Action::DeleteBranch { name, force } => branches::delete(host, cwd, name, *force),
@@ -425,12 +498,17 @@ pub(super) fn commit(
     host: &Host,
     cwd: &Path,
     message: &str,
+    confirmed: Option<&str>,
     stop: &Cancellation,
 ) -> Result<(), GitError> {
     if message.trim().is_empty() {
         return Err(GitError::Invalid("Enter a commit message.".into()));
     }
-    if status::read(host, cwd)?.has_conflicts() {
+    let state = status::read(host, cwd)?;
+    if let Some(branch) = confirmed {
+        branches::require_current(state.branch.as_deref(), branch)?;
+    }
+    if state.has_conflicts() {
         return Err(GitError::Invalid(
             "Resolve conflicts before committing.".into(),
         ));

@@ -186,7 +186,7 @@ impl GitPanel {
                     })
             })
             .on_click(cx.listener(move |this, _, window, cx| {
-                if !interactive || Mode::for_status(this.git.read(cx).status.as_ref()) != mode {
+                if !interactive || Mode::for_status(this.git.read(cx).status.as_deref()) != mode {
                     return;
                 }
                 this.perform(entry, window, cx);

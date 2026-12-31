@@ -45,6 +45,10 @@ pub(super) struct RightTabs {
 }
 
 impl RightTabs {
+    pub(super) fn forget(&mut self, target: &Target) {
+        self.parked.forget(target);
+    }
+
     /// The tab to show once the selection has moved from `from` to `to` with `shown` open:
     /// the one `to` was left with, or `shown` on its first visit.
     pub(super) fn follow(
@@ -125,6 +129,18 @@ mod tests {
         );
         // With nothing selected the user moved to Git; `a` still opens with Files.
         assert_eq!(tabs.follow(None, Some(&a), RightTab::Git), RightTab::Files);
+    }
+
+    #[test]
+    fn a_recreated_worktree_inherits_the_current_tab() {
+        let (a, b) = (worktree("/a"), worktree("/b"));
+        let mut tabs = RightTabs::default();
+        tabs.follow(Some(&a), Some(&b), RightTab::Files);
+        tabs.forget(&a);
+        assert_eq!(
+            tabs.follow(Some(&b), Some(&a), RightTab::Git),
+            RightTab::Git
+        );
     }
 
     #[test]

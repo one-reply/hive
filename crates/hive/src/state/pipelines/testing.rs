@@ -46,31 +46,3 @@ impl Pipelines {
         self.edit(id, cx, |run| Ok(run.test_again()?))
     }
 }
-
-/// Blocking: removes a deleted test run's working folder with the evidence in it. A folder
-/// already gone is what removal wanted.
-pub(super) fn remove_test_folder(folder: &Path) {
-    match std::fs::remove_dir_all(folder) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            tracing::warn!(%error, folder = %folder.display(), "could not remove a test run folder");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::remove_test_folder;
-
-    #[test]
-    fn removing_a_test_folder_takes_its_evidence_and_tolerates_a_missing_one() {
-        let folder =
-            std::env::temp_dir().join(format!("hive-test-run-folder-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("pay.png"), b"png").unwrap();
-        remove_test_folder(&folder);
-        assert!(!folder.exists());
-        remove_test_folder(&folder);
-    }
-}

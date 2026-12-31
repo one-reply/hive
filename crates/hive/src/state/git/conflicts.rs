@@ -221,14 +221,17 @@ mod tests {
             assert_eq!(git.conflict_state(&request("a")), ConflictState::Unknown);
             git.target = Some(target("/unused"));
             assert_eq!(git.conflict_state(&request("a")), ConflictState::Unknown);
-            git.status = Some(Status {
-                files: vec![
-                    file("a", Some(Conflict::DeletedByThem)),
-                    file("b", None),
-                    file("c", Some(Conflict::BothModified)),
-                ],
-                ..Status::default()
-            });
+            git.status = Some(
+                Status {
+                    files: vec![
+                        file("a", Some(Conflict::DeletedByThem)),
+                        file("b", None),
+                        file("c", Some(Conflict::BothModified)),
+                    ],
+                    ..Status::default()
+                }
+                .into(),
+            );
             assert_eq!(
                 git.conflict_state(&request("a")),
                 ConflictState::Unmerged(Conflict::DeletedByThem)

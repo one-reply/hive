@@ -492,9 +492,23 @@ impl RenderOnce for TabBar {
         let max_width = self.max_width;
         // Track hovered tab across all variants so every tab eases its hover state,
         // and folder tabs hide adjacent separators cleanly.
-        let hovered_tab =
-            window.use_keyed_state(format!("{}-tab-hovered", self.id), cx, |_, _| None::<usize>);
-        let hovered_ix = *hovered_tab.read(cx);
+        let hovered_tab = window.use_keyed_state(format!("{}-tab-hovered", self.id), cx, |_, _| {
+            None::<(usize, Option<u64>)>
+        });
+        // A removed tab cannot send a mouse-leave event. Drop its hover before the slot is reused.
+        let hovered_ix = hovered_tab.update(cx, |hovered, _| {
+            if let Some((ix, key)) = *hovered {
+                if self
+                    .children
+                    .get(ix)
+                    .is_some_and(|tab| tab.hover_key == key && !tab.disabled)
+                {
+                    return Some(ix);
+                }
+                *hovered = None;
+            }
+            None
+        });
         let has_shape = |ix| selected_index == Some(ix) || hovered_ix == Some(ix);
 
         for (ix, child) in self.children.into_iter().enumerate() {
@@ -514,17 +528,21 @@ impl RenderOnce for TabBar {
             tab.indicator_epoch = indicator_epoch;
             tab.hovered = hovered_ix == Some(ix);
             let disabled = tab.disabled;
-            tab.hover_amount = transition(
-                ElementId::from((SharedString::from(format!("{}-tab-hover", self.id)), ix)),
-                if !disabled && hovered_ix == Some(ix) {
-                    1.0_f32
-                } else {
-                    0.
-                },
-                crate::hover_transition(),
-                window,
-                cx,
-            );
+            let hover_slot = (ix, tab.hover_key);
+            // Tab::render suppresses hover on a selected or disabled tab.
+            if !disabled && !selected_index.map_or(tab.selected, |selected| selected == ix) {
+                let key = match tab.hover_key {
+                    Some(key) => format!("{}-tab-hover-panel-{key}", self.id),
+                    None => format!("{}-tab-hover-slot-{ix}", self.id),
+                };
+                tab.hover_amount = transition(
+                    key,
+                    if tab.hovered { 1.0_f32 } else { 0. },
+                    crate::hover_transition(),
+                    window,
+                    cx,
+                );
+            }
             tab.separator = self.variant == TabVariant::Folder
                 && ix + 1 < num_tabs
                 && !has_shape(ix)
@@ -567,8 +585,8 @@ impl RenderOnce for TabBar {
                 move |hovered: &bool, _: &mut Window, cx: &mut App| {
                     hovered_tab.update(cx, |state, cx| {
                         let next = match *hovered {
-                            true => Some(ix),
-                            false if *state == Some(ix) => None,
+                            true => Some(hover_slot),
+                            false if *state == Some(hover_slot) => None,
                             false => *state,
                         };
                         if next != *state {

@@ -6,6 +6,26 @@ mod gate;
 mod groups;
 mod testing;
 
+#[test]
+fn snapshots_share_unchanged_runs_and_an_edit_cannot_rewrite_a_queued_save() {
+    let active = run_with(&["/one"], 1);
+    let mut finished = run_with(&["/two"], 1);
+    finished.id = active.id() + 1;
+    finished.cancel().unwrap();
+    let mut library = Library::default();
+    let id = active.id();
+    library.runs.extend([Arc::new(active), Arc::new(finished)]);
+    let queued = library.clone();
+    assert!(Arc::ptr_eq(&queued.runs[0], &library.runs[0]));
+    library.run_mut(id).unwrap().cancel().unwrap();
+    assert_eq!(library.runs[0].phase(), Phase::Cancelled);
+    assert_eq!(queued.runs[0].phase(), Phase::Planning);
+    assert!(Arc::ptr_eq(&queued.runs[1], &library.runs[1]));
+    let json = serde_json::to_value(&queued).unwrap();
+    assert_eq!(json["runs"][0]["id"], id);
+    assert_eq!(serde_json::from_value::<Library>(json).unwrap(), queued);
+}
+
 // These transition fixtures exercise a recipe with QA and one subsequent reviewer.
 fn run_with(projects: &[&str], limit: u8) -> Run {
     let mut recipe = Template::default();
@@ -1334,11 +1354,11 @@ fn old_cross_repository_templates_and_runs_keep_their_distinct_workflows() {
     let saved: Run = serde_json::from_value(old).unwrap();
     assert!(saved.valid_snapshot());
     library.templates[2] = recipe;
-    library.runs.push(saved.clone());
+    library.runs.push(saved.clone().into());
     library.upgrade_shared_contract();
     assert!(library.templates[2].shared_contract);
     assert!(!library.runs[0].template.shared_contract);
-    assert_eq!(library.runs[0], saved);
+    assert_eq!(*library.runs[0], saved);
 }
 
 #[test]
