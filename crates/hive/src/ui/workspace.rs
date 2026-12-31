@@ -115,7 +115,7 @@ pub struct Workspace {
     _observers: Vec<Subscription>,
 }
 
-pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(40.);
+pub(crate) const TITLE_BAR_HEIGHT: Pixels = px(36.);
 const TRAFFIC_LIGHT_LEFT: Pixels = px(17.);
 const TRAFFIC_LIGHT_SIZE: Pixels = px(14.);
 pub(super) const WORKSPACE_MARGIN: Pixels = px(8.);
@@ -689,8 +689,8 @@ impl Render for Workspace {
         let (visible_width, left_margin) = frame::sidebar_layout(width, left);
         let left_el = (left > 0.).then(|| {
             let navigation = self
-                .pipeline_sidebar()
-                .unwrap_or_else(|| cached(&self.sidebar).into_any_element());
+                .pipeline_sidebar(window, cx)
+                .unwrap_or_else(|| left_navigation(&self.sidebar, window, cx));
             frame::sidebar_slot(navigation, width, visible_width, bg)
                 .track_focus(&self.sidebar_focus)
         });
@@ -867,6 +867,11 @@ impl Render for Workspace {
 /// the entities it reads; theme changes refresh the window.
 fn cached<V: Render>(view: &Entity<V>) -> impl IntoElement {
     view.clone().cached(StyleRefinement::default().size_full())
+}
+
+fn left_navigation(view: &Entity<impl Render>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let entered = super::entrance::entering("left-sidebar", view.entity_id(), window, cx);
+    cached_at_rest(view, entered)
 }
 
 /// A panel faded in to `entered` ([`crate::ui::entrance::entering`]), [`cached`] once it is

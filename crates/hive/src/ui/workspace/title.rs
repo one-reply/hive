@@ -227,9 +227,9 @@ mod tests {
     fn centers_window_buttons_in_both_title_bars() {
         assert_eq!(
             traffic_light_position(TITLE_BAR_HEIGHT),
-            point(px(17.), px(13.))
+            point(px(17.), px(11.))
         );
-        assert_eq!(traffic_light_position(px(48.)), point(px(17.), px(17.)));
+        assert_eq!(traffic_light_position(px(44.)), point(px(17.), px(15.)));
     }
 
     #[test]

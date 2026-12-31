@@ -1,6 +1,6 @@
 //! What caching a panel relies on in the pinned GPUI: a cached view is reused while only its
 //! neighbours ask for frames, and is rebuilt as soon as it, or a view drawn inside it, does.
-use super::{cached, cached_at_rest};
+use super::{cached, left_navigation};
 use gpui_kit as gpui;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext, Window, div, px};
@@ -98,32 +98,39 @@ fn a_cached_panel_is_reused_for_a_neighbours_frame_and_rebuilt_for_its_own_scree
 struct Fading {
     panel: Entity<Leaf>,
     neighbour: Entity<Leaf>,
-    entered: f32,
 }
 
 impl Render for Fading {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let slot = || div().w(px(200.)).h_full();
         div()
             .flex()
             .size_full()
-            .child(slot().child(cached_at_rest(&self.panel, self.entered)))
+            .child(slot().child(left_navigation(&self.panel, window, cx)))
             .child(slot().child(self.neighbour.clone()))
     }
 }
 
 #[gpui::test]
-fn a_panel_is_rebuilt_while_it_fades_in_and_cached_once_at_rest(cx: &mut TestAppContext) {
+fn switching_left_navigation_repaints_during_the_fade_then_reuses_the_panel(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
     let builds = Builds::default();
     let (root, cx) = cx.add_window_view(|_, cx| Fading {
-        panel: cx.new(|_| Leaf(builds.clone())),
+        panel: cx.new(|_| Leaf(Builds::default())),
         neighbour: cx.new(|_| Leaf(Builds::default())),
-        entered: 0.5,
     });
     let neighbour = root.read_with(cx, |root, _| root.neighbour.clone());
     draw(cx);
+    root.update(cx, |root, cx| {
+        root.panel = cx.new(|_| Leaf(builds.clone()));
+        cx.notify();
+    });
+    draw(cx);
     let first = builds.get();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(60));
     neighbour.update(cx, |_, cx| cx.notify());
     draw(cx);
     assert!(
@@ -131,10 +138,8 @@ fn a_panel_is_rebuilt_while_it_fades_in_and_cached_once_at_rest(cx: &mut TestApp
         "a fading panel paints its new opacity"
     );
 
-    root.update(cx, |root, cx| {
-        root.entered = 1.;
-        cx.notify();
-    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
     draw(cx);
     let at_rest = builds.get();
     neighbour.update(cx, |_, cx| cx.notify());

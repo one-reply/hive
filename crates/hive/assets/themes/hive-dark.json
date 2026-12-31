@@ -68,95 +68,95 @@
     "diff.removed.background": "#2A1C1E",
     "syntax": {
       "attribute": {
-        "color": "#CEA892",
+        "color": "#F7A76C",
         "font_style": "italic"
       },
       "boolean": {
-        "color": "#DBABAE"
+        "color": "#FF8FB1"
       },
       "comment": {
-        "color": "#919196",
+        "color": "#6B7394",
         "font_style": "italic"
       },
       "comment.doc": {
-        "color": "#919196",
+        "color": "#7E88AA",
         "font_style": "italic"
       },
       "constant": {
-        "color": "#DBABAE"
+        "color": "#FF8FB1"
       },
       "constructor": {
-        "color": "#D5BF98"
+        "color": "#FFCB6B"
       },
       "embedded": {
-        "color": "#C7C7CB"
+        "color": "#D6DEEB"
       },
       "enum": {
-        "color": "#D5BF98"
+        "color": "#FFCB6B"
       },
       "function": {
-        "color": "#A6BDD8"
+        "color": "#82AAFF"
       },
       "keyword": {
-        "color": "#BEACD6"
+        "color": "#C792EA"
       },
       "label": {
-        "color": "#D5BF98"
+        "color": "#FFCB6B"
       },
       "number": {
-        "color": "#DBABAE"
+        "color": "#FF8FB1"
       },
       "operator": {
-        "color": "#C7C7CB"
+        "color": "#89DDFF"
       },
       "preproc": {
-        "color": "#BEACD6"
+        "color": "#C792EA"
       },
       "property": {
-        "color": "#97C3B9"
+        "color": "#7FDBCA"
       },
       "punctuation": {
-        "color": "#A9A9B0"
+        "color": "#9AA3C7"
       },
       "punctuation.bracket": {
-        "color": "#A9A9B0"
+        "color": "#9AA3C7"
       },
       "punctuation.delimiter": {
-        "color": "#A9A9B0"
+        "color": "#9AA3C7"
       },
       "punctuation.special": {
-        "color": "#A9A9B0"
+        "color": "#89DDFF"
       },
       "string": {
-        "color": "#BDCC9F"
+        "color": "#C3E88D"
       },
       "string.escape": {
-        "color": "#9DCBCF"
+        "color": "#89DDFF"
       },
       "string.regex": {
-        "color": "#9DCBCF"
+        "color": "#89DDFF"
       },
       "string.special": {
-        "color": "#BDCC9F"
+        "color": "#C3E88D"
       },
       "string.special.symbol": {
-        "color": "#BDCC9F"
+        "color": "#C3E88D"
       },
       "tag": {
-        "color": "#D59598"
+        "color": "#F07178"
       },
       "type": {
-        "color": "#D5BF98"
+        "color": "#FFCB6B"
       },
       "variable": {
-        "color": "#DADADF"
+        "color": "#D6DEEB"
       },
       "variable.special": {
-        "color": "#D6B199",
+        "color": "#C792EA",
         "font_style": "italic"
       },
       "variant": {
-        "color": "#DBABAE"
+        "color": "#FF8FB1"
       }
     }
   },
