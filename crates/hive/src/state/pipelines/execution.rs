@@ -144,6 +144,11 @@ impl Pipelines {
                         p.announce_gate(id, phase, cx);
                         applied
                     }
+                    Ok(Work::RetireReview(ticket)) => {
+                        let applied = p.edit(id, cx, |run| Ok(run.retire_review(ticket)?));
+                        p.announce_gate(id, phase, cx);
+                        applied
+                    }
                     Ok(Work::Dispatch) => p.dispatch(id, cx),
                 };
                 if let Err(error) = result {

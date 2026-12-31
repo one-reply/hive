@@ -100,10 +100,15 @@ impl Run {
                     review.name,
                     review.only_paths.join(", ")
                 ));
-            } else if let Some((_, Report::Review { summary, .. })) =
+            } else if let Some((ticket, Report::Review { summary, .. })) =
                 self.stage_reports(Stage::Review(index)).next_back()
             {
-                evidence.push(format!("- {}: {}", review.name, summary.trim()));
+                let earlier = if self.is_earlier_review(ticket) {
+                    " (before later fixes)"
+                } else {
+                    ""
+                };
+                evidence.push(format!("- {}{earlier}: {}", review.name, summary.trim()));
             }
         }
         if !evidence.is_empty() {

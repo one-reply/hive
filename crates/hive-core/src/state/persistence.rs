@@ -55,7 +55,9 @@ pub enum StateError {
 /// Version 9 adds test runs and test recipes. Version 8 would ignore their kind and drive a
 /// test run's working folder as a repository checkout.
 /// Version 10 moves the previously persisted default Hold shortcut to Fn once.
-pub const SCHEMA_VERSION: u32 = 10;
+/// Version 11 lets a new QA pass start at a later review after code review is complete.
+/// Older builds would dispatch that reviewer without taking a fresh fingerprint.
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Loaded state and, when the file could not be used as written, what happened to it.
 pub struct LoadedState {
@@ -358,8 +360,8 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
     if catalog_version < 4 {
         library.upgrade_code_review();
     }
-    if catalog_version < 5 {
-        library.refresh_code_reviewer_text();
+    if catalog_version < 10 {
+        library.refresh_code_reviewer_text(catalog_version);
     }
     let has_templates = object.contains_key("templates");
     if !has_templates || catalog_version == 0 {
@@ -751,10 +753,39 @@ mod tests {
 
     #[test]
     fn catalog_four_refreshes_only_the_original_code_reviewer_and_its_links() {
-        use crate::pipeline::{Lane, Library, Run};
         let previous = include_str!("../pipeline/prompts/previous/code-reviewer-v4.md").trim_end();
+        check_code_reviewer_refresh(4, previous);
+    }
+
+    #[test]
+    fn catalog_nine_refreshes_only_the_original_code_reviewer_and_its_links() {
+        let previous = include_str!("../pipeline/prompts/previous/code-reviewer-v9.md").trim_end();
+        check_code_reviewer_refresh(9, previous);
+    }
+
+    #[test]
+    fn catalog_nine_updates_the_legacy_reviewer_id_and_keeps_a_deliberate_rollback() {
+        let previous = include_str!("../pipeline/prompts/previous/code-reviewer-v9.md").trim_end();
+        let restored = include_str!("../pipeline/prompts/previous/code-reviewer-v4.md").trim_end();
+        let saved = serde_json::json!({"catalog_version": 9, "prompts": [
+            {"id": 11, "name": "Legacy reviewer", "text": previous},
+            {"id": 15, "name": "Team reviewer", "text": restored}
+        ]});
+        let mut lost = vec![];
+        let library = pipelines(Some(saved), &mut lost);
+        assert!(lost.is_empty(), "{lost:?}");
+        let current = crate::pipeline::Library::default();
+        assert_eq!(
+            library.prompt(11).unwrap().text,
+            current.prompt(15).unwrap().text
+        );
+        assert_eq!(library.prompt(15).unwrap().text, restored);
+    }
+
+    fn check_code_reviewer_refresh(catalog_version: u64, previous: &str) {
+        use crate::pipeline::{Lane, Library, Run};
         let mut saved = Library {
-            catalog_version: 4,
+            catalog_version,
             ..Default::default()
         };
         saved
@@ -783,6 +814,7 @@ mod tests {
         };
         let updated = load(&saved);
         let current = Library::default().prompt(15).unwrap().text.clone();
+        assert_eq!(updated.catalog_version, crate::pipeline::CATALOG_VERSION);
         assert_ne!(previous, current);
         let reviewer = updated.prompt(15).unwrap();
         assert_eq!(reviewer.name, "Team reviewer");

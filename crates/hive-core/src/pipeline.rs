@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 mod acceptance;
 pub use acceptance::{CriterionDecision, EvidenceSource};
+mod code_review;
 mod condition;
 pub use condition::path_patterns;
 mod delivery;
@@ -88,8 +89,8 @@ impl From<Error> for String {
 /// instructions, 3 added the shared contract, 4 introduced code review before QA, 5 updated
 /// the code reviewer's instructions, 6 added the test planner, the tester and Exploratory
 /// test, 7 the specialist testers and Release QA, 8 the bug reporter, and 9 required the
-/// developer to use the `ponytail` skill.
-pub(crate) const CATALOG_VERSION: u64 = 9;
+/// developer to use the `ponytail` skill. Version 10 focuses code review on demonstrated defects.
+pub(crate) const CATALOG_VERSION: u64 = 10;
 
 /// Shared templates and independently resumable task runs on this installation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -244,7 +245,8 @@ pub struct Step {
     /// CLI for this stage.
     #[serde(default)]
     pub profile: Profile,
-    /// Automatic fix rounds allowed for this review.
+    /// Code review counts each developer repair and targeted verification as one round,
+    /// including repairs the user requests. Other reviews count only automatic repairs.
     #[serde(default = "default_limit")]
     pub limit: u8,
     /// Fixed destination for reviewer findings; otherwise each finding names its lane.
@@ -270,7 +272,7 @@ fn default_limit() -> u8 {
 }
 
 impl Step {
-    /// A stage using the default model and one automatic repair round.
+    /// A stage using the default model and a limit of one repair round.
     pub fn new(name: &str, instruction: &str) -> Self {
         Self {
             name: name.into(),

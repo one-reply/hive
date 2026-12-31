@@ -1,5 +1,6 @@
 use super::*;
 
+mod code_review;
 mod gate;
 mod groups;
 mod testing;
@@ -222,31 +223,30 @@ fn code_review_repairs_before_qa_and_targeted_verification_returns_to_renamed_qa
         run.report(&ticket, developed()).unwrap();
     }
     let stage_name = |run: &Run| run.step(&run.pending()[0]).unwrap().name.clone();
-    for severity in [Severity::Blocker, Severity::Major] {
+    let crash = Finding {
+        lane: 1,
+        severity: Severity::Blocker,
+        description: "An empty response crashes the web client".into(),
+    };
+    for findings in [vec![crash, issue(1)], vec![issue(1)]] {
         assert_eq!(run.phase, Phase::Commands(0));
         run.command_results(vec![check(true)]).unwrap();
         assert_eq!(stage_name(&run), "Code review");
         run.record_review_revision("candidate".into()).unwrap();
-        report(
-            &mut run,
-            review(vec![Finding {
-                severity,
-                ..issue(1)
-            }]),
-        );
+        report(&mut run, review(findings));
         assert_eq!(run.phase, Phase::Development);
         assert_eq!(run.pending()[0].lane, Some(1));
         report(&mut run, developed());
     }
     run.command_results(vec![check(true)]).unwrap();
     run.record_review_revision("repaired".into()).unwrap();
-    report(&mut run, review(vec![note(1)]));
-    assert_eq!(stage_name(&run), "Acceptance checks");
     report(&mut run, review(vec![]));
+    assert_eq!(stage_name(&run), "Acceptance checks");
+    report(&mut run, review(vec![note(1)]));
     assert_eq!(stage_name(&run), "Security & performance");
     report(&mut run, review(vec![]));
     assert_eq!(run.phase, Phase::Acceptance);
-    assert_eq!(run.notes(), [(0, note(1))]);
+    assert_eq!(run.notes(), [(qa, note(1))]);
     run.verify_criterion(1, "Build and tests pass", "repaired")
         .unwrap();
     assert_eq!(stage_name(&run), "Acceptance checks");
@@ -686,6 +686,11 @@ fn reviewer_prompt_bounds_the_changes_and_lists_findings_the_user_accepted() {
     assert_eq!(run.phase, Phase::Review(1));
     let other = run.prompt(&run.pending()[0]).unwrap();
     assert!(!other.contains("Do not report them again"), "{other}");
+    assert!(
+        other.contains("dismissed these findings at other stages"),
+        "{other}"
+    );
+    assert!(other.contains(&issue(0).description), "{other}");
     report(&mut run, review(vec![]));
     run.request_changes("One more pass").unwrap();
     report(&mut run, developed());
@@ -1652,7 +1657,7 @@ fn the_condition_is_judged_again_on_every_pass() {
     assert!(run.skipped_reviews().is_empty(), "a new pass decides anew");
     fingerprint(&mut run, Some(&["README.md", "crates/auth/session.rs"]));
     assert!(run.skipped_reviews().is_empty());
-    report(&mut run, review(vec![]));
+    assert_eq!(run.phase, Phase::Review(1));
     report(&mut run, review(vec![]));
     assert_eq!(run.phase, Phase::Review(2));
 }
@@ -1669,7 +1674,7 @@ fn a_review_that_already_reported_is_not_left_out_by_a_later_pass() {
     report(&mut run, developed());
     fingerprint(&mut run, Some(&["src/token.rs"]));
     assert!(run.skipped_reviews().is_empty());
-    report(&mut run, review(vec![]));
+    assert_eq!(run.phase, Phase::Review(1));
     report(&mut run, review(vec![]));
     assert_eq!(run.phase, Phase::Review(2));
 }

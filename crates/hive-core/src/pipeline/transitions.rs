@@ -104,6 +104,7 @@ impl Run {
                 }
                 // Reviews of a group report one by one; the ticket says which this is.
                 let review = ticket.review.unwrap_or(ix);
+                self.review_scope(review).check_findings(&findings)?;
                 self.history
                     .push(format!("{}: {summary}", self.template.reviews[review].name));
                 for finding in &findings {
@@ -116,12 +117,7 @@ impl Run {
                 }
                 let (blocking, notes): (Vec<_>, Vec<_>) = findings
                     .into_iter()
-                    .filter(|f| {
-                        !self
-                            .dismissed
-                            .iter()
-                            .any(|(gate, accepted)| *gate == review && f.repeats(accepted))
-                    })
+                    .filter(|f| !self.dismissed_at(review, f))
                     // A test run's findings are its result, not work to send back.
                     .partition(|f| f.severity.blocks() && !self.is_test());
                 // The findings of a group add up: entering it cleared the previous ones.
@@ -133,19 +129,9 @@ impl Run {
                         self.notes.push((review, note));
                     }
                 }
-                self.outstanding.retain(|pending| pending != ticket);
                 // Recorded before the group concludes: who found what is read from the reports.
                 self.reports.push(handoff);
-                if !self.outstanding.is_empty() {
-                    return Ok(());
-                }
-                // Only a run saved mid-review by a build that ran the checks afterwards gets
-                // here with a check still owed; skipping it would accept untested work.
-                if ix == 0 && self.owes_checks() {
-                    self.phase = Phase::Commands(ix);
-                } else {
-                    self.finish_review(ix);
-                }
+                self.finish_review_ticket(ix, ticket);
                 return Ok(());
             }
             _ => {
@@ -370,7 +356,7 @@ impl Run {
         self.reports
             .iter()
             .rev()
-            .filter(|(ticket, ..)| ticket.attempt >= self.first_review_attempt)
+            .filter(|(ticket, ..)| !self.is_earlier_review(*ticket))
             .find_map(|(_, phase, report)| match (phase, report) {
                 (Phase::Review(review), Report::Review { findings, .. })
                     if *review < self.rounds.len() && findings.contains(finding) =>
@@ -395,6 +381,19 @@ impl Run {
         }
     }
 
+    pub(super) fn finish_review_ticket(&mut self, ix: usize, ticket: &Ticket) {
+        self.outstanding.retain(|pending| pending != ticket);
+        if !self.outstanding.is_empty() {
+            return;
+        }
+        // A run saved when checks followed the first review can still owe them.
+        if ix == 0 && self.owes_checks() {
+            self.phase = Phase::Commands(ix);
+        } else {
+            self.finish_review(ix);
+        }
+    }
+
     /// Concludes the review at `ix`, or the group it starts once every member has reported.
     /// Clean, the run moves past the group. Otherwise each review that asked for fixes spends
     /// one of its rounds on a single repair, unless one of them has none left: then the user
@@ -410,9 +409,10 @@ impl Run {
             return;
         }
         let askers = self.askers(ix);
-        let spent = askers
-            .iter()
-            .find(|&&review| self.rounds[review] >= self.template.reviews[review].limit);
+        let spent = askers.iter().find(|&&review| {
+            self.rounds[review] >= self.template.reviews[review].limit
+                || matches!(self.review_scope(review), code_review::Scope::Complete)
+        });
         if let Some(&review) = spent {
             self.phase = Phase::Decision(review);
             self.history.push(format!(
@@ -468,6 +468,9 @@ impl Run {
             let running: Vec<_> = group
                 .clone()
                 .filter(|review| !self.skipped.contains(review))
+                .filter(|&review| {
+                    !matches!(self.review_scope(review), code_review::Scope::Complete)
+                })
                 .collect();
             if running.is_empty() {
                 next = group.end;
@@ -491,7 +494,10 @@ impl Run {
     pub(super) fn repair(&mut self, ix: usize, notes: &RepairNotes) {
         let (feedback, briefs) = self.repair_handoff(ix, notes);
         self.history.push(feedback.clone());
-        self.review_brief.clone_from(&feedback);
+        // A red command can interrupt a repair before QA ever sees the review request.
+        if !self.findings.is_empty() || self.feedback_trees.is_empty() {
+            self.review_brief.clone_from(&feedback);
+        }
         if !self.review_trees.is_empty() {
             self.feedback_trees.clone_from(&self.review_trees);
         }

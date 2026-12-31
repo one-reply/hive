@@ -167,11 +167,21 @@ fn listed_reports(run: &Run) -> impl Iterator<Item = (Stage, Option<(Ticket, &Re
         })
 }
 
+fn report_title(run: &Run, stage: Stage, report: Option<(Ticket, &Report)>) -> String {
+    let mut title = stage.title(run);
+    if let Some((ticket, Report::Review { .. })) = report
+        && run.is_earlier_review(ticket)
+    {
+        title.push_str(" (before later fixes)");
+    }
+    title
+}
+
 /// The listed reports as Markdown, one section per stage, as the card shows them.
 fn reports_text(run: &Run) -> String {
     let mut sections = Vec::new();
     for (stage, report) in listed_reports(run) {
-        let mut section = format!("## {}", stage.title(run));
+        let mut section = format!("## {}", report_title(run, stage, report));
         if let Stage::Develop(i) = stage
             && !run.lanes()[i].worktree.as_os_str().is_empty()
         {
@@ -238,7 +248,7 @@ fn reports(run: &Run, cx: &App) -> Div {
             .pt_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(heading(stage.title(run)));
+            .child(heading(report_title(run, stage, report)));
         if let Stage::Develop(i) = stage {
             let lane = &run.lanes()[i];
             if !lane.worktree.as_os_str().is_empty() {
@@ -356,6 +366,36 @@ mod tests {
              ## QA\n\nNo report saved for this stage.\n\n\
              ## Security & performance\n\nNo report saved for this stage."
         );
+    }
+
+    #[test]
+    fn after_a_qa_repair_only_the_code_review_is_marked_as_earlier() {
+        let mut run = run_with_default_reviews();
+        run.start_direct("Tests pass").unwrap();
+        let developed = Report::Developed {
+            summary: "Done".into(),
+        };
+        let reviewed = |findings| Report::Review {
+            summary: "Checked".into(),
+            evidence: vec![],
+            findings,
+        };
+        report(&mut run, developed.clone());
+        report(&mut run, reviewed(vec![]));
+        report(
+            &mut run,
+            reviewed(vec![Finding {
+                lane: 0,
+                severity: Severity::Major,
+                description: "Cart total is wrong.".into(),
+            }]),
+        );
+        report(&mut run, developed);
+        report(&mut run, reviewed(vec![]));
+        let text = reports_text(&run);
+        assert!(text.contains("## Code review (before later fixes)\n\nChecked"));
+        assert!(text.contains("## QA\n\nChecked"));
+        assert_eq!(text.matches("before later fixes").count(), 1);
     }
 
     #[test]

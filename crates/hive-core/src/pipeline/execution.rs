@@ -31,6 +31,8 @@ pub enum Work {
     Regression(workspace::RegressionResult),
     /// The remaining work is launching the pending agent attempts.
     Dispatch,
+    /// A previous version queued a repeat of an already completed code review.
+    RetireReview(super::Ticket),
     /// The fingerprint and trees of the pass about to be reviewed, with the paths they
     /// change when a review of the recipe is limited to some and they could be listed.
     ReviewRevision(String, Vec<String>, Option<Vec<String>>),
@@ -68,11 +70,14 @@ pub fn advance(
         }
         workspace::verify(id, lane).map_err(|e| e.to_string())?;
     }
-    if run.phase() == Phase::Review(0) && run.review_revision().is_none() {
+    if run.needs_review_revision() {
         let (revision, trees) =
             workspace::reviewed_trees(id, run.lanes(), cancel).map_err(|e| e.to_string())?;
         let changed = reviewed_paths(run, &trees);
         return Ok(Work::ReviewRevision(revision, trees, changed));
+    }
+    if let Some(ticket) = run.redundant_review() {
+        return Ok(Work::RetireReview(ticket));
     }
     if matches!(run.phase(), Phase::Regression(_)) && run.has_command_work() {
         return workspace::run_regression(run, cancel)

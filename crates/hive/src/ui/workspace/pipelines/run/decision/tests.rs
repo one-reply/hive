@@ -1,11 +1,11 @@
 // Not a glob import: the parent's `gpui_kit::*` brings in GPUI's `test` attribute.
-use super::answers::{Answers, Choice, apply_label, resolve};
+use super::answers::{Answers, Choice, apply_label, consequence, resolve};
 use super::{Apply, Brief, FailedCheck, FindingCard, form, summary, tail};
 use crate::ui::destructive::testing::{is_open, settle, show, window};
 use gpui_kit as gpui;
 use gpui_kit::prelude::*;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use hive_core::pipeline::{Resolution, Severity, Verdict};
+use hive_core::pipeline::{Resolution, ReviewRole, Severity, Step, Verdict};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -73,14 +73,33 @@ fn a_finding_names_its_review_only_when_the_gate_holds_findings_of_several() {
 
 #[test]
 fn the_summary_names_what_is_open_and_the_rounds_spent() {
+    let mut qa = Step::new("QA", "");
+    qa.limit = 3;
     assert_eq!(
-        summary("QA", 2, 0, 3, 3),
-        "QA still has 2 open findings after 3 of 3 repair rounds. Decide what happens next."
+        summary(Some(&qa), 2, 0, 3),
+        "QA still has 2 open findings after 3 of 3 automatic repairs. Decide what happens next."
     );
-    assert!(summary("QA", 1, 1, 3, 3).contains("1 open finding and 1 failed check after"));
-    assert!(summary("QA", 0, 2, 1, 1).contains("still has 2 failed checks after"));
+    assert!(summary(Some(&qa), 1, 1, 3).contains("1 open finding and 1 failed check after"));
+    qa.limit = 1;
+    assert!(
+        summary(Some(&qa), 0, 2, 1)
+            .contains("still has 2 failed checks after 1 of 1 automatic repair")
+    );
     // A gate read from a damaged state file still makes a sentence.
-    assert!(summary("QA", 0, 0, 0, 0).contains("still has open issues after"));
+    assert_eq!(
+        summary(None, 0, 0, 0),
+        "The review has open issues. Decide what happens next."
+    );
+}
+
+#[test]
+fn qa_checks_fixes_after_the_code_review_limit_even_if_the_stage_was_renamed() {
+    let mut step = Step::new("Correctness", "");
+    step.review_role = ReviewRole::Code;
+    assert_eq!(
+        summary(Some(&step), 1, 0, 1),
+        "Correctness has 1 open finding after 1 round. QA will check any further fixes."
+    );
 }
 
 #[test]
@@ -147,11 +166,13 @@ fn the_button_says_what_applying_sets_off() {
         checks: vec![],
     };
     assert_eq!(apply_label(&dismissed), "Dismiss and continue");
+    assert!(consequence(&dismissed).contains("moves past this review"));
     let one = Resolution {
         findings: vec![Verdict::Dismiss("ok".into()), Verdict::Fix(String::new())],
         checks: vec![],
     };
     assert_eq!(apply_label(&one), "Send 1 issue back for repair");
+    assert!(consequence(&one).contains("required checks before QA"));
     let with_check = Resolution {
         findings: vec![Verdict::Fix(String::new())],
         checks: vec![String::new()],

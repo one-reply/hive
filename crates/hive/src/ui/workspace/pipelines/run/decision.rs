@@ -2,7 +2,7 @@
 use super::*;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
-use hive_core::pipeline::{Resolution, Severity};
+use hive_core::pipeline::{Resolution, ReviewRole, Severity, Step};
 
 mod answers;
 use answers::{Answers, apply_label, consequence, controls};
@@ -91,21 +91,15 @@ impl Brief {
             .collect();
         let step = run.template().reviews.get(review);
         Self {
-            summary: summary(
-                step.map_or("The review", |s| &s.name),
-                findings.len(),
-                failed.len(),
-                run.cycles(review),
-                step.map_or(0, |s| s.limit),
-            ),
+            summary: summary(step, findings.len(), failed.len(), run.cycles(review)),
             findings,
             failed,
         }
     }
 }
 
-/// One sentence on why the run stopped here.
-fn summary(review: &str, findings: usize, failed: usize, rounds: u8, limit: u8) -> String {
+/// Why the run stopped here and who checks the next fix.
+fn summary(step: Option<&Step>, findings: usize, failed: usize, rounds: u8) -> String {
     let mut open = Vec::new();
     if findings > 0 {
         open.push(count(findings, "open finding", "open findings"));
@@ -116,9 +110,21 @@ fn summary(review: &str, findings: usize, failed: usize, rounds: u8, limit: u8) 
     if open.is_empty() {
         open.push("open issues".into());
     }
+    let open = open.join(" and ");
+    let review = step.map_or("The review", |s| &s.name);
+    let limit = step.map_or(0, |s| s.limit);
+    if step.is_some_and(|s| s.review_role == ReviewRole::Code) {
+        return format!(
+            "{review} has {open} after {}. QA will check any further fixes.",
+            count(usize::from(limit), "round", "rounds")
+        );
+    }
+    if limit == 0 {
+        return format!("{review} has {open}. Decide what happens next.");
+    }
     format!(
-        "{review} still has {} after {rounds} of {limit} repair rounds. Decide what happens next.",
-        open.join(" and ")
+        "{review} still has {open} after {rounds} of {}. Decide what happens next.",
+        count(usize::from(limit), "automatic repair", "automatic repairs")
     )
 }
 
