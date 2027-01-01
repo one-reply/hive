@@ -2,8 +2,8 @@ use super::{CheckTally, ChipTarget, ChipTone, DiffSummary, Scorecard, check_outc
 use hive_core::{
     git::status::Change,
     pipeline::{
-        Assignment, CommandResult, CriterionDecision, Finding, Lane, Library, RecipeKind, Report,
-        Run, Severity, Template,
+        Assignment, CommandResult, CriterionDecision, CriterionEvidence, Finding, Lane, Library,
+        RecipeKind, Report, Run, Severity, Template,
         workspace::{ReviewFile, ReviewRepo},
     },
 };
@@ -41,7 +41,7 @@ fn scorecard_summarizes_criteria_exceptions_checks_reviews_and_diff_totals() {
             assignments: vec![Assignment {
                 lane: 0,
                 task: "Build".into(),
-                criteria: "Login works\nAudit log written".into(),
+                criteria: "Login works\nAudit log written\nErrors are shown".into(),
             }],
         },
     )
@@ -72,7 +72,12 @@ fn scorecard_summarizes_criteria_exceptions_checks_reviews_and_diff_totals() {
             &ticket,
             Report::Review {
                 summary: "Looks good".into(),
-                evidence: vec![],
+                evidence: vec![CriterionEvidence {
+                    lane: 0,
+                    criterion: "Errors are shown".into(),
+                    evidence: "Read the handler".into(),
+                    test: None,
+                }],
                 findings: vec![],
             },
         )
@@ -140,7 +145,7 @@ fn scorecard_summarizes_criteria_exceptions_checks_reviews_and_diff_totals() {
         labels,
         [
             (
-                "2/2 criteria · 1 exception",
+                "3/3 criteria · 1 on review · 1 exception",
                 ChipTone::Info,
                 Some(ChipTarget::Reports)
             ),

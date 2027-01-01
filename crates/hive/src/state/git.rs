@@ -631,6 +631,11 @@ impl Git {
         }
     }
 
+    /// What failed last on `target`, also while another worktree is on screen.
+    pub(crate) fn failure(&self, target: &Target) -> Option<&str> {
+        self.failures.get(target).map(String::as_str)
+    }
+
     pub fn clear_error(&mut self, cx: &mut Context<Self>) {
         if self.needs_verification() {
             return;
@@ -660,7 +665,7 @@ fn target_for_worktree(
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::state) mod tests {
     use super::{Git, Repository};
     use crate::state::{projects::Projects, store::Store};
     use gpui_kit as gpui;
@@ -668,7 +673,7 @@ mod tests {
     use hive_core::{git::status::Status, host::Host, projects::Target, state::StateError};
 
     /// An empty repository in its own temporary directory, ready for commits.
-    pub(super) fn repository(name: &str) -> std::path::PathBuf {
+    pub(in crate::state) fn repository(name: &str) -> std::path::PathBuf {
         let repo = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&repo);
         std::fs::create_dir_all(&repo).unwrap();
@@ -678,7 +683,9 @@ mod tests {
     }
 
     /// `Git` over a project list whose store never touches the disk.
-    pub(super) fn source_control(cx: &mut TestAppContext) -> (Entity<Projects>, Entity<Git>) {
+    pub(in crate::state) fn source_control(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Projects>, Entity<Git>) {
         let store = cx.new(|cx| {
             Store::new(
                 Err(StateError::Io {

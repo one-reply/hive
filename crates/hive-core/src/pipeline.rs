@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 mod acceptance;
 pub use acceptance::{CriterionDecision, EvidenceSource};
-mod code_review;
 mod condition;
 pub use condition::path_patterns;
 mod delivery;
@@ -26,6 +25,7 @@ mod record;
 mod regression;
 pub use regression::{Regression, RegressionStep, RegressionTest, TestRunner};
 mod report;
+mod review_scope;
 mod run;
 mod stage;
 mod stock;
@@ -37,7 +37,7 @@ mod transitions;
 pub mod workspace;
 pub use outcome::{CheckTally, readable_history};
 #[cfg(feature = "desktop")]
-pub(crate) use presets::refresh_stock_instructions;
+pub(crate) use presets::{group_starter_reviews, refresh_stock_instructions};
 pub use prompts::Prompt;
 pub use recipe::{copy_name, unique_name};
 pub use report::{
@@ -90,8 +90,9 @@ impl From<Error> for String {
 /// instructions, 3 added the shared contract, 4 introduced code review before QA, 5 updated
 /// the code reviewer's instructions, 6 added the test planner, the tester and Exploratory
 /// test, 7 the specialist testers and Release QA, 8 the bug reporter, and 9 required the
-/// developer to use the `ponytail` skill. Version 10 focuses code review on demonstrated defects.
-pub(crate) const CATALOG_VERSION: u64 = 10;
+/// developer to use the `ponytail` skill. Version 10 focuses code review on demonstrated defects,
+/// and 11 runs the reviews of the starter code recipes together.
+pub(crate) const CATALOG_VERSION: u64 = 11;
 
 /// Shared templates and independently resumable task runs on this installation.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -257,7 +258,8 @@ pub struct Step {
     #[serde(default)]
     pub profile: Profile,
     /// Code review counts each developer repair and targeted verification as one round,
-    /// including repairs the user requests. Other reviews count only automatic repairs.
+    /// including repairs the user requests. Other reviews count only automatic repairs. QA's
+    /// limit also bounds the automatic repairs of red required checks, counted separately.
     #[serde(default = "default_limit")]
     pub limit: u8,
     /// Fixed destination for reviewer findings; otherwise each finding names its lane.

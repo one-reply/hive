@@ -60,7 +60,16 @@ fn copied_reports_list_each_stage_with_its_findings() {
 
 #[test]
 fn after_a_qa_repair_only_the_code_review_is_marked_as_earlier() {
+    let recipe = crate::ui::workspace::pipelines::tests::reviews_in_turn();
     let mut run = run_with_default_reviews();
+    run = Run::new(
+        7,
+        run.owner().into(),
+        "Task".into(),
+        recipe,
+        run.lanes().to_vec(),
+    )
+    .unwrap();
     run.start_direct("Tests pass").unwrap();
     let developed = Report::Developed {
         summary: "Done".into(),

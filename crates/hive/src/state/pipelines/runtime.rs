@@ -1,6 +1,7 @@
 //! What Hive holds for one run while the app is open. None of it is saved, so cancelling a run
 //! drops all of it in one step instead of one cleanup per field.
 use super::*;
+use hive_core::pipeline::execution::Interruption;
 use hive_core::pipeline::workspace::{CheckProgress, RunningCheck};
 use hive_core::terminal::TerminalControl;
 
@@ -10,6 +11,9 @@ pub(super) enum Failure {
     /// The step Hive scheduled: a checkout, a command or an agent's launch. A retry schedules
     /// the step again.
     Step(String),
+    /// A worktree of the run is gone or on another branch. A retry finds it the same until
+    /// it is restored.
+    Checkout(String),
     /// The run's state did not reach disk. A retry saves again, and so does any later
     /// change: once one is saved, this failure is behind the run.
     Checkpoint(String),
@@ -18,10 +22,22 @@ pub(super) enum Failure {
     Acceptance(String),
 }
 
+impl From<Interruption> for Failure {
+    fn from(interruption: Interruption) -> Self {
+        match interruption {
+            Interruption::Checkout(reason) => Self::Checkout(reason),
+            Interruption::Step(reason) => Self::Step(reason),
+        }
+    }
+}
+
 impl Failure {
     pub(super) fn message(&self) -> &str {
         match self {
-            Self::Step(message) | Self::Checkpoint(message) | Self::Acceptance(message) => message,
+            Self::Step(message)
+            | Self::Checkout(message)
+            | Self::Checkpoint(message)
+            | Self::Acceptance(message) => message,
         }
     }
 }
@@ -38,6 +54,8 @@ pub(super) struct RunRuntime {
     pub(super) checks: Arc<CheckProgress>,
     /// Terminals of reported attempts that are still shutting down.
     pub(super) closing: Vec<TerminalControl>,
+    /// The stamp of the restore of this run's worktrees in flight.
+    pub(super) restoring: Option<u64>,
     /// The generation an acceptance check was started for.
     pub(super) accept_job: Option<u64>,
     /// Pull requests asked for after acceptance, by lane.

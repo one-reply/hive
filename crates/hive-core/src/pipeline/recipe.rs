@@ -426,7 +426,7 @@ mod tests {
                 .iter()
                 .map(|name| Template {
                     name: (*name).into(),
-                    ..Template::default()
+                    ..Template::in_turn()
                 })
                 .collect(),
             ..Library::default()
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn prevents_silent_overwrite_after_changes_in_another_project() {
-        let original = Template::default();
+        let original = Template::in_turn();
         let mut updated = original.clone();
         updated.planner.instruction.push_str(" Check both.");
         let library = Library {
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn lane_renames_and_removals_keep_qa_routes_consistent() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         let mut api = t.lanes[0].clone();
         api.name = "API".into();
         t.lanes.push(api);
@@ -509,7 +509,7 @@ mod tests {
 
     /// QA then one optional review, as recipes were saved before stages carried a role.
     fn unmarked() -> Template {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.remove_review(0).unwrap();
         t.reviews[0].review_role = ReviewRole::Unspecified;
         t
@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn a_review_moves_across_qa_and_qa_itself_moves() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         assert_eq!(t.move_review(2, 0), Some(0));
         assert_eq!(reviews(&t), ["Security & performance", "Code review", "QA"]);
         assert_eq!(t.qa_index(), 2);
@@ -556,7 +556,7 @@ mod tests {
 
     #[test]
     fn a_review_is_inserted_into_the_chosen_gap_under_a_free_name() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         assert_eq!(
             t.insert_review(0, Step::new("QA", "Check the release notes.")),
             0
@@ -587,13 +587,13 @@ mod tests {
 
     #[test]
     fn a_recipe_has_one_qa_wherever_it_stands() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.move_review(2, 0);
         assert!(t.validate_structure().is_ok());
         t.reviews[0].review_role = ReviewRole::Qa;
         assert!(t.validate_structure().is_err());
         // Without a marker the first review is QA, and code review cannot be it.
-        let mut unmarked = Template::default();
+        let mut unmarked = Template::in_turn();
         unmarked.reviews[1].review_role = ReviewRole::Unspecified;
         assert!(unmarked.validate_structure().is_err());
     }
@@ -609,7 +609,7 @@ mod tests {
     #[test]
     fn reviews_put_beside_one_another_form_a_group_that_runs_together() {
         // Code review, QA, Security & performance, each on its own.
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         assert_eq!(t.review_groups(), [0..1, 1..2, 2..3]);
         assert_eq!(t.join_review(2, 1, true), Some(2));
         assert_eq!(
@@ -632,7 +632,7 @@ mod tests {
 
     #[test]
     fn a_review_taken_out_of_a_group_leaves_the_others_together() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.join_review(1, 0, true).unwrap();
         t.join_review(2, 1, true).unwrap();
         assert_eq!(
@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn removing_the_review_that_starts_a_group_does_not_join_the_rest_to_the_row_above() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         // Code review, then Security & performance together with QA.
         t.join_review(1, 2, true).unwrap();
         assert_eq!(
@@ -670,7 +670,7 @@ mod tests {
         t.remove_review(1).unwrap();
         assert_eq!(rows(&t), [vec!["Code review"], vec!["QA"]]);
         // A member that did not start its group goes without touching the others.
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.join_review(2, 1, true).unwrap();
         t.join_review(0, 1, false).unwrap();
         t.remove_review(2).unwrap();
@@ -692,7 +692,7 @@ mod tests {
 
     #[test]
     fn a_new_review_stands_on_a_row_of_its_own_and_code_review_before_qas_group() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.remove_review(0).unwrap();
         t.join_review(1, 0, true).unwrap();
         assert_eq!(rows(&t), [vec!["QA", "Security & performance"]]);
@@ -715,7 +715,7 @@ mod tests {
 
     #[test]
     fn the_first_review_runs_first_whatever_its_flag_says() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.reviews[0].with_previous = true;
         assert_eq!(t.review_groups(), [0..1, 1..2, 2..3]);
         assert!(t.validate_structure().is_ok());
@@ -723,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_recipe_saved_before_groups_reads_as_one_review_at_a_time() {
-        let mut saved = serde_json::to_value(Template::default()).unwrap();
+        let mut saved = serde_json::to_value(Template::in_turn()).unwrap();
         assert!(saved["reviews"][1].get("with_previous").is_none());
         saved["reviews"][2]["with_previous"] = true.into();
         let grouped: Template = serde_json::from_value(saved).unwrap();
@@ -733,7 +733,7 @@ mod tests {
     #[test]
     fn a_copied_review_keeps_its_settings_on_a_row_of_its_own_after_the_originals_group() {
         // Code review, then QA with Security & performance.
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.join_review(2, 1, true).unwrap();
         t.reviews[0].profile.model = "review-model".into();
         t.reviews[0].limit = 1;
@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn a_copy_of_qa_is_an_ordinary_review_that_can_be_removed() {
-        for mut t in [Template::default(), unmarked()] {
+        for mut t in [Template::in_turn(), unmarked()] {
             let qa = t.qa_index();
             let copy = t.duplicate_review(qa).unwrap();
             assert_eq!(t.qa_index(), qa);
@@ -781,7 +781,7 @@ mod tests {
 
     #[test]
     fn the_bug_report_stage_and_a_missing_stage_are_not_copied() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.set_kind(RecipeKind::Test);
         let mut report = Step::new("Bug report", "List the bugs.");
         report.review_role = ReviewRole::Report;
@@ -799,7 +799,7 @@ mod tests {
 
     #[test]
     fn a_copied_lane_stands_after_the_original_with_its_profile_and_command() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         t.insert_lane(1, "API");
         t.lanes[0].profile.model = "lane-model".into();
         t.lanes[0].command = "cargo test".into();
@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn lanes_move_and_insert_by_gap_and_routes_follow_their_lane() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         assert_eq!(t.insert_lane(0, "Development"), 0);
         t.reviews[0].return_lane = Some("Development".into());
         assert_eq!(t.move_lane(0, 2), Some(1));
@@ -835,7 +835,7 @@ mod tests {
 
     #[test]
     fn only_a_recipe_without_a_shared_contract_approves_its_plan_automatically() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         assert!(!t.auto_approves_plan());
         t.toggle_plan_approval();
         assert!(t.auto_approves_plan());
@@ -857,13 +857,13 @@ mod tests {
 
     #[test]
     fn an_unknown_plan_approval_asks_and_asking_is_not_written() {
-        let mut saved = serde_json::to_value(Template::default()).unwrap();
+        let mut saved = serde_json::to_value(Template::in_turn()).unwrap();
         assert!(saved.get("plan_approval").is_none());
         saved["plan_approval"] = "after_a_delay".into();
         let read: Template = serde_json::from_value(saved).unwrap();
         assert_eq!(read.plan_approval, PlanApproval::Ask);
 
-        let mut auto = Template::default();
+        let mut auto = Template::in_turn();
         auto.toggle_plan_approval();
         let saved = serde_json::to_value(&auto).unwrap();
         assert_eq!(saved["plan_approval"], "auto");
@@ -872,7 +872,7 @@ mod tests {
 
     #[test]
     fn changing_development_profile_preserves_independent_lane_model() {
-        let mut t = Template::default();
+        let mut t = Template::in_turn();
         let mut custom = t.lanes[0].clone();
         custom.name = "API".into();
         custom.profile.model = "custom".into();

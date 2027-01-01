@@ -116,31 +116,41 @@ impl Scorecard {
         if !criteria.is_empty() {
             let total = criteria.len();
             let mut verified = 0_usize;
+            let mut assessed = 0_usize;
             let mut excepted = 0_usize;
             for &(lane, line) in &criteria {
                 match run.criterion_source(lane, line) {
                     EvidenceSource::Test(_)
                     | EvidenceSource::User(CriterionDecision::Manual(_)) => verified += 1,
+                    EvidenceSource::Reviewer(..) => assessed += 1,
                     EvidenceSource::User(CriterionDecision::Exception(_)) => excepted += 1,
-                    _ => {}
+                    EvidenceSource::Missing => {}
                 }
             }
-            let resolved = verified + excepted;
+            let resolved = verified + assessed + excepted;
             let (icon, label, tone) = if verified == total {
                 (
                     Lucide::ListChecks,
                     format!("{verified}/{total} criteria verified"),
                     ChipTone::Success,
                 )
-            } else if resolved == total && excepted > 0 {
-                (
-                    Lucide::ShieldAlert,
-                    format!(
-                        "{resolved}/{total} criteria · {}",
+            } else if resolved == total {
+                let mut label = format!("{resolved}/{total} criteria");
+                if assessed > 0 {
+                    label.push_str(&format!(" · {assessed} on review"));
+                }
+                if excepted > 0 {
+                    label.push_str(&format!(
+                        " · {}",
                         count(excepted, "exception", "exceptions")
-                    ),
-                    ChipTone::Info,
-                )
+                    ));
+                }
+                let icon = if excepted > 0 {
+                    Lucide::ShieldAlert
+                } else {
+                    Lucide::ScanEye
+                };
+                (icon, label, ChipTone::Info)
             } else {
                 (
                     Lucide::ListChecks,

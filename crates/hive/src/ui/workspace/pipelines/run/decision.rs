@@ -91,7 +91,12 @@ impl Brief {
             .collect();
         let step = run.template().reviews.get(review);
         Self {
-            summary: summary(step, findings.len(), failed.len(), run.cycles(review)),
+            summary: summary(
+                step,
+                findings.len(),
+                failed.len(),
+                run.spent_repairs(review),
+            ),
             findings,
             failed,
         }
@@ -100,6 +105,16 @@ impl Brief {
 
 /// Why the run stopped here and who checks the next fix.
 fn summary(step: Option<&Step>, findings: usize, failed: usize, rounds: u8) -> String {
+    let limit = step.map_or(0, |s| s.limit);
+    let repairs = count(usize::from(limit), "automatic repair", "automatic repairs");
+    if findings == 0 && failed > 0 {
+        let checks = if failed == 1 {
+            "A required check still fails".to_owned()
+        } else {
+            format!("{failed} required checks still fail")
+        };
+        return format!("{checks} after {rounds} of {repairs}. Decide what happens next.");
+    }
     let mut open = Vec::new();
     if findings > 0 {
         open.push(count(findings, "open finding", "open findings"));
@@ -112,7 +127,6 @@ fn summary(step: Option<&Step>, findings: usize, failed: usize, rounds: u8) -> S
     }
     let open = open.join(" and ");
     let review = step.map_or("The review", |s| &s.name);
-    let limit = step.map_or(0, |s| s.limit);
     if step.is_some_and(|s| s.review_role == ReviewRole::Code) {
         return format!(
             "{review} has {open} after {}. QA will check any further fixes.",
@@ -122,10 +136,7 @@ fn summary(step: Option<&Step>, findings: usize, failed: usize, rounds: u8) -> S
     if limit == 0 {
         return format!("{review} has {open}. Decide what happens next.");
     }
-    format!(
-        "{review} still has {open} after {rounds} of {}. Decide what happens next.",
-        count(usize::from(limit), "automatic repair", "automatic repairs")
-    )
+    format!("{review} still has {open} after {rounds} of {repairs}. Decide what happens next.")
 }
 
 /// The last `lines` lines of `output`, and whether anything above them was left out. Bounded

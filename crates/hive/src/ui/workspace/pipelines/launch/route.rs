@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn a_review_limited_to_some_paths_is_marked_and_qa_never_is() {
         // Code review, QA, Security & performance.
-        let mut template = Template::default();
+        let mut template = crate::ui::workspace::pipelines::tests::reviews_in_turn();
         for review in &mut template.reviews {
             review.only_paths = vec!["crates/auth/".into()];
         }
@@ -236,8 +236,6 @@ mod tests {
     fn reviews_that_run_together_name_the_one_that_starts_their_group() {
         let mut template = Template::default();
         template.reviews[2].only_paths = vec!["crates/auth/".into()];
-        template.join_review(1, 0, true).unwrap();
-        template.join_review(2, 1, true).unwrap();
         let stops = stops(&template, false, false, "");
         assert_eq!(
             names(&stops)[1..4],

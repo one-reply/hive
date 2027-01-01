@@ -49,7 +49,8 @@ pub(super) struct RecordedDecision {
     decision: CriterionDecision,
 }
 
-/// The strongest current source for a criterion. A reviewer assessment alone leaves it open.
+/// The strongest current source for a criterion. Only a criterion without any holds acceptance
+/// back; the source itself stays visible at the gate and in the pull request.
 pub enum EvidenceSource<'a> {
     /// Named test observed in Hive's own execution.
     Test(&'a str),
@@ -62,9 +63,9 @@ pub enum EvidenceSource<'a> {
 }
 
 impl EvidenceSource<'_> {
-    /// Whether this evidence satisfies the human acceptance gate.
+    /// Whether the criterion no longer waits for the user.
     pub fn closes(&self) -> bool {
-        matches!(self, Self::Test(_) | Self::User(_))
+        !matches!(self, Self::Missing)
     }
 }
 
@@ -95,14 +96,22 @@ impl Run {
             .flat_map(|(i, l)| criterion_lines(&l.criteria).map(move |s| (i, s)))
     }
 
-    /// Resolve current evidence. Old decisions stay in the run history after a repair.
+    /// Resolve current evidence, strongest first: what the user saw, a test Hive ran, a
+    /// reviewer's claim, a risk the user accepted. Old decisions stay in the run history after
+    /// a repair.
     pub fn criterion_source<'a>(&'a self, lane: usize, line: &str) -> EvidenceSource<'a> {
-        if let Some(decision) = self.decisions.iter().rev().find(|d| {
-            d.lane == lane
-                && d.criterion == line
-                && Some(d.revision.as_str()) == self.review_revision()
-        }) {
-            return EvidenceSource::User(&decision.decision);
+        let decision = self
+            .decisions
+            .iter()
+            .rev()
+            .find(|d| {
+                d.lane == lane
+                    && d.criterion == line
+                    && Some(d.revision.as_str()) == self.review_revision()
+            })
+            .map(|d| &d.decision);
+        if let Some(observed @ CriterionDecision::Manual(_)) = decision {
+            return EvidenceSource::User(observed);
         }
         if let Some(r) = self.regression()
             && r.criterion == line
@@ -113,18 +122,16 @@ impl Run {
         {
             return EvidenceSource::Test(&test.name);
         }
-        let mut assessment = EvidenceSource::Missing;
-        for (ticket, phase, report) in self.reports.iter().rev() {
-            let (Phase::Review(ix), Report::Review { evidence, .. }) = (phase, report) else {
-                continue;
-            };
-            if self.is_earlier_review(*ticket) {
-                continue;
-            }
-            for claim in evidence
-                .iter()
-                .filter(|e| e.lane == lane && e.confirms(line))
-            {
+        let mut claimed: Vec<_> = (0..self.template.reviews.len())
+            .filter_map(|review| {
+                let (ticket, claims) = self.claims(review, lane, line)?;
+                (!self.is_earlier_review(ticket)).then_some((ticket.attempt, review, claims))
+            })
+            .collect();
+        claimed.sort_unstable_by_key(|(attempt, ..)| std::cmp::Reverse(*attempt));
+        let mut assessment = None;
+        for (_, review, claims) in claimed {
+            for claim in claims {
                 if let Some(test) = &claim.test
                     && self.check_revision.is_some()
                     && self.check_revision == self.review_revision
@@ -136,24 +143,13 @@ impl Run {
                 {
                     return EvidenceSource::Test(test);
                 }
-                if matches!(assessment, EvidenceSource::Missing)
-                    && let Some(step) = self.template.reviews.get(*ix)
-                {
-                    assessment = EvidenceSource::Reviewer(&step.name, &claim.evidence);
-                }
+                let reviewer = &self.template.reviews[review].name;
+                assessment.get_or_insert(EvidenceSource::Reviewer(reviewer, &claim.evidence));
             }
         }
         assessment
-    }
-
-    /// Whether a criterion is settled: by a test Hive ran or by the user. In a test run what
-    /// a tester saw settles it too: no test of Hive's can run there, and the observation is
-    /// what the run is for.
-    pub fn criterion_resolved(&self, lane: usize, line: &str) -> bool {
-        match self.criterion_source(lane, line) {
-            EvidenceSource::Reviewer(..) => self.is_test(),
-            source => source.closes(),
-        }
+            .or(decision.map(EvidenceSource::User))
+            .unwrap_or(EvidenceSource::Missing)
     }
 
     fn check_criterion(&self, lane: usize, line: &str, revision: &str) -> Result<(), Error> {

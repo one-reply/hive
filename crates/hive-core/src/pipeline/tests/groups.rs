@@ -3,7 +3,7 @@ use super::*;
 
 /// Code review on its own, then QA and Security & performance together.
 fn grouped() -> Template {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.join_review(2, 1, true).unwrap();
     recipe
 }
@@ -115,7 +115,7 @@ fn only_the_reviews_that_asked_for_fixes_spend_a_round() {
 
 #[test]
 fn a_manual_group_repair_uses_the_code_verification_even_when_qa_requested_the_decision() {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.join_review(1, 0, true).unwrap();
     let mut run = run_with_recipe(&["/api"], 1, recipe);
     run.template.reviews[1].limit = 0;
@@ -197,6 +197,7 @@ fn a_finding_the_user_accepted_is_not_raised_again_by_the_review_that_reported_i
     assert_eq!(run.phase, Phase::Acceptance);
     // A new pass: the same words from QA are a finding, from Security they are not.
     run.recheck().unwrap();
+    report_review(&mut run, 0, vec![]);
     assert_eq!(run.phase, Phase::Review(1));
     report_review(&mut run, 2, vec![leak(0)]);
     assert!(run.findings.is_empty());
@@ -248,7 +249,7 @@ fn a_retried_reviewer_keeps_its_review_and_its_old_ticket_is_inactive() {
 #[test]
 fn a_review_saved_before_tickets_named_their_review_still_reports() {
     // One review at a time, as every run saved before groups: the phase names the review.
-    let mut run = run_with_recipe(&["/api"], 3, Template::default());
+    let mut run = run_with_recipe(&["/api"], 3, Template::in_turn());
     plan(&mut run);
     report(&mut run, developed());
     let mut saved = serde_json::to_value(&run).unwrap();
@@ -297,7 +298,7 @@ fn a_run_saved_in_the_middle_of_a_group_is_read_back_and_a_stray_reviewer_is_not
 
 #[test]
 fn a_conditional_review_of_a_group_is_left_out_and_the_rest_of_the_group_runs() {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.reviews[2].only_paths = vec!["crates/auth/".into()];
     // All three together, so the group is the first thing the pass reviews.
     recipe.join_review(1, 0, true).unwrap();
@@ -320,7 +321,7 @@ fn a_conditional_review_of_a_group_is_left_out_and_the_rest_of_the_group_runs() 
 
 #[test]
 fn a_group_left_out_whole_is_passed_over() {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     for review in [0, 2] {
         recipe.reviews[review].only_paths = vec!["*.sql".into()];
     }

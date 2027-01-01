@@ -145,7 +145,14 @@ impl RunView {
                     let progress = if step.review_role == ReviewRole::Code {
                         code_review_progress(r.stage_reports(Stage::Review(i)).count(), step.limit)
                     } else {
-                        format!("Automatic repairs · {} of {}", r.cycles(i), step.limit)
+                        format!(
+                            "Automatic repairs · {} of {}",
+                            match stage {
+                                Stage::Decision(_) => r.spent_repairs(i),
+                                _ => r.cycles(i),
+                            },
+                            step.limit
+                        )
                     };
                     detail = detail.child(subtle(progress, cx));
                 }

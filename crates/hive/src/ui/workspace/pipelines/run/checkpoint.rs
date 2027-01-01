@@ -76,6 +76,7 @@ impl RunView {
             Phase::Acceptance => {
                 let p = AppState::get(cx).pipelines.read(cx);
                 let accepting = p.accepting(run.id());
+                let lost = p.lost_worktree(run.id());
                 let reviewed = matches!(self.review.read(cx).repos(), Some(Ok(_)));
                 let unreadable = match self.review.read(cx).repos() {
                     Some(Err(error)) if !accepting => Some(error.clone()),
@@ -91,6 +92,8 @@ impl RunView {
                         cx,
                         |v, _, cx| v.decide(Decision::Recheck, cx),
                     ));
+                } else if lost {
+                    // The failure below says what is missing and offers to restore it.
                 } else if let Some(error) = unreadable {
                     row = row
                         .child(notice(

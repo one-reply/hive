@@ -1,7 +1,7 @@
 //! Pure projection of a checkout's title, branch route, developer summary preview, and
 //! 3-step delivery status (Commit -> Push -> Pull request).
 use super::*;
-use crate::state::pipelines::Delivery;
+use crate::state::pipelines::{Delivery, PublishStep};
 use crate::ui::project_badge;
 use hive_core::identity::ProjectIdentity;
 use hive_core::pipeline::{Lane, Report};
@@ -51,6 +51,23 @@ impl DeliveryTrack {
                 request: (StepState::Done, label),
             };
         }
+        match state.and_then(Delivery::next_step) {
+            Some(PublishStep::Commit) => {
+                return Self::Steps {
+                    commit: (StepState::Active, "Ready to commit"),
+                    push: (StepState::Pending, "Push branch"),
+                    request: (StepState::Pending, "Open PR"),
+                };
+            }
+            Some(PublishStep::Push) => {
+                return Self::Steps {
+                    commit: (StepState::Done, "Committed"),
+                    push: (StepState::Active, "Ready to push"),
+                    request: (StepState::Pending, "Open PR"),
+                };
+            }
+            None => {}
+        }
         match state {
             Some(Delivery::Existing(pr)) => {
                 let label = if pr.state.eq_ignore_ascii_case("merged") {
@@ -79,14 +96,9 @@ impl DeliveryTrack {
                 push: (StepState::Done, "Pushed"),
                 request: (StepState::Active, "Ready for PR"),
             },
-            Some(Delivery::Unpublished(step)) if step.starts_with("Commit ") => Self::Steps {
-                commit: (StepState::Active, "Commit in worktree"),
+            Some(Delivery::Publishing) => Self::Steps {
+                commit: (StepState::Active, "Committing and pushing…"),
                 push: (StepState::Pending, "Push branch"),
-                request: (StepState::Pending, "Open PR"),
-            },
-            Some(Delivery::Unpublished(step)) if step.starts_with("Push ") => Self::Steps {
-                commit: (StepState::Done, "Committed"),
-                push: (StepState::Active, "Push branch"),
                 request: (StepState::Pending, "Open PR"),
             },
             Some(Delivery::Unpublished(reason)) => Self::Blocked(reason.clone()),

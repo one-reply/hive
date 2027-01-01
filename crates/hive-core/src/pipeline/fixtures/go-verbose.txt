@@ -1,0 +1,16 @@
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+=== RUN   TestCart
+=== RUN   TestCart/is_empty
+--- PASS: TestFake (0.00s)
+=== RUN   TestCart/skipped
+    a_test.go:8: no
+--- PASS: TestCart (0.00s)
+    --- PASS: TestCart/is_empty (0.00s)
+    --- SKIP: TestCart/skipped (0.00s)
+PASS
+ok  	fixture	0.196s
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+ok  	fixture/sub	0.195s

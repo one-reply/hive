@@ -1,5 +1,6 @@
 //! Every transition that may authorize more work lives here. Inputs are validated before mutation.
 use super::gate::RepairNotes;
+use super::review_scope::Scope;
 use super::*;
 use std::collections::BTreeSet;
 
@@ -132,6 +133,7 @@ impl Run {
                         self.notes.push((review, note));
                     }
                 }
+                self.record_review_scope(review, ticket);
                 // Recorded before the group concludes: who found what is read from the reports.
                 self.reports.push(handoff);
                 self.finish_review_ticket(ix, ticket);
@@ -321,14 +323,30 @@ impl Run {
         // after it. There the checks conclude the review instead of preceding it.
         let reviewed = self.review_revision.is_some();
         if self.commands.iter().any(CommandResult::failed) {
-            // Check failures still use QA's repair budget when another review precedes it.
-            self.finish_review(self.template.qa_index());
+            if reviewed {
+                self.finish_review(self.template.qa_index());
+            } else {
+                self.repair_checks();
+            }
         } else if reviewed {
             self.finish_review(ix);
         } else {
             self.enter_review(ix);
         }
         Ok(())
+    }
+
+    /// Sends red checks back before any review has looked. They go back as often as QA's limit
+    /// allows, without using up the rounds QA has for what it finds itself.
+    fn repair_checks(&mut self) {
+        let qa = self.template.qa_index();
+        if self.check_rounds >= self.template.reviews[qa].limit {
+            self.phase = Phase::Decision(qa);
+            self.history.push("Required checks need a decision".into());
+        } else {
+            self.check_rounds += 1;
+            self.repair(qa, &RepairNotes::default());
+        }
     }
 
     /// Records the revision which stayed unchanged throughout command execution.
@@ -414,7 +432,7 @@ impl Run {
         let askers = self.askers(ix);
         let spent = askers.iter().find(|&&review| {
             self.rounds[review] >= self.template.reviews[review].limit
-                || matches!(self.review_scope(review), code_review::Scope::Complete)
+                || matches!(self.review_scope(review), Scope::Complete)
         });
         if let Some(&review) = spent {
             self.phase = Phase::Decision(review);
@@ -471,9 +489,7 @@ impl Run {
             let running: Vec<_> = group
                 .clone()
                 .filter(|review| !self.skipped.contains(review))
-                .filter(|&review| {
-                    !matches!(self.review_scope(review), code_review::Scope::Complete)
-                })
+                .filter(|&review| !matches!(self.review_scope(review), Scope::Complete))
                 .collect();
             if running.is_empty() {
                 next = group.end;
@@ -518,6 +534,8 @@ impl Run {
         }
         self.history
             .push("The worktree changed since QA. Checking the current files again.".into());
+        self.review_brief = "The files changed outside this run after the last review.".into();
+        self.reopened_at = self.last_attempt;
         self.begin_validation();
         Ok(())
     }

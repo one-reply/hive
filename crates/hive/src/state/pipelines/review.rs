@@ -1,4 +1,5 @@
 use super::*;
+use hive_core::pipeline::execution::Interruption;
 
 /// Shared by the open run views. Execution and delivery can outlive every viewer.
 #[derive(Default)]
@@ -63,7 +64,7 @@ impl Pipelines {
         let pending = slot.downgrade();
         let work = cx.background_executor().spawn(async move {
             if run.host().is_local() {
-                workspace::review_round(&run, since_feedback).map_err(|e| e.to_string())
+                workspace::review_round(&run, since_feedback).map_err(Interruption::from)
             } else {
                 hive_core::remote::pipelines::review_repos(
                     run.host(),
@@ -71,18 +72,21 @@ impl Pipelines {
                     since_feedback,
                     &Default::default(),
                 )
-                .map_err(|e| e.to_string())
+                .map_err(|e| Interruption::Step(e.to_string()))
             }
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
-            let _ = this.update(cx, |_, cx| {
+            let _ = this.update(cx, |p, cx| {
                 if let Some(slot) = pending.upgrade()
                     && slot.read(cx).review_job == Some(read)
                 {
+                    if let Err(Interruption::Checkout(reason)) = &result {
+                        p.note_lost_worktree(id, reason, cx);
+                    }
                     slot.update(cx, |review, _| {
                         review.review_job = None;
-                        review.repos = Some(result);
+                        review.repos = Some(result.map_err(|e| e.to_string()));
                     });
                     cx.notify();
                 }
@@ -90,6 +94,28 @@ impl Pipelines {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The run cannot be accepted without its files, so a worktree found missing while they
+    /// are read is offered back at once. In other phases the next step finds it itself, and a
+    /// finished run needs none.
+    fn note_lost_worktree(&mut self, id: u64, reason: &str, cx: &App) {
+        if self
+            .run(id, cx)
+            .is_ok_and(|run| run.phase() == Phase::Acceptance)
+        {
+            self.runtime_mut(id)
+                .error
+                .get_or_insert_with(|| runtime::Failure::Checkout(reason.to_owned()));
+        }
+    }
+
+    /// Reads the changes again for whoever shows them, after the files on disk came back.
+    pub(super) fn reload_review(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(review) = self.reviews.get(&id).and_then(WeakEntity::upgrade) {
+            let since_feedback = review.read(cx).since_feedback;
+            self.load_review(id, since_feedback, cx);
+        }
     }
 
     pub(crate) fn load_patch(
@@ -233,7 +259,10 @@ impl Pipelines {
         }
 
         let work = cx.background_executor().spawn(async move {
-            workspace::revision(id, &lanes, &stop).map_err(|e| e.to_string())
+            workspace::revision(id, &lanes, &stop).map_err(|e| match e.into() {
+                Interruption::Checkout(reason) => runtime::Failure::Checkout(reason),
+                Interruption::Step(reason) => runtime::Failure::Acceptance(reason),
+            })
         });
         cx.spawn(async move |this, cx| {
             let revision = work.await;
@@ -250,7 +279,7 @@ impl Pipelines {
         &mut self,
         id: u64,
         generation: u64,
-        revision: Result<String, String>,
+        revision: Result<String, runtime::Failure>,
         cx: &mut Context<Self>,
     ) {
         let Some(runtime) = self.runtime.get_mut(&id) else {
@@ -273,9 +302,10 @@ impl Pipelines {
                     Ok(run.recheck()?)
                 }
             })
+            .map_err(runtime::Failure::Acceptance)
         });
-        if let Err(error) = result {
-            self.stop_for(id, runtime::Failure::Acceptance(error), cx);
+        if let Err(failure) = result {
+            self.stop_for(id, failure, cx);
         }
     }
 }

@@ -28,7 +28,7 @@ fn snapshots_share_unchanged_runs_and_an_edit_cannot_rewrite_a_queued_save() {
 
 // These transition fixtures exercise a recipe with QA and one subsequent reviewer.
 fn run_with(projects: &[&str], limit: u8) -> Run {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.remove_review(0).unwrap();
     run_with_recipe(projects, limit, recipe)
 }
@@ -95,7 +95,7 @@ fn plan(run: &mut Run) {
 }
 
 fn auto_approving() -> Template {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.toggle_plan_approval();
     recipe
 }
@@ -166,7 +166,7 @@ fn a_run_cancelled_while_planning_did_not_pass_the_plan_gate() {
 
 #[test]
 fn a_recipe_that_asks_waits_for_the_user_even_with_a_plan_that_could_be_approved() {
-    let mut run = run_with_recipe(&["/api"], 3, Template::default());
+    let mut run = run_with_recipe(&["/api"], 3, Template::in_turn());
     report(&mut run, assigning([0]));
     assert_eq!(run.phase, Phase::ApprovePlan);
     assert!(!run.plan_auto_approved());
@@ -235,7 +235,7 @@ fn check(success: bool) -> CommandResult {
 
 #[test]
 fn code_review_repairs_before_qa_and_targeted_verification_returns_to_renamed_qa() {
-    let mut run = run_with_recipe(&["/api", "/web"], 3, Template::default());
+    let mut run = run_with_recipe(&["/api", "/web"], 3, Template::in_turn());
     let qa = run.template.qa_index();
     run.template.reviews[qa].name = "Acceptance checks".into();
     run.lanes[0].command = "cargo test".into();
@@ -277,7 +277,7 @@ fn code_review_repairs_before_qa_and_targeted_verification_returns_to_renamed_qa
 
 #[test]
 fn red_checks_use_the_qa_budget_before_the_code_reviewer_is_dispatched() {
-    let mut run = run_with_recipe(&["/api"], 3, Template::default());
+    let mut run = run_with_recipe(&["/api"], 3, Template::in_turn());
     let qa = run.template.qa_index();
     run.template.reviews[qa].limit = 0;
     run.lanes[0].command = "cargo test".into();
@@ -298,7 +298,7 @@ fn red_checks_use_the_qa_budget_before_the_code_reviewer_is_dispatched() {
 
 #[test]
 fn reviews_run_in_the_recipes_order_wherever_qa_stands_and_red_checks_use_its_budget() {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.move_review(2, 0).unwrap();
     let names: Vec<_> = recipe.reviews.iter().map(|s| s.name.clone()).collect();
     assert_eq!(names, ["Security & performance", "Code review", "QA"]);
@@ -576,7 +576,7 @@ fn a_red_check_returns_to_development_before_any_review_and_cannot_be_waived() {
         assert!(run.pending().is_empty());
         assert!(run.command_results(vec![]).is_err());
         run.command_results(vec![check(false)]).unwrap();
-        assert_eq!(run.cycles(0), (cycle + 1).min(3));
+        assert_eq!(run.check_cycles(), (cycle + 1).min(3));
     }
     assert_eq!(run.phase, Phase::Decision(0));
     let reviewed = |run: &Run| {
@@ -607,7 +607,34 @@ fn a_red_check_returns_to_development_before_any_review_and_cannot_be_waived() {
     );
     report(&mut run, review(vec![]));
     assert_eq!(run.phase, Phase::Review(1));
-    assert_eq!(run.cycles(0), 3);
+    // Red checks were repaired three times and the reviews still have all their rounds.
+    assert_eq!((run.cycles(0), run.repair_rounds()), (0, 3));
+}
+
+#[test]
+fn a_repaired_red_check_leaves_qa_its_own_round() {
+    let mut run = run_with(&["/repo"], 1);
+    run.lanes[0].command = "cargo test".into();
+    plan(&mut run);
+    report(&mut run, developed());
+    run.command_results(vec![check(false)]).unwrap();
+    report(&mut run, developed());
+    run.command_results(vec![check(true)]).unwrap();
+    report(&mut run, review(vec![issue(0)]));
+    assert_eq!(run.phase, Phase::Development);
+    // The next red check is the second one, so now the user decides.
+    report(&mut run, developed());
+    let mut run: Run = serde_json::from_value(serde_json::to_value(&run).unwrap()).unwrap();
+    run.command_results(vec![check(false)]).unwrap();
+    assert_eq!(run.phase, Phase::Decision(run.template.qa_index()));
+    assert_eq!((run.cycles(0), run.check_cycles()), (1, 1));
+    assert_eq!(run.spent_repairs(0), 1);
+    repair_all(&mut run, "");
+    report(&mut run, developed());
+    run.command_results(vec![check(true)]).unwrap();
+    report(&mut run, review(vec![issue(0)]));
+    assert_eq!(run.phase, Phase::Decision(0));
+    assert_eq!(run.spent_repairs(0), run.cycles(0));
 }
 
 #[test]
@@ -949,7 +976,7 @@ fn lane_names_differing_only_by_whitespace_are_duplicates_like_in_the_template()
         19,
         "/owner".into(),
         "Task".into(),
-        Template::default(),
+        Template::in_turn(),
         vec![lane("Web"), lane("Web ")],
     );
     assert!(matches!(result, Err(Error::InvalidInput(_))));
@@ -1089,8 +1116,12 @@ fn acceptance_distinguishes_claims_named_tests_and_human_decisions_on_the_same_r
         run.criterion_source(0, "Reject expired sessions"),
         EvidenceSource::Test("auth::expired")
     ));
-    assert!(!run.criterion_source(0, "Restore draft").closes());
-    assert!(run.can_accept().is_err());
+    // A test Hive never saw pass leaves the reviewer's word: enough to accept, and named so.
+    assert_eq!(
+        run.criterion_source(0, "Restore draft").to_string(),
+        "Reviewer assessment · QA · looks correct"
+    );
+    assert!(run.can_accept().is_ok());
     assert!(
         run.decide_criterion(
             0,
@@ -1100,7 +1131,6 @@ fn acceptance_distinguishes_claims_named_tests_and_human_decisions_on_the_same_r
         )
         .is_err()
     );
-    assert!(run.accept().is_err());
     assert!(run.verify_criterion(0, "Restore draft", "old").is_err());
     assert!(run.review_decisions().is_empty());
     run.verify_criterion(0, "Restore draft", "v1").unwrap();
@@ -1108,6 +1138,11 @@ fn acceptance_distinguishes_claims_named_tests_and_human_decisions_on_the_same_r
     assert!(prompt.contains("Recheck this acceptance criterion in lane 0: Restore draft"));
     report(&mut run, review(vec![]));
     assert_eq!(run.phase(), Phase::Acceptance);
+    // The recheck confirmed nothing, which withdraws the earlier claim about its criterion
+    // and leaves the others alone.
+    assert!(!run.criterion_source(0, "Restore draft").closes());
+    assert!(run.criterion_source(0, "Reject expired sessions").closes());
+    assert!(run.accept().is_err());
     run.decide_criterion(
         0,
         "Restore draft",
@@ -1599,7 +1634,7 @@ fn a_prompt_without_images_is_left_as_written() {
 /// A one-lane run of Code review, QA and a Security review limited to `crates/auth/`, with
 /// development finished and the first review entered.
 fn before_reviews_with_conditional_security() -> Run {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.reviews[2].only_paths = vec!["crates/auth/".into()];
     let mut run = run_with_recipe(&["/api"], 3, recipe);
     plan(&mut run);
@@ -1642,7 +1677,7 @@ fn a_conditional_review_is_left_out_when_no_changed_file_matches() {
     // It is not among the stages the run counts, and the pull request names it.
     assert_eq!(run.progress().total, stages);
     let unconditional = {
-        let mut run = run_with_recipe(&["/api"], 3, Template::default());
+        let mut run = run_with_recipe(&["/api"], 3, Template::in_turn());
         plan(&mut run);
         report(&mut run, developed());
         run.progress().total
@@ -1706,7 +1741,7 @@ fn a_review_that_already_reported_is_not_left_out_by_a_later_pass() {
 
 #[test]
 fn a_first_review_left_out_hands_its_turn_to_the_next() {
-    let mut recipe = Template::default();
+    let mut recipe = Template::in_turn();
     recipe.reviews[2].only_paths = vec!["*.sql".into()];
     recipe.move_review(2, 0).unwrap();
     let mut run = run_with_recipe(&["/api"], 3, recipe);

@@ -320,6 +320,6 @@ fn advance(journal: &Journal, record: &Record) -> Result<Work, String> {
         watcher
             .join()
             .map_err(|_| "Pipeline cancellation monitor stopped.".to_owned())?;
-        result
+        result.map_err(|error| error.to_string())
     })
 }

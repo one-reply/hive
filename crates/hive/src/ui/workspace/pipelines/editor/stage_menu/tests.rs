@@ -2,6 +2,7 @@ use super::{
     Item, Lucide, RecipeKind, ReviewRole, StageAction, Step, Template, parallel_groups,
     selected_after_removal, stage_actions,
 };
+use crate::ui::workspace::pipelines::tests::reviews_in_turn;
 
 /// The entries of `item`'s menu that can be used; `kept` says why the rest cannot.
 fn menu(t: &Template, item: Item) -> Vec<(String, StageAction)> {
@@ -29,7 +30,7 @@ fn duplicate() -> (String, StageAction) {
 #[test]
 fn qa_moves_like_any_review_but_is_never_removed() {
     // Code review, QA, Security & performance, each on a row of its own.
-    let t = Template::default();
+    let t = reviews_in_turn();
     assert_eq!(
         menu(&t, Item::Review(1)),
         [
@@ -60,7 +61,7 @@ fn qa_moves_like_any_review_but_is_never_removed() {
 
 #[test]
 fn the_menu_moves_a_stage_to_where_it_says() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     let (_, later) = menu(&t, Item::Review(1))[3];
     assert_eq!(later, StageAction::Move(3));
     assert_eq!(t.move_review(1, 3), Some(2));
@@ -72,7 +73,7 @@ fn the_menu_moves_a_stage_to_where_it_says() {
 
 #[test]
 fn a_review_joins_the_row_above_and_one_in_a_group_can_only_leave_it_first() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     let (label, join) = menu(&t, Item::Review(2))[2].clone();
     assert_eq!(label, "Run alongside QA");
     let StageAction::Join(beside) = join else {
@@ -101,7 +102,7 @@ fn a_review_joins_the_row_above_and_one_in_a_group_can_only_leave_it_first() {
 
 #[test]
 fn the_only_lane_is_copied_but_neither_moved_nor_removed() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     assert_eq!(menu(&t, Item::Lane(0)), [duplicate()]);
     t.insert_lane(1, "API");
     assert_eq!(
@@ -124,7 +125,7 @@ fn the_only_lane_is_copied_but_neither_moved_nor_removed() {
 
 #[test]
 fn development_adds_a_lane_and_the_planner_has_nothing_to_do() {
-    let t = Template::default();
+    let t = reviews_in_turn();
     assert_eq!(
         menu(&t, Item::Development),
         [entry("Add development lane", StageAction::AddLane)]
@@ -134,7 +135,7 @@ fn development_adds_a_lane_and_the_planner_has_nothing_to_do() {
 
 #[test]
 fn a_required_stage_shows_removal_greyed_out_with_the_reason() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     assert_eq!(
         kept(&t, Item::Planner),
         Some("Every recipe starts with the planner")
@@ -162,7 +163,7 @@ fn a_required_stage_shows_removal_greyed_out_with_the_reason() {
 
 #[test]
 fn a_test_recipe_keeps_its_first_tester() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     t.set_kind(RecipeKind::Test);
     t.reviews.retain(|step| step.review_role != ReviewRole::Qa);
     assert_eq!(
@@ -175,7 +176,7 @@ fn a_test_recipe_keeps_its_first_tester() {
 
 #[test]
 fn the_bug_report_stage_is_not_copied() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     t.set_kind(RecipeKind::Test);
     let mut report = Step::new("Bug report", "List the bugs.");
     report.review_role = ReviewRole::Report;
@@ -193,7 +194,7 @@ fn the_bug_report_stage_is_not_copied() {
 
 #[test]
 fn moves_point_the_way_the_stage_goes_on_the_canvas() {
-    let mut t = Template::default();
+    let mut t = reviews_in_turn();
     t.insert_lane(1, "API");
     let icons = |item| -> Vec<Lucide> {
         let entries = stage_actions(&t, item).into_iter();
@@ -264,7 +265,7 @@ fn removing_the_selected_stage_selects_one_the_canvas_shows() {
 
 #[test]
 fn the_parallel_picker_excludes_the_stage_itself_and_lists_each_group_once() {
-    let mut recipe = Template::default();
+    let mut recipe = reviews_in_turn();
     recipe.join_review(2, 0, true).unwrap();
     assert_eq!(
         parallel_groups(&recipe, 0),

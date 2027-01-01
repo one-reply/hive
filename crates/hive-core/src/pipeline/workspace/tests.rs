@@ -49,7 +49,7 @@ fn qa_gets_fresh_trees_when_code_review_was_completed_before_a_repair() {
         1,
         lane.project.clone(),
         "Update API".into(),
-        Template::default(),
+        Template::in_turn(),
         vec![lane],
     )
     .unwrap();
@@ -78,18 +78,22 @@ fn qa_gets_fresh_trees_when_code_review_was_completed_before_a_repair() {
     };
     fs::write(&file, "first").unwrap();
     let first = snapshot(&mut run, 0);
-    for _ in 0..3 {
+    let wrong_name = crate::pipeline::Finding {
+        lane: 0,
+        severity: crate::pipeline::Severity::Major,
+        description: "The field name differs from the contract".into(),
+    };
+    for findings in [vec![], vec![wrong_name]] {
         run.report(
             &run.pending()[0],
             Report::Review {
                 summary: "Checked".into(),
                 evidence: vec![],
-                findings: vec![],
+                findings,
             },
         )
         .unwrap();
     }
-    run.request_changes("Correct the field name").unwrap();
     fs::write(file, "fixed").unwrap();
     assert_ne!(first, snapshot(&mut run, 1));
 
@@ -304,7 +308,7 @@ fn published_branch_must_match_the_review_and_round_diff_only_shows_the_repair()
         publication::published_remote(&run, 0)
             .unwrap_err()
             .to_string()
-            .contains("another branch")
+            .contains("but is on unrelated")
     );
     git(&cwd, &["switch", "-q", "fix/login"]);
     fs::write(cwd.join("contract"), "different").unwrap();
@@ -655,7 +659,19 @@ fn launch_check_menu_reads_manifests_from_the_selected_commit() {
     )
     .unwrap();
     let preview = preview(&lane.project, "refs/heads/main").unwrap();
-    assert_eq!(preview.checks, ["pnpm run test"]);
+    let suggested = |setup: &str| SuggestedCheck {
+        command: "pnpm run test".into(),
+        setup: setup.into(),
+    };
+    assert_eq!(
+        preview.checks,
+        [suggested("pnpm install --frozen-lockfile")]
+    );
+    assert_eq!(
+        preview.setup_for("pnpm run test"),
+        "pnpm install --frozen-lockfile"
+    );
+    assert_eq!(preview.setup_for("make check"), "");
     assert!(preview.dirty);
     assert!(
         preview
@@ -668,6 +684,205 @@ fn launch_check_menu_reads_manifests_from_the_selected_commit() {
             .unwrap()
             .checks
             .is_empty()
+    );
+}
+
+#[test]
+fn checks_of_sources_kept_in_one_folder_run_and_install_inside_it() {
+    let scratch = Scratch::new("nested-manifest");
+    let lane = scratch.lane("project");
+    let add = |path: &str, content: &str| {
+        let path = lane.project.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    };
+    let test = r#"{"scripts":{"test":"node --test","lint":"eslint ."}}"#;
+    add("source/package.json", test);
+    add("source/package-lock.json", "{}");
+    add("source/deep/package.json", test);
+    // Neither a hidden folder nor one a shell would split into words is offered.
+    add(".tools/package.json", test);
+    add("old copy/package.json", test);
+    add("docs/readme.md", "");
+    git(&lane.project, &["add", "."]);
+    git(&lane.project, &["commit", "-qm", "Sources in a folder"]);
+    let checks = |project: &Path| {
+        let found = super::preview(project, "refs/heads/main").unwrap().checks;
+        found
+            .into_iter()
+            .map(|check| (check.command, check.setup))
+            .collect::<Vec<_>>()
+    };
+    let inside = |command: &str| {
+        (
+            format!("cd source && {command}"),
+            "cd source && npm ci".to_owned(),
+        )
+    };
+    assert_eq!(
+        checks(&lane.project),
+        [inside("npm run test"), inside("npm run lint")]
+    );
+    // A manifest at the root speaks for the repository.
+    add("go.mod", "module fixture");
+    git(&lane.project, &["add", "."]);
+    git(&lane.project, &["commit", "-qm", "Root module"]);
+    let root: Vec<_> = checks(&lane.project).into_iter().map(|c| c.0).collect();
+    assert_eq!(root, ["go test -v ./...", "go test ./..."]);
+}
+
+/// A run over one repository whose only developer has reported and whose files are pinned for
+/// the review about to start.
+fn run_in_review(dir: &Scratch) -> Run {
+    use crate::pipeline::execution::{Work, advance};
+    let mut lane = dir.lane("api");
+    lane.setup = "touch .installed".into();
+    lane.worktree = prepare(1, &lane, &Cancellation::default()).unwrap();
+    let file = lane.worktree.join("contract");
+    let mut run = Run::new(
+        1,
+        lane.project.clone(),
+        "Update API".into(),
+        Template::in_turn(),
+        vec![lane],
+    )
+    .unwrap();
+    run.start_direct("Contract matches").unwrap();
+    fs::write(&file, "changed").unwrap();
+    fs::write(file.with_file_name("new-file"), "untracked").unwrap();
+    developed(&mut run);
+    let Ok(Work::ReviewRevision(hash, trees, paths)) =
+        advance(&run, &Cancellation::default(), &CheckProgress::default())
+    else {
+        panic!("The first reviewer needs a snapshot");
+    };
+    run.record_review_trees(hash, trees, paths.as_deref())
+        .unwrap();
+    run
+}
+
+fn developed(run: &mut Run) {
+    let done = Report::Developed {
+        summary: "Done".into(),
+    };
+    run.report(&run.pending()[0], done).unwrap();
+}
+
+#[test]
+fn a_removed_checkout_comes_back_with_the_files_of_the_last_review() {
+    use crate::pipeline::execution::{Interruption, advance};
+    let dir = Scratch::new("restore-removed");
+    let run = run_in_review(&dir);
+    let stop = Cancellation::default();
+    let checkout = run.lanes()[0].worktree.clone();
+    let before = revision(1, run.lanes(), &stop).unwrap();
+    fs::remove_dir_all(&checkout).unwrap();
+    let Err(Interruption::Checkout(reason)) = advance(&run, &stop, &CheckProgress::default())
+    else {
+        panic!("A missing checkout is reported as one");
+    };
+    assert!(reason.contains("is missing") && reason.contains("pipeline-1"));
+
+    restore(&run, &stop).unwrap();
+    verify(1, &run.lanes()[0]).unwrap();
+    let read = |name: &str| fs::read_to_string(checkout.join(name)).unwrap();
+    assert_eq!(
+        (read("contract").as_str(), read("new-file").as_str()),
+        ("changed", "untracked")
+    );
+    assert!(checkout.join(".installed").exists(), "setup runs again");
+    fs::remove_file(checkout.join(".installed")).unwrap();
+    let (_, trees) = reviewed_trees(1, run.lanes(), &stop).unwrap();
+    assert_eq!(trees, run.review_trees());
+    assert!(!before.is_empty());
+    // Nothing is done to a checkout in place.
+    fs::write(checkout.join("contract"), "edited since").unwrap();
+    restore(&run, &stop).unwrap();
+    assert_eq!(read("contract"), "edited since");
+}
+
+#[test]
+fn a_removed_checkout_with_unsaved_work_is_not_replaced_by_an_older_state() {
+    let dir = Scratch::new("restore-unsaved");
+    let mut run = run_in_review(&dir);
+    let stop = Cancellation::default();
+    let checkout = run.lanes()[0].worktree.clone();
+    let finding = crate::pipeline::Finding {
+        lane: 0,
+        severity: crate::pipeline::Severity::Major,
+        description: "The field name differs".into(),
+    };
+    run.report(
+        &run.pending()[0],
+        Report::Review {
+            summary: "Checked".into(),
+            evidence: vec![],
+            findings: vec![finding],
+        },
+    )
+    .unwrap();
+    // The developer has not finished the repair, so it starts over from what was reviewed.
+    let mut repairing = run.clone();
+    fs::remove_dir_all(&checkout).unwrap();
+    restore(&repairing, &stop).unwrap();
+    assert_eq!(
+        fs::read_to_string(checkout.join("contract")).unwrap(),
+        "changed"
+    );
+
+    developed(&mut repairing);
+    fs::remove_dir_all(&checkout).unwrap();
+    let error = restore(&repairing, &stop).unwrap_err().to_string();
+    assert!(error.contains("git worktree add"), "{error}");
+    assert!(!checkout.exists());
+}
+
+#[test]
+fn a_failed_restore_leaves_no_checkout_that_would_pass_for_the_real_one() {
+    let dir = Scratch::new("restore-failed");
+    let run = run_in_review(&dir);
+    let checkout = run.lanes()[0].worktree.clone();
+    let mut saved = serde_json::to_value(&run).unwrap();
+    saved["lanes"][0]["setup"] = "exit 3".into();
+    let run: Run = serde_json::from_value(saved).unwrap();
+    fs::remove_dir_all(&checkout).unwrap();
+    restore(&run, &Cancellation::default()).unwrap_err();
+    assert!(!checkout.exists());
+    // Something else took the folder: it is the user's, so it stays.
+    fs::create_dir(&checkout).unwrap();
+    fs::write(checkout.join("notes"), "mine").unwrap();
+    restore(&run, &Cancellation::default()).unwrap_err();
+    assert_eq!(fs::read_to_string(checkout.join("notes")).unwrap(), "mine");
+}
+
+#[test]
+fn a_checkout_on_another_branch_is_named_and_switched_back_without_losing_edits() {
+    let dir = Scratch::new("restore-branch");
+    let run = run_in_review(&dir);
+    let stop = Cancellation::default();
+    let lane = &run.lanes()[0];
+    git(&lane.worktree, &["switch", "-qc", "unrelated"]);
+    let GitError::LostCheckout(reason) = verify(1, lane).unwrap_err() else {
+        panic!("Another branch is a lost checkout");
+    };
+    assert!(
+        reason.contains("branch pipeline-1 but is on unrelated"),
+        "{reason}"
+    );
+    restore(&run, &stop).unwrap();
+    verify(1, lane).unwrap();
+    assert_eq!(
+        fs::read_to_string(lane.worktree.join("contract")).unwrap(),
+        "changed"
+    );
+
+    // Commits no branch holds would be left behind by a switch.
+    git(&lane.worktree, &["switch", "-q", "--detach"]);
+    git(&lane.worktree, &["commit", "-qam", "Detached work"]);
+    let error = restore(&run, &stop).unwrap_err().to_string();
+    assert!(
+        error.contains("has commits that pipeline-1 lacks"),
+        "{error}"
     );
 }
 

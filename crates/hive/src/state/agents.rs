@@ -154,6 +154,7 @@ struct Watched {
     /// The job has its own PTY owner: quitting Hive leaves it running.
     hosted: bool,
     probe: Probe,
+    watched_since: Instant,
     /// The terminal program's OSC 7501 reports, collected with the hook reports.
     program: ProgramStatus,
     /// The agent's last report, or the startup prompt inferred before its first report.
@@ -404,6 +405,7 @@ impl Agents {
             .retain(|watched| watched.id != session.entity_id());
         self.watched.push(Watched {
             program: terminal.program_status(),
+            watched_since: Instant::now(),
             reported: None,
             idle_prompt: false,
             reported_at: None,

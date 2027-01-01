@@ -20,6 +20,8 @@ pub(super) struct Shown {
     pub(super) local_changes: bool,
     /// The command that must pass before acceptance, empty for agent review only.
     pub(super) check: String,
+    /// The command that prepares the new worktree, empty for none.
+    pub(super) setup: String,
 }
 
 /// Something a fresh read brought that the user has not seen: the run would no longer be the
@@ -28,6 +30,7 @@ pub(super) struct Shown {
 enum Change {
     LocalChanges,
     Check(String),
+    Setup(String),
 }
 
 impl Change {
@@ -44,6 +47,14 @@ impl Change {
             Self::Check(command) => format!(
                 "The check suggested for {repository} is now “{command}”. Start again to use it."
             ),
+            Self::Setup(command) if command.is_empty() => format!(
+                "The setup command suggested for {repository} is gone. Start again to go on \
+                 without one."
+            ),
+            Self::Setup(command) => format!(
+                "The setup command suggested for {repository} is now “{command}”. Start again \
+                 to use it."
+            ),
         }
     }
 }
@@ -52,7 +63,10 @@ fn unseen_change(seen: &Shown, fresh: &Shown) -> Option<Change> {
     if fresh.local_changes && !seen.local_changes {
         return Some(Change::LocalChanges);
     }
-    (fresh.check != seen.check).then(|| Change::Check(fresh.check.clone()))
+    if fresh.check != seen.check {
+        return Some(Change::Check(fresh.check.clone()));
+    }
+    (fresh.setup != seen.setup).then(|| Change::Setup(fresh.setup.clone()))
 }
 
 /// Whether ⌘⏎ starts the run. An open branch menu keeps the key: there it confirms the name
@@ -184,7 +198,7 @@ impl LaunchForm {
                 branch: b.branch_name().unwrap_or_default().to_owned(),
                 base_branch: b.base_branch(),
                 command: b.command(preview, cx),
-                setup: b.setup_command(cx),
+                setup: b.setup_command(preview, cx),
                 profile: b.preset.profile.clone(),
                 ..Default::default()
             });
@@ -240,6 +254,7 @@ mod tests {
         Shown {
             local_changes,
             check: check.into(),
+            setup: String::new(),
         }
     }
 
@@ -263,7 +278,20 @@ mod tests {
             unseen_change(&seen, &shown(false, "")),
             Some(Change::Check(String::new()))
         );
-        for change in [Change::LocalChanges, Change::Check("npm test".into())] {
+        let prepared = Shown {
+            setup: "npm ci".into(),
+            ..seen.clone()
+        };
+        assert_eq!(
+            unseen_change(&seen, &prepared),
+            Some(Change::Setup("npm ci".into()))
+        );
+        for change in [
+            Change::LocalChanges,
+            Change::Check("npm test".into()),
+            Change::Setup("npm ci".into()),
+            Change::Setup(String::new()),
+        ] {
             assert!(change.message("api").contains("api"), "{change:?}");
         }
     }

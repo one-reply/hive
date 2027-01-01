@@ -26,6 +26,15 @@ const CHECK_TIMED_OUT: &str =
 const CHECK_SKIPPED: &str =
     "[Skipped: you stopped the command before it finished. Above is its last output.]";
 
+/// A command a repository's manifests suggest to require before acceptance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuggestedCheck {
+    /// The shell command, run from the root of the worktree.
+    pub command: String,
+    /// Installs what the command needs in a new worktree, empty when it needs nothing.
+    pub setup: String,
+}
+
 /// Immutable start revision and whether the selected checkout also has local changes.
 #[derive(Clone, Debug)]
 pub struct BasePreview {
@@ -37,8 +46,18 @@ pub struct BasePreview {
     pub dirty: bool,
     /// Local and remote refs the user may choose in the launch sheet.
     pub branches: Vec<git::branches::Branch>,
-    /// Known QA commands derived from tracked manifests at this commit.
-    pub checks: Vec<String>,
+    /// Known QA commands derived from tracked manifests at this commit, the default first.
+    pub checks: Vec<SuggestedCheck>,
+}
+
+impl BasePreview {
+    /// The setup command a new worktree needs before `check` can pass, empty when none is known.
+    pub fn setup_for(&self, check: &str) -> &str {
+        self.checks
+            .iter()
+            .find(|suggested| suggested.command == check)
+            .map_or("", |suggested| &suggested.setup)
+    }
 }
 
 /// Resolve the ref once so moving branch tips cannot change an approved start revision.
@@ -247,22 +266,59 @@ fn confirm_unused_checkout(path: &Path, base: &str) -> Result<(), GitError> {
     Ok(())
 }
 
+/// Where a lane's checkout stands against what the run recorded.
+enum CheckoutState {
+    Ready,
+    /// The recorded path is not the one this project gives the lane's branch.
+    Moved,
+    Missing,
+    /// In place but on another branch, or on none.
+    OtherBranch(Option<String>),
+}
+
+fn checkout_state(run: u64, lane: &Lane, project: &Project) -> CheckoutState {
+    let name = branch(run, lane);
+    if lane.worktree != checkout_path(project, &name) {
+        return CheckoutState::Moved;
+    }
+    match project.worktrees.iter().find(|w| w.path == lane.worktree) {
+        None => CheckoutState::Missing,
+        Some(tree) if tree.branch() == Some(&name) => CheckoutState::Ready,
+        Some(tree) => CheckoutState::OtherBranch(tree.branch().map(str::to_owned)),
+    }
+}
+
+fn moved(lane: &Lane) -> GitError {
+    GitError::Invalid(format!(
+        "{} is not where Hive keeps the worktree of {} any more.",
+        lane.worktree.display(),
+        lane.name
+    ))
+}
+
 /// Check checkout registration before background agents or commands operate on a recovered run.
 pub fn verify(run: u64, lane: &Lane) -> Result<(), GitError> {
-    let project = repository(&lane.project)?;
     let name = branch(run, lane);
-    if lane.worktree != checkout_path(&project, &name)
-        || !project
-            .worktrees
-            .iter()
-            .any(|w| w.path == lane.worktree && w.branch() == Some(&name))
-    {
-        return Err(GitError::Invalid(format!(
-            "The pipeline checkout for {} is missing or on another branch.",
+    let path = lane.worktree.display();
+    let problem = match checkout_state(run, lane, &repository(&lane.project)?) {
+        CheckoutState::Ready => return Ok(()),
+        CheckoutState::Moved => return Err(moved(lane)),
+        CheckoutState::Missing => {
+            format!(
+                "The worktree of {} with branch {name} is missing: {path}",
+                lane.name
+            )
+        }
+        CheckoutState::OtherBranch(Some(other)) => format!(
+            "The worktree of {} must be on branch {name} but is on {other}: {path}",
             lane.name
-        )));
-    }
-    Ok(())
+        ),
+        CheckoutState::OtherBranch(None) => format!(
+            "The worktree of {} must be on branch {name} but is on no branch: {path}",
+            lane.name
+        ),
+    };
+    Err(GitError::LostCheckout(problem))
 }
 
 /// Execute user-configured QA scripts in each indicated checkout. A command error is a failed
@@ -377,6 +433,10 @@ pub use publication::publication;
 mod snapshot;
 pub(super) use snapshot::is_object_name;
 pub use snapshot::{release_trees, reviewed_trees};
+
+mod restore;
+pub(super) use restore::SavedFiles;
+pub use restore::restore;
 
 mod revision;
 pub use revision::revision;

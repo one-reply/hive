@@ -1,6 +1,9 @@
 //! Taking an accepted run's branches to the hosting service, one explicit request at a time.
 use super::*;
-use hive_core::git::pull_request::{self, Draft};
+use crate::state::git::Git;
+use hive_core::git::changes::{self, Action};
+use hive_core::git::pull_request::{self, Draft, PublishedBranch};
+use hive_core::projects::Target;
 
 /// Current publication/read status. The run keeps the permanent URL separately.
 #[derive(Clone, Debug, PartialEq)]
@@ -8,6 +11,8 @@ pub(crate) enum Delivery {
     Checking,
     Ready,
     Existing(pull_request::PullRequest),
+    /// Hive is committing or pushing the accepted changes.
+    Publishing,
     Opening,
     /// A known request whose current checks are unavailable.
     Opened(String),
@@ -15,6 +20,153 @@ pub(crate) enum Delivery {
     Unpublished(String),
     /// The hosting CLI's error.
     Failed(String),
+}
+
+/// What keeps an accepted branch from being on its remote, in the order Hive does it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublishStep {
+    Commit,
+    Push,
+}
+
+impl PublishStep {
+    /// Reads the step from what `workspace::publication` asks for, which is also all an SSH
+    /// host answers with. `None` for a problem Hive cannot solve by publishing.
+    fn from_request(request: &str) -> Option<Self> {
+        if request.starts_with("Commit ") {
+            Some(Self::Commit)
+        } else if request.starts_with("Push ") {
+            Some(Self::Push)
+        } else {
+            None
+        }
+    }
+}
+
+impl Delivery {
+    pub(crate) fn next_step(&self) -> Option<PublishStep> {
+        match self {
+            Self::Unpublished(request) => PublishStep::from_request(request),
+            _ => None,
+        }
+    }
+}
+
+/// Blocking: the published branch of `lane`, or what is still to do before there is one.
+fn published(run: &Run, lane: usize) -> Result<PublishedBranch, String> {
+    if run.host().is_local() {
+        return workspace::publication(run, lane).map_err(|e| e.to_string());
+    }
+    hive_core::remote::pipelines::publication(run.host(), run.id(), lane, &Default::default())
+        .map_err(|e| e.to_string())
+}
+
+/// Blocking: every changed path of the worktree, once it still holds exactly the accepted
+/// files. An SSH host's files are compared after the commit instead, before the push.
+fn accepted_paths(run: &Run, lane: usize) -> Result<Vec<String>, String> {
+    let accepted = &run.lanes()[lane];
+    if run.host().is_local()
+        && let Some(tree) = run.review_trees().get(lane)
+    {
+        let (_, now) = workspace::reviewed_trees(
+            run.id(),
+            std::slice::from_ref(accepted),
+            &Cancellation::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        if now.first() != Some(tree) {
+            return Err("The files changed after you accepted them. Open the worktree and check them before committing.".into());
+        }
+    }
+    let status =
+        hive_core::git::status::read(run.host(), &accepted.worktree).map_err(|e| e.to_string())?;
+    Ok(status.files.into_iter().map(|file| file.path).collect())
+}
+
+/// Blocking: the push that takes the checked-out branch to its upstream, or to `origin` when
+/// it has none, which is where `workspace::publication` then looks for it.
+fn push_action(host: &Host, worktree: &Path) -> Result<Action, String> {
+    let status = hive_core::git::status::read(host, worktree).map_err(|e| e.to_string())?;
+    let branch = status
+        .branch
+        .clone()
+        .ok_or("The worktree is on no branch.")?;
+    let tracked = status.tracked_upstream().is_some();
+    let upstream = if tracked {
+        changes::upstream_remote(host, worktree, &branch).map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    Ok(Action::Push {
+        publish: upstream.is_none(),
+        remote: upstream.unwrap_or_else(|| "origin".into()),
+        branch,
+    })
+}
+
+/// Runs one Git action on `target` and waits for it.
+async fn perform(
+    git: &Entity<Git>,
+    target: &Target,
+    action: Action,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<(), String> {
+    let started = git.update(cx, |git, cx| {
+        git.perform_awaited(target.clone(), action, cx)
+    });
+    let Some(done) = started else {
+        return Err("Git is busy in this worktree. Try again when it has finished.".into());
+    };
+    if done.recv().await.unwrap_or(false) {
+        return Ok(());
+    }
+    Err(git
+        .read_with(cx, |git, _| git.failure(target).map(str::to_owned))
+        .unwrap_or_else(|| "Git did not finish.".into()))
+}
+
+/// Commits the accepted files of `lane` under `message`, if they are not committed yet, and
+/// pushes the branch. Hooks may rewrite files while committing, so the commit is compared
+/// with the accepted review before anything leaves this machine.
+async fn publish(
+    run: Arc<Run>,
+    lane: usize,
+    step: PublishStep,
+    message: String,
+    git: Entity<Git>,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<(), String> {
+    let accepted = &run.lanes()[lane];
+    let target = Target {
+        host: run.host().clone(),
+        project: accepted.project.clone(),
+        path: accepted.worktree.clone(),
+    };
+    if step == PublishStep::Commit {
+        let read = run.clone();
+        let paths = cx
+            .background_executor()
+            .spawn(async move { accepted_paths(&read, lane) })
+            .await?;
+        perform(&git, &target, Action::Stage(paths), cx).await?;
+        perform(&git, &target, Action::Commit(message), cx).await?;
+    }
+    let push = cx
+        .background_executor()
+        .spawn(async move {
+            match published(&run, lane) {
+                Ok(_) => Ok(None),
+                Err(request) if PublishStep::from_request(&request) == Some(PublishStep::Push) => {
+                    push_action(run.host(), &run.lanes()[lane].worktree).map(Some)
+                }
+                Err(reason) => Err(reason),
+            }
+        })
+        .await?;
+    match push {
+        Some(push) => perform(&git, &target, push, cx).await,
+        None => Ok(()),
+    }
 }
 
 impl Pipelines {
@@ -48,7 +200,7 @@ impl Pipelines {
         for ix in run.delivery_lanes() {
             if matches!(
                 self.delivery(id, ix),
-                Some(Delivery::Opening | Delivery::Checking)
+                Some(Delivery::Opening | Delivery::Publishing | Delivery::Checking)
             ) {
                 continue;
             }
@@ -68,14 +220,9 @@ impl Pipelines {
                         }
                     }
                 }
-                let source = if run.host().is_local() {
-                    workspace::publication(&run,ix).map_err(|e| e.to_string())
-                } else {
-                    hive_core::remote::pipelines::publication(run.host(), id, ix, &Default::default()).map_err(|e| e.to_string())
-                };
-                let source = match source {
+                let source = match published(&run, ix) {
                     Ok(source) => source,
-                    Err(error) => return Delivery::Unpublished(error.to_string()),
+                    Err(error) => return Delivery::Unpublished(error),
                 };
                 match pull_request::read_published(
                     run.host(),
@@ -116,9 +263,48 @@ impl Pipelines {
         }
     }
 
+    /// Takes the accepted changes of `lane` to its remote branch: commits them under `message`
+    /// where that is still to do, then pushes.
+    pub(crate) fn publish_changes(
+        &mut self,
+        id: u64,
+        lane: usize,
+        message: String,
+        git: Entity<Git>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(step) = self.delivery(id, lane).and_then(Delivery::next_step) else {
+            return;
+        };
+        let Ok(run) = self.run_snapshot(id, cx).cloned() else {
+            return;
+        };
+        self.runtime_mut(id)
+            .deliveries
+            .insert(lane, Delivery::Publishing);
+        cx.spawn(async move |this, cx| {
+            let result = publish(run, lane, step, message, git, cx).await;
+            let _ = this.update(cx, |pipelines, cx| {
+                let Some(runtime) = pipelines.runtime.get_mut(&id) else {
+                    return;
+                };
+                if let Err(error) = result {
+                    tracing::warn!(run = id, lane, %error, "accepted changes were not published");
+                    runtime.deliveries.insert(lane, Delivery::Failed(error));
+                } else {
+                    runtime.deliveries.remove(&lane);
+                    pipelines.refresh_delivery(id, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Opens a pull or merge request for the branch in `lane`'s worktree, unless the published
-    /// branch already has one. Hive never pushes for this: the accepted commit has to be on
-    /// the remote branch already.
+    /// branch already has one. This never pushes: the accepted commit has to be on the remote
+    /// branch already.
     pub(crate) fn open_pull_request(
         &mut self,
         id: u64,

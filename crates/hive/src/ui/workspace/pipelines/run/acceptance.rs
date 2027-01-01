@@ -36,12 +36,15 @@ pub(in crate::ui::workspace::pipelines::run) fn open_first(run: &Run) -> Vec<Cri
     let mut criteria: Vec<_> = run
         .criteria()
         .enumerate()
-        .map(|(index, (lane, line))| Criterion {
-            index,
-            lane,
-            line,
-            source: run.criterion_source(lane, line),
-            resolved: run.criterion_resolved(lane, line),
+        .map(|(index, (lane, line))| {
+            let source = run.criterion_source(lane, line);
+            Criterion {
+                index,
+                lane,
+                line,
+                resolved: source.closes(),
+                source,
+            }
         })
         .collect();
     // Stable, so equal keys keep the order they came in.
@@ -153,7 +156,7 @@ impl RunView {
             criterion_card(
                 criterion.line,
                 named.then(|| run.lanes()[criterion.lane].name.as_str()),
-                &Proof::of(&criterion.source, criterion.resolved),
+                &Proof::of(&criterion.source, run.is_test()),
                 actions,
                 cx,
             )
@@ -190,7 +193,7 @@ impl RunView {
             lane,
             line,
             ref source,
-            ..
+            resolved,
         } = *criterion;
         let mut actions = h_flex().gap_1p5().flex_wrap().pt_0p5();
         if let EvidenceSource::Test(name) = source {
@@ -210,15 +213,17 @@ impl RunView {
                 },
             ));
         }
-        for (manual, label, icon, id) in [
-            (true, "Record observation", Lucide::Eye, "manual-proof"),
-            (
-                false,
-                "Accept exception",
-                Lucide::ShieldAlert,
-                "waive-proof",
-            ),
-        ] {
+        let observe = (true, "Record observation", Lucide::Eye, "manual-proof");
+        let waive = (
+            false,
+            "Accept exception",
+            Lucide::ShieldAlert,
+            "waive-proof",
+        );
+        // A risk is accepted only where nothing vouches for the criterion.
+        for (manual, label, icon, id) in
+            std::iter::once(observe).chain((!resolved).then_some(waive))
+        {
             let (line, revision) = (line.to_owned(), revision.to_owned());
             actions = actions.child(button_with_icon(
                 (id, index),

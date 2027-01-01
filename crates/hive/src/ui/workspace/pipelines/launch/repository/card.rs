@@ -188,12 +188,19 @@ impl LaunchForm {
             ));
         }
         group
-            .child(self.setup_field(i, window, cx))
+            .child(self.setup_field(i, data.as_ref(), window, cx))
             .children(message.map(|message| self.notice(i, message, window, cx)))
     }
 
-    /// The setup command, or the button that brings its field in.
-    fn setup_field(&self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The setup command, or the button that brings its field in and names the command the
+    /// check needs, which runs unless the user changes it there.
+    fn setup_field(
+        &self,
+        i: usize,
+        data: Option<&BasePreview>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let b = &self.bindings[i];
         if b.setup_open {
             return field(
@@ -204,18 +211,32 @@ impl LaunchForm {
             )
             .into_any_element();
         }
+        let offered = data
+            .map(|preview| b.setup_command(preview, cx))
+            .unwrap_or_default();
+        let (icon, label, tooltip) = if offered.is_empty() {
+            (
+                Lucide::Plus,
+                "Setup command".to_owned(),
+                "Run a command once in the new worktree, such as npm ci",
+            )
+        } else {
+            (
+                Lucide::Pencil,
+                format!("Setup: {offered}"),
+                "Runs once in the new worktree, so the check finds its dependencies. Click to change it",
+            )
+        };
         let id = ElementId::from(("add-setup-command", i));
         let hover = Hover::new(id.clone(), window, cx);
         let add = Button::new(id)
             .cursor_pointer()
             .small()
-            .icon(Lucide::Plus)
-            .label("Setup command")
-            .tooltip("Run a command once in the new worktree, such as npm ci")
+            .icon(icon)
+            .label(label)
+            .tooltip(tooltip)
             .on_click(cx.listener(move |this, _, window, cx| {
-                let b = &mut this.bindings[i];
-                b.setup_open = true;
-                b.setup.focus_handle(cx).focus(window, cx);
+                this.bindings[i].open_setup(offered.clone(), window, cx);
                 cx.notify();
             }))
             .smooth_hover(ButtonLook::Ghost, &hover, cx);
@@ -297,7 +318,11 @@ impl LaunchForm {
         } else {
             &command
         };
-        let mut commands = preview.checks.clone();
+        let mut commands: Vec<_> = preview
+            .checks
+            .iter()
+            .map(|check| check.command.clone())
+            .collect();
         if !b.preset.command.trim().is_empty() && !commands.contains(&b.preset.command) {
             commands.insert(0, b.preset.command.clone());
         }

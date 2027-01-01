@@ -205,6 +205,7 @@ impl Binding {
             // Only a new branch starts from the user's checkout; a chosen branch is not open.
             local_changes: preview.dirty && matches!(self.branch, WorkBranch::New(_)),
             check: self.command(preview, cx),
+            setup: self.setup_command(preview, cx),
         }
     }
     pub(super) fn command(&self, preview: &BasePreview, cx: &App) -> String {
@@ -212,7 +213,11 @@ impl Binding {
             Check::Suggested if !self.preset.command.trim().is_empty() => {
                 self.preset.command.trim().to_owned()
             }
-            Check::Suggested => preview.checks.first().cloned().unwrap_or_default(),
+            Check::Suggested => preview
+                .checks
+                .first()
+                .map(|check| check.command.clone())
+                .unwrap_or_default(),
             Check::Command(s) => s.clone(),
             Check::Custom => self.custom_command.read(cx).value().trim().to_owned(),
         }
@@ -241,9 +246,19 @@ impl Binding {
         self.setup
             .update(cx, |input, cx| input.set_value(command, window, cx));
     }
-    /// The command to run once in the new worktree, empty for none.
-    pub(super) fn setup_command(&self, cx: &App) -> String {
-        self.setup.read(cx).value().trim().to_owned()
+    /// The command to run once in the new worktree, empty for none: what the user has in the
+    /// field or, while there is no field, what the check needs to pass in a new worktree.
+    pub(super) fn setup_command(&self, preview: &BasePreview, cx: &App) -> String {
+        if self.setup_open {
+            return self.setup.read(cx).value().trim().to_owned();
+        }
+        preview.setup_for(&self.command(preview, cx)).to_owned()
+    }
+    /// Brings the setup field in, filled with the command the card offered until now.
+    fn open_setup(&mut self, offered: String, window: &mut Window, cx: &mut Context<LaunchForm>) {
+        self.set_setup(offered, window, cx);
+        self.setup_open = true;
+        self.setup.focus_handle(cx).focus(window, cx);
     }
 }
 
