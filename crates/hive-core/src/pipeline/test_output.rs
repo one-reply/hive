@@ -1,4 +1,5 @@
-//! Test identities observed in completed Rust libtest and Jest-compatible runner reports.
+//! Test identities observed in completed reports of Rust's libtest, Jest-compatible runners,
+//! Node's test runner and `go test -v`.
 use super::RegressionTest;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -22,7 +23,11 @@ pub(super) fn passed_tests(stdout: &str) -> Vec<String> {
             .filter(|a| a.status == "passed" && !a.full_name.trim().is_empty())
             .map(|a| a.full_name)
             .collect(),
-        None => cargo_passes(stdout),
+        None => [cargo_passes, node_passes, go_passes]
+            .into_iter()
+            .map(|parse| parse(stdout))
+            .find(|names| !names.is_empty())
+            .unwrap_or_default(),
     };
     names.sort_unstable();
     let mut size = 0;
@@ -84,6 +89,77 @@ fn cargo_passes(output: &str) -> Vec<String> {
                 }
                 started = false;
             }
+        }
+    }
+    names
+}
+
+/// Passing tests of Node's own runner, in its `spec` or `tap` format, named like Jest names
+/// them: the suites around a test, then the test. A suite that passed is named too.
+///
+/// A test may print a line that looks like a result, so the names count only when there are
+/// as many as the runner's own totals say.
+fn node_passes(output: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut open: Vec<(usize, &str)> = Vec::new();
+    let (mut passed, mut suites) = (None, None);
+    for line in output.lines() {
+        let text = line.trim_start();
+        let indent = line.len() - text.len();
+        let total = |label: &str| {
+            let rest = text.strip_prefix("ℹ ").or(text.strip_prefix("# "))?;
+            rest.strip_prefix(label)?.trim().parse::<usize>().ok()
+        };
+        if let Some(count) = total("pass ") {
+            passed = Some(count);
+        } else if let Some(count) = total("suites ") {
+            suites = Some(count);
+        } else if let Some(name) = text
+            .strip_prefix("▶ ")
+            .or_else(|| text.strip_prefix("# Subtest: "))
+        {
+            open.retain(|(outer, _)| *outer < indent);
+            open.push((indent, name));
+        } else if let Some(name) = node_pass(text) {
+            open.retain(|(outer, _)| *outer < indent);
+            let path: Vec<_> = open.iter().map(|(_, suite)| *suite).chain([name]).collect();
+            names.push(path.join(" "));
+        }
+    }
+    let expected = passed.zip(suites).map(|(passed, suites)| passed + suites);
+    if expected == Some(names.len()) {
+        names
+    } else {
+        Vec::new()
+    }
+}
+
+/// The name in a passing result line: `✔ name (1.2ms)` or `ok 1 - name`. Skipped tests and
+/// ones still to write carry a directive after that and did not run.
+fn node_pass(text: &str) -> Option<&str> {
+    if let Some(result) = text.strip_prefix("✔ ") {
+        let (name, time) = result.rsplit_once(" (")?;
+        return time.strip_suffix("ms)")?.parse::<f64>().ok().map(|_| name);
+    }
+    let (number, name) = text.strip_prefix("ok ")?.split_once(" - ")?;
+    (number.parse::<usize>().is_ok() && !name.contains(" # ")).then_some(name)
+}
+
+/// Passing tests of `go test -v`. Only a test the runner announced counts: a test can print a
+/// line that looks like another one's result.
+fn go_passes(output: &str) -> Vec<String> {
+    let mut running = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for line in output.lines() {
+        if let Some(name) = line.strip_prefix("=== RUN ") {
+            running.insert(name.trim());
+        } else if let Some((name, _)) = line
+            .trim_start()
+            .strip_prefix("--- PASS: ")
+            .and_then(|result| result.rsplit_once(" ("))
+            && running.remove(name)
+        {
+            names.push(name.to_owned());
         }
     }
     names
@@ -217,6 +293,43 @@ mod tests {
         // report hides it rather than costing one parse per line.
         let flood = "{\"level\":\"info\"}\n".repeat(REPORT_CANDIDATES);
         assert!(passed_tests(&format!("{report}\n{flood}")).is_empty());
+    }
+
+    #[test]
+    fn node_results_are_named_with_their_suites_in_both_formats() {
+        let expected = [
+            "adds numbers",
+            "cart",
+            "cart is empty at first",
+            "cart with an item",
+            "cart with an item shows its price",
+            "parent",
+            "parent child",
+        ];
+        for report in [
+            include_str!("fixtures/node-spec.txt"),
+            include_str!("fixtures/node-tap.txt"),
+        ] {
+            assert_eq!(passed_tests(report), expected, "{report}");
+            let banner = format!("\n> api@1.0.0 test\n> node --test\n\n{report}");
+            assert_eq!(passed_tests(&banner), expected);
+            // Cut off before its totals, or with a line of a test's own that reads as a result.
+            let (unfinished, _) = report.split_once(" suites ").unwrap();
+            assert!(passed_tests(unfinished).is_empty());
+            let forged = format!("✔ forged (1ms)\n{report}");
+            assert!(passed_tests(&forged).is_empty());
+        }
+    }
+
+    #[test]
+    fn go_results_need_a_test_the_runner_announced_and_one_package_to_name_it() {
+        // `TestAdd` runs in both packages of the sample, and one test prints a result for
+        // `TestFake`, which never ran.
+        assert_eq!(
+            passed_tests(include_str!("fixtures/go-verbose.txt")),
+            ["TestCart", "TestCart/is_empty"]
+        );
+        assert!(passed_tests("ok  \tfixture\t0.196s\n").is_empty());
     }
 
     #[test]

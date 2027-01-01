@@ -4,13 +4,17 @@
 //! with `--add-dir`) before it loads hooks or starts the REPL that speaks OSC 7501. Neither
 //! source reports anything then, and its silent terminal reads as idle, so a pipeline step
 //! waited with no **Needs you** and no notification. Silence after a Hive launch with no report
-//! at all is the only sign there is.
+//! at all is the first sign there is; a prompt that keeps redrawing itself is never silent, so
+//! going without a report for far longer than a start takes counts too.
 use super::*;
 
 /// How long a Claude Code started by Hive may sit silent, having reported nothing, before it
 /// counts as waiting for the user. A normal start sends its first hook within a second or two,
 /// while the screen is still being drawn.
 const STARTUP_PROMPT_GRACE: Duration = Duration::from_secs(5);
+/// How long a start may go on drawing without a report before it counts the same. Connecting
+/// slow MCP servers takes tens of seconds at worst.
+const STARTUP_LIMIT: Duration = Duration::from_secs(90);
 
 impl Agents {
     /// Marks each Hive-launched Claude Code still silent at a startup prompt as waiting for
@@ -31,6 +35,10 @@ impl Agents {
                         watched.sighted,
                         watched.reported_at.is_some() || watched.reported.is_some(),
                         watched.probe.activity.quiet_for(now),
+                        // A job its owner kept running may be one this Hive only reattached
+                        // to, in the middle of a turn it reported to the previous one.
+                        (!watched.hosted)
+                            .then(|| now.saturating_duration_since(watched.watched_since)),
                     )
             })
             .map(|watched| watched.id)
@@ -44,26 +52,59 @@ impl Agents {
 
 /// Whether the agent Hive launched in a terminal waits at a prompt it shows before it can
 /// report: Hive started Claude Code with hooks, the poll still sees it there, it has never
-/// reported, and it drew something and then went silent for [`STARTUP_PROMPT_GRACE`].
+/// reported, and it drew something and then went silent for [`STARTUP_PROMPT_GRACE`] or has
+/// been `starting_for` longer than [`STARTUP_LIMIT`], where that is known.
 /// Anything reported since the launch, even later withdrawn, means it got past its start.
 fn at_startup_prompt(
     launched: Option<AgentKind>,
     sighted: Option<AgentKind>,
     has_reported: bool,
     quiet_for: Option<Duration>,
+    starting_for: Option<Duration>,
 ) -> bool {
     let claude = Some(AgentKind::ClaudeCode);
     launched == claude
         && sighted == claude
         && !has_reported
-        && quiet_for.is_some_and(|quiet| quiet >= STARTUP_PROMPT_GRACE)
+        && (quiet_for.is_some_and(|quiet| quiet >= STARTUP_PROMPT_GRACE)
+            || starting_for.is_some_and(|started| started >= STARTUP_LIMIT))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentKind, Duration, STARTUP_PROMPT_GRACE, at_startup_prompt};
+    use super::{AgentKind, Duration, STARTUP_LIMIT, STARTUP_PROMPT_GRACE};
 
     const CLAUDE: Option<AgentKind> = Some(AgentKind::ClaudeCode);
+
+    /// [`super::at_startup_prompt`] a moment after the launch.
+    fn at_startup_prompt(
+        launched: Option<AgentKind>,
+        sighted: Option<AgentKind>,
+        has_reported: bool,
+        quiet_for: Option<Duration>,
+    ) -> bool {
+        let just_started = Some(Duration::ZERO);
+        super::at_startup_prompt(launched, sighted, has_reported, quiet_for, just_started)
+    }
+
+    #[test]
+    fn a_start_that_keeps_drawing_counts_as_a_prompt_once_it_takes_far_too_long() {
+        let drawing = Some(Duration::ZERO);
+        let after = |launched, reported, starting_for| {
+            super::at_startup_prompt(launched, launched, reported, drawing, starting_for)
+        };
+        let limit = Some(STARTUP_LIMIT);
+        assert!(after(CLAUDE, false, limit));
+        assert!(!after(
+            CLAUDE,
+            false,
+            Some(STARTUP_LIMIT - Duration::from_millis(1))
+        ));
+        assert!(!after(CLAUDE, true, limit));
+        assert!(!after(Some(AgentKind::Codex), false, limit));
+        // A job found running says nothing about when it started.
+        assert!(!after(CLAUDE, false, None));
+    }
 
     #[test]
     fn a_silent_claude_that_never_reported_waits_at_a_startup_prompt() {

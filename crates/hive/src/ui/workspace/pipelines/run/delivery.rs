@@ -2,7 +2,7 @@
 //! 3-step delivery track (Commit -> Push -> Pull request).
 use super::summary::DiffSummary;
 use super::*;
-use crate::state::pipelines::Delivery;
+use crate::state::pipelines::{Delivery, PublishStep};
 use crate::ui::hover::SmoothHoverBg as _;
 use crate::ui::project_badge;
 use hive_core::git::pull_request::Draft;
@@ -278,6 +278,31 @@ impl RunView {
             move |_, w, cx| select_worktree(w, cx),
         );
         let mut actions = h_flex().gap_1().child(refresh).child(open_worktree);
+        match state.and_then(Delivery::next_step) {
+            Some(PublishStep::Commit) => {
+                actions = actions.child(button_with_icon(
+                    ("commit-and-push-run", ix),
+                    "Commit and push…",
+                    Lucide::GitCommitHorizontal,
+                    ButtonLook::Primary,
+                    w,
+                    cx,
+                    move |v, w, cx| v.ask_commit_message(ix, w, cx),
+                ));
+            }
+            Some(PublishStep::Push) => {
+                actions = actions.child(button_with_icon(
+                    ("push-run", ix),
+                    "Push branch",
+                    Lucide::ArrowUp,
+                    ButtonLook::Primary,
+                    w,
+                    cx,
+                    move |v, _, cx| Self::publish(v.id, ix, String::new(), cx),
+                ));
+            }
+            None => {}
+        }
         if matches!(state, Some(Delivery::Ready)) {
             actions = actions.child(button_with_icon(
                 ("create-run-pull-request", ix),
@@ -331,6 +356,53 @@ impl RunView {
                 );
         }
         on_activate(pill, cx, |view, _, cx| view.open_changes(cx))
+    }
+
+    fn publish(id: u64, ix: usize, message: String, cx: &mut App) {
+        let app = AppState::get(cx);
+        let git = app.git.clone();
+        app.pipelines
+            .clone()
+            .update(cx, |p, cx| p.publish_changes(id, ix, message, git, cx));
+    }
+
+    /// Asks for the commit message, starting from the task's title: a task is rarely worded as
+    /// a commit, and this one leaves the machine.
+    fn ask_commit_message(&self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.run.as_ref() else { return };
+        let Some((title, _)) = run.pull_request_text(ix) else {
+            return;
+        };
+        let id = self.id;
+        let branch = hive_core::pipeline::workspace::branch(run.id(), &run.lanes()[ix]);
+        let hint = format!(
+            "Commits every accepted change in the worktree and pushes {branch}. If a commit hook changes the files, nothing is pushed."
+        );
+        let input = area(&title, "What does this change?", w, cx);
+        w.open_alert_dialog(cx, move |dialog, _, cx| {
+            let message = input.clone();
+            dialog
+                .title("Commit and push")
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(subtle(hint.clone(), cx))
+                        .child(paragraph("Commit message", &input, cx)),
+                )
+                .button_props(
+                    DialogButtonProps::default()
+                        .ok_text("Commit and push")
+                        .show_cancel(true)
+                        .on_ok(move |_, _, cx| {
+                            let message = message.read(cx).value().trim().to_owned();
+                            if message.is_empty() {
+                                return false;
+                            }
+                            Self::publish(id, ix, message, cx);
+                            true
+                        }),
+                )
+        });
     }
 
     fn draft_pull_request(&self, ix: usize, w: &mut Window, cx: &mut Context<Self>) {

@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn the_preview_stacks_what_works_at_the_same_time() {
         // Code review, then QA with Security & performance; two lanes.
-        let mut recipe = Template::default();
+        let mut recipe = crate::ui::workspace::pipelines::tests::reviews_in_turn();
         recipe.insert_lane(1, "API");
         recipe.join_review(2, 1, true).unwrap();
         assert_eq!(

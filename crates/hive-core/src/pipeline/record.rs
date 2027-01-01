@@ -1,5 +1,6 @@
 //! Read access to a run, and the facts the application records outside the transitions:
 //! checkout paths, CLI session IDs and the reviewed content fingerprint.
+use super::workspace::SavedFiles;
 use super::{
     CommandResult, Error, Finding, Lane, Phase, Report, Run, Stage, StageTiming, Template, Ticket,
 };
@@ -92,6 +93,40 @@ impl Run {
     /// Reviews the current QA pass leaves out because nothing it reviews matches their paths.
     pub fn skipped_reviews(&self) -> &[usize] {
         &self.skipped
+    }
+
+    /// The newest copy of the files of `lane` and the lanes that share its checkout.
+    pub(super) fn saved_files(&self, lane: usize) -> SavedFiles<'_> {
+        // While a repair goes on these are still the trees of the pass before it.
+        let in_review = matches!(
+            self.phase,
+            Phase::Review(_) | Phase::Decision(_) | Phase::Acceptance
+        );
+        if let Some(tree) = self.review_trees.get(lane).filter(|_| in_review) {
+            return SavedFiles::Tree(tree);
+        }
+        let checkout = &self.lanes[lane].worktree;
+        let unsaved = self
+            .reports
+            .iter()
+            .rev()
+            .take_while(|(_, _, report)| !matches!(report, Report::Review { .. }))
+            .any(|(ticket, _, report)| {
+                matches!(report, Report::Developed { .. })
+                    && ticket
+                        .lane
+                        .and_then(|by| self.lanes.get(by))
+                        .is_some_and(|by| by.worktree == *checkout)
+            });
+        if unsaved {
+            return SavedFiles::Lost;
+        }
+        let last_seen = self.seen_trees.last().map(|(_, trees)| trees);
+        [Some(&self.feedback_trees), last_seen]
+            .into_iter()
+            .flatten()
+            .find_map(|trees| trees.get(lane))
+            .map_or(SavedFiles::Branch, |tree| SavedFiles::Tree(tree))
     }
 
     /// Bind the QA fingerprint and the corresponding Git trees to the same review, and decide

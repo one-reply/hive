@@ -3,6 +3,7 @@ use super::{CommandResult, Phase, Profile, Run, workspace};
 use crate::{
     agent::launch::{Launch, validate_pipeline_profile},
     command::Cancellation,
+    git::GitError,
     host::Host,
 };
 use std::path::{Path, PathBuf};
@@ -38,6 +39,33 @@ pub enum Work {
     ReviewRevision(String, Vec<String>, Option<Vec<String>>),
 }
 
+/// Why a step could not be done.
+#[derive(Debug, thiserror::Error)]
+pub enum Interruption {
+    /// A checkout of the run is gone or holds another branch; `workspace::restore` can put it
+    /// back.
+    #[error("{0}")]
+    Checkout(String),
+    /// Anything else. Doing the step again may help.
+    #[error("{0}")]
+    Step(String),
+}
+
+impl From<String> for Interruption {
+    fn from(reason: String) -> Self {
+        Self::Step(reason)
+    }
+}
+
+impl From<GitError> for Interruption {
+    fn from(error: GitError) -> Self {
+        match error {
+            GitError::LostCheckout(reason) => Self::Checkout(reason),
+            error => Self::Step(error.to_string()),
+        }
+    }
+}
+
 /// Prepare and inspect the checkouts, run a check, or release the pending attempts to their owner.
 /// The caller persists the intent before entering and the result before the next step.
 /// `checks` names the required check running meanwhile, for whoever shows the run.
@@ -45,9 +73,10 @@ pub fn advance(
     run: &Run,
     cancel: &Cancellation,
     checks: &workspace::CheckProgress,
-) -> Result<Work, String> {
+) -> Result<Work, Interruption> {
     if let Some(folder) = run.test_folder() {
-        return prepare_test_folder(run, folder).map(|()| Work::Dispatch);
+        prepare_test_folder(run, folder)?;
+        return Ok(Work::Dispatch);
     }
     let id = run.id();
     if let Some((index, lane)) = run
@@ -58,7 +87,7 @@ pub fn advance(
     {
         check_agents(run, run.lanes().iter().map(|l| &l.profile))?;
         if cancel.is_cancelled() {
-            return Err("Cancelled".into());
+            return Err("Cancelled".to_owned().into());
         }
         let (members, path) = workspace::prepare_lanes(run, index, cancel)
             .map_err(|e| format!("Preparing {} ({}): {e}", lane.name, lane.project.display()))?;
@@ -66,13 +95,12 @@ pub fn advance(
     }
     for lane in run.lanes() {
         if cancel.is_cancelled() {
-            return Err("Cancelled".into());
+            return Err("Cancelled".to_owned().into());
         }
-        workspace::verify(id, lane).map_err(|e| e.to_string())?;
+        workspace::verify(id, lane)?;
     }
     if run.needs_review_revision() {
-        let (revision, trees) =
-            workspace::reviewed_trees(id, run.lanes(), cancel).map_err(|e| e.to_string())?;
+        let (revision, trees) = workspace::reviewed_trees(id, run.lanes(), cancel)?;
         let changed = reviewed_paths(run, &trees);
         return Ok(Work::ReviewRevision(revision, trees, changed));
     }
@@ -82,12 +110,12 @@ pub fn advance(
     if matches!(run.phase(), Phase::Regression(_)) && run.has_command_work() {
         return workspace::run_regression(run, cancel)
             .map(Work::Regression)
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string().into());
     }
     if matches!(run.phase(), Phase::Commands(_)) {
-        let before = workspace::revision(id, run.lanes(), cancel).map_err(|e| e.to_string())?;
+        let before = workspace::revision(id, run.lanes(), cancel)?;
         let results = workspace::checks(run.lanes(), cancel, checks);
-        let after = workspace::revision(id, run.lanes(), cancel).map_err(|e| e.to_string())?;
+        let after = workspace::revision(id, run.lanes(), cancel)?;
         return Ok(Work::Checked(results, (before == after).then_some(after)));
     }
     Ok(Work::Dispatch)

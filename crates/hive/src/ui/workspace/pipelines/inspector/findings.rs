@@ -80,11 +80,11 @@ fn findings_summary(target: &str, rounds: u8, code: bool) -> String {
     let rounds = count(usize::from(rounds), "round", "rounds");
     if code {
         return format!(
-            "The reviewer checks the full change once. Each round sends blocking findings to {target} for a fix, then the reviewer checks only those fixes. Hive asks you if any remain after {rounds}. Later stages won’t restart this review."
+            "The reviewer checks the full change once. Each round sends blocking findings to {target} for a fix, then the reviewer checks only those fixes. Hive asks you if any remain after {rounds}. Repairs for other stages don’t restart this review; changes you ask for do."
         );
     }
     format!(
-        "Blocker and major findings go back to {target} to be fixed. If they remain after {rounds}, Hive asks you. Minor findings wait for you at acceptance."
+        "Blocker and major findings go back to {target} to be fixed, then the reviewer checks what changed. If they remain after {rounds}, Hive asks you. Minor findings wait for you at acceptance."
     )
 }
 
@@ -97,11 +97,11 @@ mod tests {
     fn findings_summary_names_the_target_and_the_round_limit() {
         assert_eq!(
             findings_summary("the lanes they affect", 3, false),
-            "Blocker and major findings go back to the lanes they affect to be fixed. If they remain after 3 rounds, Hive asks you. Minor findings wait for you at acceptance."
+            "Blocker and major findings go back to the lanes they affect to be fixed, then the reviewer checks what changed. If they remain after 3 rounds, Hive asks you. Minor findings wait for you at acceptance."
         );
         assert_eq!(
             findings_summary("Web", 1, false),
-            "Blocker and major findings go back to Web to be fixed. If they remain after 1 round, Hive asks you. Minor findings wait for you at acceptance."
+            "Blocker and major findings go back to Web to be fixed, then the reviewer checks what changed. If they remain after 1 round, Hive asks you. Minor findings wait for you at acceptance."
         );
     }
 
@@ -112,6 +112,6 @@ mod tests {
         assert!(summary.contains("to Web for a fix"));
         assert!(summary.contains("checks only those fixes"));
         assert!(summary.contains("after 1 round."));
-        assert!(summary.contains("won’t restart this review"));
+        assert!(summary.contains("changes you ask for do"));
     }
 }

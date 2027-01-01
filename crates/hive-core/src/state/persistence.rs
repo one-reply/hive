@@ -254,7 +254,7 @@ impl State {
 /// Retain independent runs and templates when a sibling checkpoint cannot be recovered.
 fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::Library {
     use crate::pipeline::{
-        CATALOG_VERSION, Library, Prompt, Run, Template, link_stock_prompts,
+        CATALOG_VERSION, Library, Prompt, Run, Template, group_starter_reviews, link_stock_prompts,
         refresh_stock_instructions, stock_prompts,
     };
     use std::collections::HashSet;
@@ -387,6 +387,9 @@ fn pipelines(value: Option<Value>, lost: &mut Vec<String>) -> crate::pipeline::L
     }
     if catalog_version < 9 {
         library.refresh_developer_text();
+    }
+    if catalog_version < 11 {
+        group_starter_reviews(&mut library.templates);
     }
     library.sync_prompts();
     library
@@ -656,6 +659,9 @@ mod tests {
             template
                 .reviews
                 .retain(|s| s.review_role != ReviewRole::Code);
+            for review in &mut template.reviews {
+                review.with_previous = false;
+            }
             template.reviews[0].review_role = ReviewRole::Unspecified;
         }
         let mut custom = Template {
@@ -705,6 +711,7 @@ mod tests {
         for i in [0, 2] {
             assert_eq!(upgraded.templates[i].reviews[0].prompt, Some(15));
             assert_eq!(upgraded.templates[i].qa_index(), 1);
+            assert_eq!(upgraded.templates[i].review_groups().len(), 1);
             assert_eq!(
                 upgraded.templates[i].reviews[1].profile,
                 old.templates[i].reviews[0].profile
@@ -990,7 +997,7 @@ mod tests {
     fn version_two_library_gains_stock_prompts_and_links_only_unedited_stages() {
         use crate::pipeline::{Lane, Library, ReviewKind, Run, Template};
         let stock = Library::default();
-        let mut saved = without_links(Template::default());
+        let mut saved = without_links(Template::in_turn());
         saved.remove_review(0).unwrap();
         saved.development.instruction = "House development rules".into();
         saved.reviews.push(stock.review_step(ReviewKind::Code));
@@ -1019,7 +1026,7 @@ mod tests {
         let loaded = &library.templates[0];
         assert_eq!(loaded.planner, Template::default().planner);
         assert_eq!(loaded.development, saved.development);
-        assert_eq!(loaded.reviews[0], Template::default().reviews[1]);
+        assert_eq!(loaded.reviews[0], Template::in_turn().reviews[1]);
         assert_eq!(loaded.reviews[2], stock.review_step(ReviewKind::Code));
         assert_eq!(library.runs, [run.into()]);
         let reloaded = pipelines(Some(serde_json::to_value(&library).unwrap()), &mut lost);

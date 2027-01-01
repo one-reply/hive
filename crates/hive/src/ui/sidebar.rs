@@ -1,6 +1,6 @@
 //! Projects, their worktrees and expandable session lists.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -82,8 +82,8 @@ pub struct Sidebar {
     collapsed: HashSet<(Host, PathBuf)>,
     /// Keep the tree's place when its closed sidebar leaves the layout.
     scroll: ScrollHandle,
-    /// Cards whose agents strip is unfolded into one row per session.
-    agents_open: HashSet<(Host, PathBuf)>,
+    /// Cards whose session rows the user unfolded (`true`) or folded (`false`) by hand.
+    agents_open: HashMap<(Host, PathBuf), bool>,
     /// Turns the Working indicators of visible agents; idle while none is on screen.
     working: SteppedSpinner,
     _observers: Vec<Subscription>,
@@ -125,7 +125,7 @@ impl Sidebar {
             store,
             collapsed,
             scroll: ScrollHandle::new(),
-            agents_open: HashSet::new(),
+            agents_open: HashMap::new(),
             working: SteppedSpinner::new(cx),
             _observers: observers,
         }

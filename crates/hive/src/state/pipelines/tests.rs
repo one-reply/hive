@@ -1,4 +1,7 @@
 use super::{Pipelines, Preview, PreviewKey, Store, check_branches};
+
+mod checkouts;
+
 use gpui_kit as gpui;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use hive_core::state::ProjectRef;
@@ -567,7 +570,8 @@ fn retry_repeats_the_acceptance_check_only_when_that_check_is_what_failed(cx: &m
         let runtime = p.runtime_mut(42);
         runtime.generation = 7;
         runtime.accept_job = Some(7);
-        p.finish_acceptance(42, 7, Err("fatal: not a git repository".into()), cx);
+        let failure = super::runtime::Failure::Acceptance("fatal: not a git repository".into());
+        p.finish_acceptance(42, 7, Err(failure), cx);
         assert_eq!(p.error(42), Some("fatal: not a git repository"));
         p.retry(42, cx).unwrap();
         assert!(p.accepting(42));
@@ -1080,9 +1084,7 @@ fn reviewing_together(
     pipelines.update(cx, |p, cx| {
         p.store.update(cx, |s, cx| {
             let saved = Arc::make_mut(&mut s.state.pipelines.runs[0]);
-            let mut recipe = saved.template().clone();
-            recipe.join_review(1, 0, true).unwrap();
-            recipe.join_review(2, 1, true).unwrap();
+            let recipe = saved.template().clone();
             let lanes = saved.lanes().to_vec();
             let mut run = Run::new(42, saved.owner().into(), "Task".into(), recipe, lanes).unwrap();
             let planner = run.pending()[0];

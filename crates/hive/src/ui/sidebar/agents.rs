@@ -85,9 +85,10 @@ impl Sidebar {
         let attention =
             flash(&arrivals).map(|(status, left)| (agent_status::color(status, cx), left));
         let open = !live.is_empty()
-            && self
-                .agents_open
-                .contains(&(target.host.clone(), target.path.to_path_buf()));
+            && self.agents_unfolded(
+                &(target.host.clone(), target.path.to_path_buf()),
+                live.len(),
+            );
         let height = if open {
             SESSION_ROW_HEIGHT * live.len() as f32
         } else {
@@ -153,11 +154,9 @@ impl Sidebar {
         }
     }
 
-    fn toggle_agents(&mut self, path: &(Host, PathBuf), cx: &mut Context<Self>) {
-        if !self.agents_open.remove(path) {
-            self.agents_open.insert(path.clone());
-        }
-        cx.notify();
+    /// Several agents show their rows by default; the user's own choice for the card wins.
+    fn agents_unfolded(&self, path: &(Host, PathBuf), count: usize) -> bool {
+        self.agents_open.get(path).copied().unwrap_or(count > 1)
     }
 
     fn render_strip(
@@ -176,6 +175,7 @@ impl Sidebar {
         let muted = cx.theme().muted_foreground;
         let status = agent_status::foremost(sessions.iter().map(AgentSession::display_status));
         let path_buf = path.clone();
+        let open = self.agents_unfolded(path, sessions.len());
         h_flex()
             .id(strip_id.clone())
             .h(STRIP_HEIGHT)
@@ -214,7 +214,8 @@ impl Sidebar {
                 strip.on_click(cx.listener(move |this, _, _, cx| {
                     // Inactive strips let the card select its worktree instead.
                     cx.stop_propagation();
-                    this.toggle_agents(&path_buf, cx);
+                    this.agents_open.insert(path_buf.clone(), !open);
+                    cx.notify();
                 }))
             })
     }

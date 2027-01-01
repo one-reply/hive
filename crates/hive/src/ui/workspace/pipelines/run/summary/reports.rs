@@ -291,7 +291,7 @@ fn render_completed_criteria(run: &Run, criteria: &[Criterion<'_>], cx: &App) ->
     ));
     let mut cards = v_flex().gap_1p5();
     for criterion in criteria {
-        let proof = Proof::of(&criterion.source, criterion.resolved);
+        let proof = Proof::of(&criterion.source, run.is_test());
         cards = cards.child(
             super::acceptance::criterion_card(
                 criterion.line,

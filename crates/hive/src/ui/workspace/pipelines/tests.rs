@@ -75,12 +75,19 @@ fn save_workflow_is_bound_only_in_the_recipe_editor(cx: &mut TestAppContext) {
     });
 }
 
+/// The starter recipe with each review on a row of its own, for tests that arrange the rows.
+pub(super) fn reviews_in_turn() -> Template {
+    let mut recipe = Template::default();
+    for review in &mut recipe.reviews {
+        review.with_previous = false;
+    }
+    recipe
+}
+
 #[test]
 fn the_phase_names_every_review_still_at_work() {
     // Code review, QA and Security & performance, all three together.
-    let mut recipe = Template::default();
-    recipe.join_review(1, 0, true).unwrap();
-    recipe.join_review(2, 1, true).unwrap();
+    let recipe = Template::default();
     let lane = Lane {
         name: "Web".into(),
         project: "/unused-pipeline-test-project".into(),

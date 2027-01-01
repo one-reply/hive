@@ -1,7 +1,11 @@
 //! One task's immutable recipe, gate decisions and outstanding stage attempts.
+use super::review_scope::Scope;
 use super::*;
 use crate::agent::launch::ResumeSession;
 use std::fmt::Write;
+
+/// Which changes a review's first look covers.
+const FULL_REVIEW_RANGE: &str = "Inspect the participating worktrees together. A lane's changes are everything after its base commit: `git diff <base commit>` shows committed and uncommitted edits together, `git status` lists new files.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,7 +24,7 @@ pub enum Phase {
     /// One read-only reviewer sees every repository.
     Review(usize),
     /// Mandatory commands. The index names the review to continue when they pass.
-    /// A failing command uses the required QA stage's repair budget.
+    /// A failing command goes back for repair as often as the required QA stage allows.
     Commands(usize),
     /// Automatic repair budget exhausted.
     Decision(usize),
@@ -144,6 +148,19 @@ pub struct Run {
     pub(super) outstanding: Vec<Ticket>,
     pub(super) last_attempt: u64,
     pub(super) rounds: Vec<u8>,
+    /// Automatic repairs of red required checks, counted apart from the reviews' rounds.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) check_rounds: u8,
+    /// The trees each review had in front of it when it last reported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) seen_trees: Vec<(usize, Vec<String>)>,
+    /// Attempts that rechecked a single criterion, with its lane and line.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) rechecks: Vec<(u64, usize, String)>,
+    /// The last attempt before the user brought changes no review has seen: a code review
+    /// that reported up to it looks at the new ones instead of staying complete.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) reopened_at: u64,
     #[serde(default)]
     pub(super) dismissed: Vec<(usize, Finding)>,
     /// Non-blocking findings of the current QA pass, with the review that reported each.
@@ -162,6 +179,10 @@ pub struct Run {
     /// starting a new one. A retried attempt gets a new ticket and so starts fresh.
     #[serde(default)]
     pub(super) continuations: Vec<(Ticket, ResumeSession)>,
+}
+
+fn is_zero<T: Default + PartialEq>(count: &T) -> bool {
+    *count == T::default()
 }
 
 impl Run {
@@ -255,6 +276,10 @@ impl Run {
             outstanding: vec![],
             last_attempt: 0,
             rounds: vec![0; reviews],
+            check_rounds: 0,
+            seen_trees: vec![],
+            rechecks: vec![],
+            reopened_at: 0,
             dismissed: vec![],
             notes: vec![],
             skipped: vec![],
@@ -349,15 +374,31 @@ impl Run {
         self.rounds.get(review).copied().unwrap_or_default()
     }
 
-    /// Repair rounds the run went through. Reviews that run together share a round, so a
-    /// group counts once, by the review that asked most often; when its reviews asked in
-    /// different passes this is short of the true number.
+    /// Number of automatic repairs red required checks already had.
+    pub fn check_cycles(&self) -> u8 {
+        self.check_rounds
+    }
+
+    /// Automatic repairs already spent on what the decision about `review` is open for: red
+    /// checks stop the run before any review has looked, and count their own.
+    pub fn spent_repairs(&self, review: usize) -> u8 {
+        if self.findings.is_empty() && self.commands.iter().any(CommandResult::failed) {
+            self.check_rounds
+        } else {
+            self.cycles(review)
+        }
+    }
+
+    /// Repair rounds the run went through, for red checks and for reviews. Reviews that run
+    /// together share a round, so a group counts once, by the review that asked most often;
+    /// when its reviews asked in different passes this is short of the true number.
     pub fn repair_rounds(&self) -> usize {
         let groups = self.template.review_groups().into_iter();
-        groups
+        let reviews: usize = groups
             .map(|group| group.map(|review| usize::from(self.cycles(review))).max())
             .map(Option::unwrap_or_default)
-            .sum()
+            .sum();
+        reviews + usize::from(self.check_rounds)
     }
 
     /// Prompt for an invocation, including the current plan and cross-repository context.
@@ -386,12 +427,15 @@ impl Run {
         }
         let scope = match self.ticket_phase(ticket) {
             Phase::Review(review) => self.review_scope(review),
-            _ => code_review::Scope::Full,
+            _ => Scope::Full,
         };
         let mut prompt = match &scope {
-            code_review::Scope::Complete => return Err(Error::InactiveAttempt),
-            code_review::Scope::Full => step.instruction.clone(),
-            code_review::Scope::Verify(_) => {
+            Scope::Complete => return Err(Error::InactiveAttempt),
+            Scope::Full => step.instruction.clone(),
+            Scope::Update { .. } => {
+                format!("{}\n{}", review_scope::UPDATE_PREAMBLE, step.instruction)
+            }
+            Scope::Verify(_) => {
                 let mut prompt = String::from(
                     "Verify only the fixes listed below. Keep all worktrees read-only. Do not start a new review.",
                 );
@@ -438,8 +482,10 @@ impl Run {
                 lane.criteria
             );
         }
-        if let code_review::Scope::Verify(open) = scope {
-            return self.verification_prompt(prompt, &open);
+        if let Scope::Verify(open) = &scope
+            && let Phase::Review(review) = self.ticket_phase(ticket)
+        {
+            return self.verification_prompt(prompt, review, open);
         }
         let handoff = self.handoff(ticket);
         if !reviewing && !handoff.is_empty() {
@@ -449,7 +495,10 @@ impl Run {
             self.write_developer_constraints(&mut prompt);
         }
         if let Phase::Review(review) = self.ticket_phase(ticket) {
-            self.write_review_context(review, &mut prompt);
+            self.write_review_context(review, &scope, &mut prompt);
+            if matches!(scope, Scope::Full) {
+                let _ = write!(prompt, "\n{FULL_REVIEW_RANGE}");
+            }
         }
         let contract = match self.phase {
             Phase::Planning if self.template.shared_contract => {
@@ -460,7 +509,7 @@ impl Run {
             }
             Phase::Development => super::handoff::DEVELOPED_CONTRACT,
             Phase::Review(_) => {
-                r#"Inspect the participating worktrees together. A lane's changes are everything after its base commit: `git diff <base commit>` shows committed and uncommitted edits together, `git status` lists new files. Report {"kind":"review","summary":"evidence","evidence":[{"lane":0,"criterion":"exact approved line","evidence":"specific test or observation","test":"optional exact passing test name from Hive output"}],"findings":[{"lane":0,"severity":"major","description":"issue, reproduction and expected behavior"}]}. Severity is "blocker" (breaks an acceptance criterion, the build or the tests, or loses data), "major" (a defect to fix before merging) or "minor" (an improvement that should not hold the change back). Blocker and major findings return the work to development; minor ones are shown to the user. List only criteria you actually confirmed. Unverified criteria have no evidence entry. Use an empty findings list to pass."#
+                r#"Report {"kind":"review","summary":"evidence","evidence":[{"lane":0,"criterion":"exact approved line","evidence":"specific test or observation","test":"optional exact passing test name from Hive output"}],"findings":[{"lane":0,"severity":"major","description":"issue, reproduction and expected behavior"}]}. Severity is "blocker" (breaks an acceptance criterion, the build or the tests, or loses data), "major" (a defect to fix before merging) or "minor" (an improvement that should not hold the change back). Blocker and major findings return the work to development; minor ones are shown to the user. List only criteria you actually confirmed. Unverified criteria have no evidence entry. Use an empty findings list to pass."#
             }
             _ => return Err(Error::WrongStage("This gate has no agent")),
         };
@@ -477,7 +526,7 @@ impl Run {
             let _ = writeln!(prompt, "\nHandoff:\n{handoff}");
         }
         if let Phase::Review(review) = self.ticket_phase(ticket) {
-            self.write_review_context(review, &mut prompt);
+            self.write_review_context(review, &Scope::Full, &mut prompt);
             self.write_round_so_far(&mut prompt);
         }
         let _ = writeln!(prompt, "\n{}", self.test_contract(ticket)?);
@@ -519,7 +568,8 @@ impl Run {
             || self.lanes.is_empty()
             || !self.kind_is_consistent()
             || [self.review_trees(), self.feedback_trees()]
-                .iter()
+                .into_iter()
+                .chain(self.seen_trees.iter().map(|(_, trees)| trees.as_slice()))
                 .any(|trees| {
                     !trees.is_empty()
                         && (trees.len() != self.lanes.len()
@@ -539,6 +589,10 @@ impl Run {
                 .notes
                 .iter()
                 .any(|(review, f)| *review >= self.rounds.len() || f.lane >= self.lanes.len())
+            || self
+                .seen_trees
+                .iter()
+                .any(|(review, _)| *review >= self.rounds.len())
             // Only a review with a condition can be left out; anything else would be a
             // review that silently never ran.
             || self

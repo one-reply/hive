@@ -144,20 +144,36 @@ impl RunView {
             cx,
         ));
         if let Some(error) = pipelines.read(cx).error(self.id).map(str::to_owned) {
+            let restore = pipelines
+                .read(cx)
+                .lost_worktree(self.id)
+                .then(|| self.restore_button(pipelines.read(cx).is_restoring(self.id), w, cx));
             top = top.child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        Icon::new(Lucide::CircleAlert)
-                            .size_4()
-                            .text_color(cx.theme().warning),
+                        // A path in the reason is long: it wraps beside the icon.
+                        h_flex()
+                            .max_w_full()
+                            .min_w_0()
+                            .items_start()
+                            .gap_2()
+                            .child(
+                                Icon::new(Lucide::CircleAlert)
+                                    .flex_none()
+                                    .size_4()
+                                    .mt_0p5()
+                                    .text_color(cx.theme().warning),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .child(SelectableText::new("pipeline-failure", error)),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .child(SelectableText::new("pipeline-failure", error)),
-                    )
+                    .children(restore)
                     .child(button(
                         "retry-run",
                         if run.pending_launch().is_some() {
@@ -173,6 +189,31 @@ impl RunView {
             );
         }
         top
+    }
+
+    fn restore_button(
+        &self,
+        restoring: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = ElementId::from("restore-worktrees");
+        let hover = Hover::new(id.clone(), w, cx);
+        Button::new(id)
+            .cursor_pointer()
+            .small()
+            .icon(Lucide::FolderGit2)
+            .label("Restore worktree")
+            .tooltip("Put the worktree back on its branch with the files of the last review")
+            .loading(restoring)
+            .on_click(cx.listener(|view, _, _, cx| {
+                AppState::get(cx)
+                    .pipelines
+                    .clone()
+                    .update(cx, |p, cx| p.restore_worktrees(view.id, cx));
+            }))
+            .smooth_hover(ButtonLook::Primary, &hover, cx)
+            .into_any_element()
     }
 
     /// What the run works on: the repositories it changes, or the repositories a test run's

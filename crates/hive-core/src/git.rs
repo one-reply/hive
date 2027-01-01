@@ -84,6 +84,9 @@ pub enum GitError {
     /// A malformed response or an operation that cannot safely proceed.
     #[error("{0}")]
     Invalid(String),
+    /// A checkout Hive made for a run is gone or holds another branch.
+    #[error("{0}")]
+    LostCheckout(String),
     /// A bounded read exceeded the preview budget.
     #[error("Git output exceeds the {0} byte preview limit. Open this change in the terminal.")]
     TooLarge(usize),
@@ -117,6 +120,7 @@ impl GitError {
             Self::Failed { .. } => "failed",
             Self::Interrupted { .. } => "interrupted",
             Self::Invalid(_) => "invalid",
+            Self::LostCheckout(_) => "lost_checkout",
             Self::TooLarge(_) => "too_large",
             Self::PushAfterCommit { .. } => "push_after_commit",
             Self::SyncAfterCommit { .. } => "sync_after_commit",
@@ -145,6 +149,7 @@ impl GitError {
         match self {
             GitError::Spawn { .. }
             | GitError::Invalid(_)
+            | GitError::LostCheckout(_)
             | GitError::TooLarge(_)
             | GitError::Interrupted { .. } => "",
             GitError::Failed { stderr, .. } => stderr,

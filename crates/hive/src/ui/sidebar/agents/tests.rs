@@ -60,7 +60,7 @@ fn inactive_strip_selects_card_then_active_strip_only_toggles_agents(cx: &mut Te
         store: store.clone(),
         collapsed: HashSet::new(),
         scroll: Default::default(),
-        agents_open: HashSet::new(),
+        agents_open: Default::default(),
         working: crate::ui::stepped_spinner::SteppedSpinner::new(cx),
         _observers: vec![
             cx.observe(&store, |_, _, _| {}),
@@ -88,12 +88,24 @@ fn inactive_strip_selects_card_then_active_strip_only_toggles_agents(cx: &mut Te
             assert_eq!(
                 sidebar
                     .read(cx)
-                    .agents_open
-                    .contains(&(Host::Local, "/project".into())),
+                    .agents_unfolded(&(Host::Local, "/project".into()), 0),
                 expected_open
             );
         });
     }
+    let path = (Host::Local, "/project".into());
+    sidebar.update(cx, |sidebar, _| {
+        assert!(
+            !sidebar.agents_unfolded(&path, 2),
+            "a fold by hand outlives the default"
+        );
+        sidebar.agents_open.clear();
+        assert!(!sidebar.agents_unfolded(&path, 1));
+        assert!(
+            sidebar.agents_unfolded(&path, 2),
+            "several agents show by default"
+        );
+    });
 }
 
 #[test]

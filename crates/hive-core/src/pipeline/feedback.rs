@@ -57,6 +57,7 @@ impl Run {
         self.history.push(self.feedback.clone());
         self.record_review_decision(ReviewOutcome::ChangesRequested);
         self.review_brief.clone_from(&self.feedback);
+        self.reopened_at = self.last_attempt;
         self.briefs = vec![(lane, self.feedback.clone())];
         self.develop([lane]);
         self.continue_conversations();
@@ -113,6 +114,7 @@ impl Run {
             }
         }
         self.review_brief.clone_from(&self.feedback);
+        self.reopened_at = self.last_attempt;
         self.briefs.clear();
         let active: Vec<_> = self
             .lanes

@@ -31,7 +31,7 @@ mod templates;
 mod testing;
 mod watch;
 
-pub(crate) use delivery::Delivery;
+pub(crate) use delivery::{Delivery, PublishStep};
 pub(crate) use images::save_task_image;
 pub(crate) use overview::{Entry, Group, ListedRun, Overview};
 pub(crate) use previews::{Failure, Preview, PreviewKey, RepositoryPreview};

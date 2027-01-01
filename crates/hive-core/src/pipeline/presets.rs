@@ -61,7 +61,7 @@ impl Library {
 
 impl Template {
     fn feature(code: Step) -> Self {
-        Self {
+        let mut template = Self {
             kind: RecipeKind::Change,
             name: "Feature delivery".into(),
             shared_contract: false,
@@ -77,7 +77,28 @@ impl Template {
                 name: "Development".into(),
                 ..Default::default()
             }],
+        };
+        template.run_reviews_together();
+        template
+    }
+
+    /// Puts every review on one row: they only read, so they can look at the same change at
+    /// once and send all their findings back as one repair.
+    fn run_reviews_together(&mut self) {
+        for review in self.reviews.iter_mut().skip(1) {
+            review.with_previous = true;
         }
+    }
+
+    /// The starter recipe with each review on a row of its own, so a test can follow one at a
+    /// time.
+    #[cfg(test)]
+    pub(crate) fn in_turn() -> Self {
+        let mut template = Self::default();
+        for review in &mut template.reviews {
+            review.with_previous = false;
+        }
+        template
     }
 
     /// Starter recipes for a full feature, a targeted fix, an API/client change or a test of
@@ -153,6 +174,29 @@ impl Template {
     }
 }
 
+/// Runs the reviews of saved starter recipes together where they still stand one after another
+/// in the starter order. A recipe the user renamed or rearranged stays as it is.
+#[cfg(any(test, feature = "desktop"))]
+pub(crate) fn group_starter_reviews(templates: &mut [Template]) {
+    let starter = Template::default();
+    for template in templates {
+        let named = ["Feature delivery", "Cross-repository"]
+            .iter()
+            .any(|name| template.name.eq_ignore_ascii_case(name));
+        let in_starter_order = template.reviews.len() == starter.reviews.len()
+            && template
+                .reviews
+                .iter()
+                .zip(&starter.reviews)
+                .all(|(saved, starter)| {
+                    saved.name.eq_ignore_ascii_case(&starter.name) && !saved.with_previous
+                });
+        if named && in_starter_order {
+            template.run_reviews_together();
+        }
+    }
+}
+
 /// Gives saved starter recipes the current stock instructions wherever the user kept the
 /// retired default, leaving edited stages, renamed recipes and run snapshots untouched.
 #[cfg(any(test, feature = "desktop"))]
@@ -185,7 +229,7 @@ mod tests {
 
     /// Feature delivery as a catalog-version-1 file holds it: retired texts, no links.
     fn retired_feature_delivery() -> Template {
-        let mut template = unlinked(Template::default());
+        let mut template = unlinked(Template::in_turn());
         template.reviews.remove(0);
         template.reviews[0].review_role = super::super::ReviewRole::Unspecified;
         template.planner.instruction = RETIRED[0].1.into();
@@ -227,7 +271,31 @@ mod tests {
             ..Library::default()
         };
         library.upgrade_code_review();
+        group_starter_reviews(&mut library.templates);
         assert_eq!(library.templates[0], Template::default());
+    }
+
+    #[test]
+    fn only_a_starter_recipe_in_its_original_order_gets_its_reviews_run_together() {
+        let mut sequential = Template::in_turn();
+        // Another CLI or limit is no reason to keep waiting for each review in turn.
+        sequential.reviews[1].limit = 2;
+        let mut reordered = sequential.clone();
+        reordered.reviews.swap(0, 2);
+        let mut renamed = sequential.clone();
+        renamed.name = "My delivery".into();
+        let mut partly = sequential.clone();
+        partly.reviews[1].with_previous = true;
+        let mut templates = [
+            sequential,
+            reordered.clone(),
+            renamed.clone(),
+            partly.clone(),
+        ];
+        group_starter_reviews(&mut templates);
+        assert_eq!(templates[0].review_groups().len(), 1);
+        assert_eq!(templates[0].reviews[1].limit, 2);
+        assert_eq!(templates[1..], [reordered, renamed, partly]);
     }
 
     #[test]

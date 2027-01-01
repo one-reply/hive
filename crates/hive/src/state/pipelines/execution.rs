@@ -90,12 +90,12 @@ impl Pipelines {
             // A reporting agent may still have children writing while its PTY shuts down.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             if closing.iter().any(|pty| !pty.wait_until(deadline)) {
-                return Err(
+                return Err(Failure::Step(
                     "A previous pipeline session is still closing. Retry when it has stopped."
                         .into(),
-                );
+                ));
             }
-            execution::advance(&run, &cancel, &checks)
+            execution::advance(&run, &cancel, &checks).map_err(Failure::from)
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -126,7 +126,10 @@ impl Pipelines {
                         Ok(())
                     }
                     _ if !current => return,
-                    Err(error) => Err(error),
+                    Err(failure) => {
+                        p.stop_for(id, failure, cx);
+                        return;
+                    }
                     Ok(Work::Regression(result)) => {
                         let applied = p.edit(id, cx, |run| Ok(run.record_regression(result)?));
                         p.announce_gate(id, phase, cx);
@@ -175,6 +178,71 @@ impl Pipelines {
                 reason: Waiting::Failed(reason),
             });
             cx.notify();
+        }
+    }
+
+    /// Whether the run stopped over a worktree that [`Pipelines::restore_worktrees`] may bring
+    /// back.
+    pub(crate) fn lost_worktree(&self, id: u64) -> bool {
+        self.runtime(id)
+            .is_some_and(|runtime| matches!(runtime.error, Some(Failure::Checkout(_))))
+    }
+
+    pub(crate) fn is_restoring(&self, id: u64) -> bool {
+        self.runtime(id)
+            .is_some_and(|runtime| runtime.restoring.is_some())
+    }
+
+    /// Puts the run's worktrees back on their branches with the files Hive has a copy of,
+    /// then repeats the step that stopped. What cannot be restored is said and left as it is.
+    pub(crate) fn restore_worktrees(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.lost_worktree(id) || self.is_restoring(id) {
+            return;
+        }
+        let Ok(run) = self.run_snapshot(id, cx).cloned() else {
+            return;
+        };
+        let job = self.next_job();
+        let cancel = Arc::new(Cancellation::default());
+        let runtime = self.runtime_mut(id);
+        runtime.restoring = Some(job);
+        if let Some(previous) = runtime.worker.replace(cancel.clone()) {
+            previous.cancel();
+        }
+        let work = cx.background_executor().spawn(async move {
+            hive_core::pipeline::workspace::restore(&run, &cancel).map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let restored = work.await;
+            let _ = this.update(cx, |p, cx| p.finish_restore(id, job, restored, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn finish_restore(
+        &mut self,
+        id: u64,
+        job: u64,
+        restored: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        // The run was deleted or cancelled, or the user has retried meanwhile.
+        let Some(runtime) = self.runtime.get_mut(&id) else {
+            return;
+        };
+        if runtime.restoring != Some(job) {
+            return;
+        }
+        runtime.restoring = None;
+        runtime.worker = None;
+        cx.notify();
+        if self.stopped || !self.lost_worktree(id) {
+            return;
+        }
+        match restored.and_then(|()| self.retry(id, cx)) {
+            Ok(()) => self.reload_review(id, cx),
+            Err(error) => self.stop_for(id, Failure::Checkout(error), cx),
         }
     }
 

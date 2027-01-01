@@ -1,6 +1,7 @@
 //! What one stage tells the next beyond the task itself: the repair instructions a review or
 //! a red check sends back, and what a reviewer should not have to rediscover.
 use super::gate::RepairNotes;
+use super::review_scope::Scope;
 use super::transitions::check_excerpt;
 use super::{Phase, Report, ReviewRole, Run, Ticket};
 use crate::agent::launch::ResumeSession;
@@ -131,12 +132,17 @@ impl Run {
         (record.join("\n"), briefs)
     }
 
-    /// Appends what a reviewer starts with: the checks Hive already ran on these changes and
-    /// the findings the user accepted.
-    pub(super) fn write_review_context(&self, review: usize, prompt: &mut String) {
+    /// Appends what a reviewer starts with: what the last repair was asked for, what changed
+    /// since the review's own last look, the checks Hive already ran on these changes and the
+    /// findings the user accepted.
+    pub(super) fn write_review_context(&self, review: usize, scope: &Scope, prompt: &mut String) {
         if !self.review_brief.is_empty() {
             let _ = writeln!(prompt, "Previous review request:\n{}", self.review_brief);
-            self.write_repair_diff(prompt);
+        }
+        if let Scope::Update { seen, open } = scope {
+            self.write_review_update(review, seen, open, prompt);
+        } else if !self.review_brief.is_empty() {
+            self.write_tree_diff(&self.feedback_trees, prompt);
         }
         if let Some((lane, line)) = &self.qa_focus {
             let _ = writeln!(
@@ -191,14 +197,12 @@ impl Run {
         }
     }
 
-    pub(super) fn write_repair_diff(&self, prompt: &mut String) {
-        for (lane, (old, new)) in self
-            .feedback_trees
-            .iter()
-            .zip(&self.review_trees)
-            .enumerate()
-        {
-            let _ = writeln!(prompt, "Lane {lane} repaired changes: git diff {old} {new}");
+    /// One command per lane whose files differ between `from` and the trees under review.
+    pub(super) fn write_tree_diff(&self, from: &[String], prompt: &mut String) {
+        for (lane, (old, new)) in from.iter().zip(&self.review_trees).enumerate() {
+            if old != new {
+                let _ = writeln!(prompt, "Lane {lane} repaired changes: git diff {old} {new}");
+            }
         }
     }
 

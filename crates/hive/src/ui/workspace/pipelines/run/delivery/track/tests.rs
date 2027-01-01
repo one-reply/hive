@@ -97,7 +97,7 @@ fn delivery_track_maps_commit_push_pr_and_warnings() {
             None
         ),
         DeliveryTrack::Steps {
-            commit: (StepState::Active, "Commit in worktree"),
+            commit: (StepState::Active, "Ready to commit"),
             push: (StepState::Pending, "Push branch"),
             request: (StepState::Pending, "Open PR"),
         }
@@ -111,7 +111,15 @@ fn delivery_track_maps_commit_push_pr_and_warnings() {
         ),
         DeliveryTrack::Steps {
             commit: (StepState::Done, "Committed"),
-            push: (StepState::Active, "Push branch"),
+            push: (StepState::Active, "Ready to push"),
+            request: (StepState::Pending, "Open PR"),
+        }
+    );
+    assert_eq!(
+        DeliveryTrack::of(Some(&Delivery::Publishing), None),
+        DeliveryTrack::Steps {
+            commit: (StepState::Active, "Committing and pushing…"),
+            push: (StepState::Pending, "Push branch"),
             request: (StepState::Pending, "Open PR"),
         }
     );

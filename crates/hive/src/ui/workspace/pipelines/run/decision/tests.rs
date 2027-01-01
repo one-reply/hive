@@ -81,10 +81,12 @@ fn the_summary_names_what_is_open_and_the_rounds_spent() {
     );
     assert!(summary(Some(&qa), 1, 1, 3).contains("1 open finding and 1 failed check after"));
     qa.limit = 1;
-    assert!(
-        summary(Some(&qa), 0, 2, 1)
-            .contains("still has 2 failed checks after 1 of 1 automatic repair")
+    // Checks fail before QA has looked, so the sentence is not about QA.
+    assert_eq!(
+        summary(Some(&qa), 0, 2, 1),
+        "2 required checks still fail after 1 of 1 automatic repair. Decide what happens next."
     );
+    assert!(summary(Some(&qa), 0, 1, 1).starts_with("A required check still fails after"));
     // A gate read from a damaged state file still makes a sentence.
     assert_eq!(
         summary(None, 0, 0, 0),

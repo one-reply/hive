@@ -120,7 +120,7 @@ fn project_names_expand_on_selection_and_toggle_when_active(cx: &mut TestAppCont
             (Host::Local, "/beta".into()),
         ]),
         scroll: Default::default(),
-        agents_open: HashSet::new(),
+        agents_open: Default::default(),
         working: crate::ui::stepped_spinner::SteppedSpinner::new(cx),
         _observers: vec![
             cx.observe(&projects, |_, _, cx| cx.notify()),
@@ -336,7 +336,7 @@ fn active_project_line_highlights_selected_project_and_all_its_worktrees(cx: &mu
         store: store.clone(),
         collapsed: HashSet::new(),
         scroll: Default::default(),
-        agents_open: HashSet::new(),
+        agents_open: Default::default(),
         working: crate::ui::stepped_spinner::SteppedSpinner::new(cx),
         _observers: vec![cx.observe(&projects, |_, _, cx| cx.notify())],
     });

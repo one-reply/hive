@@ -7,8 +7,8 @@ use super::*;
 enum Standing {
     /// Proven by a test Hive ran or by the user's own observation.
     Verified,
-    /// The user accepted the risk without proof.
-    Excepted,
+    /// Closed on someone's word: a reviewer's assessment or a risk the user accepted.
+    Vouched,
     /// Waits for the user's decision.
     Open,
 }
@@ -17,7 +17,7 @@ impl Standing {
     fn color(self, cx: &App) -> Hsla {
         match self {
             Self::Verified => cx.theme().success,
-            Self::Excepted => cx.theme().info,
+            Self::Vouched => cx.theme().info,
             Self::Open => cx.theme().warning,
         }
     }
@@ -53,14 +53,14 @@ impl<'a> From<&EvidenceSource<'a>> for Proof<'a> {
                 Some(note.as_str()),
             ),
             EvidenceSource::User(CriterionDecision::Exception(note)) => (
-                Standing::Excepted,
+                Standing::Vouched,
                 Lucide::ShieldAlert,
                 "Accepted exception",
                 None,
                 (!note.trim().is_empty()).then_some(note.as_str()),
             ),
             EvidenceSource::Reviewer(role, note) => (
-                Standing::Open,
+                Standing::Vouched,
                 Lucide::ScanEye,
                 "Reviewer assessment",
                 Some(role),
@@ -85,15 +85,15 @@ impl<'a> From<&EvidenceSource<'a>> for Proof<'a> {
 }
 
 impl<'a> Proof<'a> {
-    /// The proof of a criterion `resolved` says is settled or not. A tester's observation
-    /// settles a test run's scenario: there it reads as seen, not as an assessment.
+    /// The proof as a run shows it. In a `test` run the observation is what the run is for: a
+    /// tester's claim reads as seen, not as an assessment.
     pub(in crate::ui::workspace::pipelines::run) fn of(
         source: &EvidenceSource<'a>,
-        resolved: bool,
+        test: bool,
     ) -> Self {
         let proof = Self::from(source);
         match source {
-            EvidenceSource::Reviewer(..) if resolved => Self {
+            EvidenceSource::Reviewer(..) if test => Self {
                 standing: Standing::Verified,
                 icon: Lucide::Eye,
                 label: "Tester observed",
@@ -188,7 +188,7 @@ mod tests {
     use hive_core::pipeline::{CriterionDecision, EvidenceSource};
 
     #[test]
-    fn only_a_test_or_the_users_own_decision_takes_a_criterion_off_the_open_list() {
+    fn only_a_criterion_nobody_vouches_for_is_open_and_only_a_proven_one_is_verified() {
         let standing = |source: EvidenceSource| Proof::from(&source).standing;
         let manual = CriterionDecision::Manual("Clicked through it".into());
         let exception = CriterionDecision::Exception("Out of scope".into());
@@ -196,17 +196,17 @@ mod tests {
         assert_eq!(standing(EvidenceSource::User(&manual)), Standing::Verified);
         assert_eq!(
             standing(EvidenceSource::User(&exception)),
-            Standing::Excepted
+            Standing::Vouched
         );
         assert_eq!(
             standing(EvidenceSource::Reviewer("QA", "Read the code")),
-            Standing::Open
+            Standing::Vouched
         );
         assert_eq!(standing(EvidenceSource::Missing), Standing::Open);
     }
 
     #[test]
-    fn a_testers_observation_reads_as_seen_only_where_it_settles_the_scenario() {
+    fn a_testers_observation_reads_as_seen_only_in_a_test_run() {
         let claim = EvidenceSource::Reviewer("Testing", "Saw the receipt");
         let seen = Proof::of(&claim, true);
         assert_eq!(
