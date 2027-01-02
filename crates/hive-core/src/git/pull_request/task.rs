@@ -13,7 +13,7 @@ use std::path::Path;
 /// Longest title and description, in characters, taken into a task.
 const TITLE_LIMIT: usize = 300;
 const BODY_LIMIT: usize = 20_000;
-const CUT_NOTE: &str = "\n\n[Description cut by Hive]";
+const CUT_NOTE: &str = "\n\n[Cut by Hive]";
 /// Longest worktree name suggested from an issue's title, in characters.
 const NAME_LIMIT: usize = 40;
 
@@ -262,7 +262,7 @@ fn check_server(host: &Host, cwd: &Path, link: &Link) -> Result<(), Error> {
     )))
 }
 
-fn server(repository: &str) -> &str {
+pub(super) fn server(repository: &str) -> &str {
     repository.split('/').next().unwrap_or_default()
 }
 
@@ -346,7 +346,7 @@ fn is_object_id(id: &str) -> bool {
 
 /// The first `limit` characters of `text` as the user will read it: no control characters and
 /// none of the invisible ones that hide words or reorder them.
-fn plain(text: &str, limit: usize) -> String {
+pub(super) fn plain(text: &str, limit: usize) -> String {
     let text = text.replace("\r\n", "\n");
     let mut shown = text
         .chars()

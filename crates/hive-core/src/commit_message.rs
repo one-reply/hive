@@ -1,7 +1,10 @@
-//! One-shot commit messages from a captured index; independent of interactive agent sessions.
+//! One-shot commit messages from a captured index, and request descriptions from a branch;
+//! independent of interactive agent sessions.
 
 pub mod cli;
 mod prompt;
+mod request;
+pub use request::describe_request;
 
 use crate::{agent::AgentKind, git, host::Host, llm};
 use serde::{Deserialize, Serialize};
@@ -173,8 +176,8 @@ pub enum Error {
     /// Invalid recipe or incomplete/changed repository context.
     #[error("{0}")]
     Invalid(&'static str),
-    /// Git could not capture the index.
-    #[error("Could not read staged changes: {0}")]
+    /// Git could not capture the index or the branch.
+    #[error("Could not read the changes: {0}")]
     Git(#[from] git::GitError),
     /// API or Keychain failure.
     #[error(transparent)]
@@ -239,17 +242,28 @@ pub fn generate(
 ) -> Result<String, Error> {
     let context = git::commit_context::Context::read(host, cwd)?;
     let prompt = prompt::render(recipe.prompt(), &context, previous)?;
+    let output = run(recipe, &prompt, cancelled)?;
+    if !context.is_current(host, cwd)? {
+        return Err(Error::Invalid(
+            "Staged changes or HEAD changed during generation. Generate the message again.",
+        ));
+    }
+    Ok(output)
+}
+
+/// Asks the selected generator once and checks what it wrote.
+fn run(recipe: &Recipe, prompt: &str, cancelled: &cli::Cancellation) -> Result<String, Error> {
     if cancelled.is_cancelled() {
         return Err(Error::Invalid("Generation cancelled."));
     }
     let output = match recipe.generator() {
         Some(Generator::Cli { agent, arguments }) => {
-            cli::generate(*agent, arguments, &prompt, cancelled)?
+            cli::generate(*agent, arguments, prompt, cancelled)?
         }
         Some(Generator::Api {
             provider,
             model: Some(model),
-        }) if !model.trim().is_empty() => llm::generate(*provider, model, &prompt)?,
+        }) if !model.trim().is_empty() => llm::generate(*provider, model, prompt)?,
         _ => {
             return Err(Error::Invalid(
                 "Select a generator and model in Git settings.",
@@ -259,11 +273,6 @@ pub fn generate(
     let output = message(output)?;
     if cancelled.is_cancelled() {
         return Err(Error::Invalid("Generation cancelled."));
-    }
-    if !context.is_current(host, cwd)? {
-        return Err(Error::Invalid(
-            "Staged changes or HEAD changed during generation. Generate the message again.",
-        ));
     }
     Ok(output)
 }

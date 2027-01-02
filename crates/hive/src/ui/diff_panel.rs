@@ -31,6 +31,7 @@ use hive_core::settings::FileIcons;
 
 mod blocks;
 mod comments;
+pub(crate) use comments::open_request_feedback;
 mod image_diff;
 mod toolbar;
 mod viewport;

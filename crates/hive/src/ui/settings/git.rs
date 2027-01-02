@@ -42,7 +42,8 @@ const HOSTING: Item = Item::new(
 );
 const COMMIT_MESSAGE: Item = Item::new(
     "Commit message",
-    "Generate a commit message from staged changes.",
+    "Generate a commit message from staged changes. The same generator writes pull request \
+     descriptions from a branch's commits.",
 )
 .keywords(&["generator", "prompt"]);
 const BACKGROUND_FETCH: Item = Item::new(

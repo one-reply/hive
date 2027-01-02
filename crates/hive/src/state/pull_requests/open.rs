@@ -1,5 +1,5 @@
 //! Opening a request for the branch a worktree has checked out, once the user asks for it.
-use super::{Key, PullRequests};
+use super::{Feedback, Key, PullRequests};
 use crate::state::git::Git;
 use gpui_kit::*;
 use hive_core::git::{
@@ -8,11 +8,18 @@ use hive_core::git::{
 };
 use hive_core::projects::Target;
 
-/// What became of a request the user asked for.
+/// What became of something the user asked of a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PullRequestEvent {
     /// `branch` has a request at `url`: created now, or the one it already had.
     Opened { branch: String, url: String },
+    /// The prompt that hands `kind` of the request of `target` to an agent; `None` when
+    /// nothing of it waits for work.
+    Feedback {
+        target: Target,
+        kind: Feedback,
+        result: Result<Option<String>, String>,
+    },
 }
 
 impl EventEmitter<PullRequestEvent> for PullRequests {}
@@ -25,7 +32,7 @@ pub(super) struct Opened {
     url: String,
 }
 
-fn key(target: &Target) -> Key {
+pub(super) fn key(target: &Target) -> Key {
     (target.host.clone(), target.path.clone())
 }
 
@@ -77,10 +84,12 @@ fn creation_failure(error: &pull_request::Error) -> String {
 }
 
 impl PullRequests {
-    /// A later checkout at the same path must not inherit the removed worktree's drafts.
+    /// A later checkout at the same path must not inherit the removed worktree's drafts, nor
+    /// what is still being read for it.
     pub(crate) fn forget(&mut self, target: &Target) {
         let deleted = key(target);
         self.drafts.retain(|(worktree, _), _| *worktree != deleted);
+        self.feedback.remove(&deleted);
     }
 
     pub(crate) fn is_opening(&self, target: &Target) -> bool {
@@ -211,4 +220,4 @@ impl PullRequests {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

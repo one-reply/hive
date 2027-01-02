@@ -214,8 +214,8 @@ impl GitPanel {
             cx.subscribe_in(
                 &pull_requests,
                 window,
-                |_, _, event: &PullRequestEvent, window, cx| {
-                    pull_request::announce(event, window, cx)
+                |this, _, event: &PullRequestEvent, window, cx| {
+                    pull_request::announce(event, &this.git, window, cx)
                 },
             ),
             cx.subscribe(&message, |this, input, event, cx| {

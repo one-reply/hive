@@ -1,20 +1,19 @@
-//! Fits a staged diff into a prompt budget by dropping whole file patches, never part of one.
+//! Fits a diff into a prompt budget by dropping whole file patches, never part of one.
 use std::borrow::Cow;
 
 const FILE_HEADER: &str = "diff --git ";
 // Labels only state facts: prompts treat the patch as untrusted data and ignore instructions in it.
-const SUMMARY: &str =
-    "The staged patch exceeds the prompt size limit. Diffstat of all staged changes:";
+const SUMMARY: &str = "The patch exceeds the prompt size limit. Diffstat of all changes:";
 const OMITTED: &str = "Patches omitted for size:";
 const INCLUDED: &str = "Remaining patches:";
 
-/// The staged diff and its diffstat. The patch is absent when Git printed more than Hive reads.
-pub(super) struct StagedPatch {
+/// A diff and its diffstat. The patch is absent when Git printed more than Hive reads.
+pub(super) struct BoundedPatch {
     stat: String,
     patch: Option<String>,
 }
 
-impl StagedPatch {
+impl BoundedPatch {
     /// Splits `git diff --stat --patch` output: the diffstat, a blank line, then the file patches.
     pub(super) fn from_stat_and_patch(mut output: String) -> Self {
         let start = if output.starts_with(FILE_HEADER) {
@@ -48,10 +47,15 @@ impl StagedPatch {
             Some(patch) if patch.len() <= budget => Cow::Borrowed(patch),
             Some(patch) => Cow::Owned(self.summarized(&files(patch), budget)),
             None => {
-                tracing::info!("commit prompt carries only the diffstat of an unread staged patch");
+                tracing::info!("prompt carries only the diffstat of an unread patch");
                 Cow::Owned(self.overview())
             }
         }
+    }
+
+    /// Whether the compared sides have the same content.
+    pub(super) fn is_empty(&self) -> bool {
+        self.stat.is_empty() && self.patch.as_deref().is_none_or(str::is_empty)
     }
 
     fn overview(&self) -> String {
@@ -64,7 +68,7 @@ impl StagedPatch {
         tracing::info!(
             files = files.len(),
             omitted = files.len() - kept,
-            "commit prompt omits staged patches that exceed its budget"
+            "prompt omits file patches that exceed its budget"
         );
         let mut output = self.overview();
         if kept < files.len() {
@@ -153,7 +157,7 @@ mod tests {
 
     #[test]
     fn captured_output_splits_into_diffstat_and_one_patch_per_file() {
-        let staged = StagedPatch::from_stat_and_patch(CAPTURED.into());
+        let staged = BoundedPatch::from_stat_and_patch(CAPTURED.into());
         assert!(staged.stat.starts_with(" binary "));
         assert!(
             staged
@@ -181,7 +185,7 @@ mod tests {
 
     #[test]
     fn patch_within_the_budget_is_returned_unchanged() {
-        let staged = StagedPatch::from_stat_and_patch(CAPTURED.into());
+        let staged = BoundedPatch::from_stat_and_patch(CAPTURED.into());
         let patch = staged.patch.clone().unwrap();
         assert_eq!(staged.within(patch.len()), patch);
         assert!(matches!(staged.within(usize::MAX), Cow::Borrowed(_)));
@@ -191,7 +195,7 @@ mod tests {
     fn oversized_file_is_named_and_smaller_patches_stay_complete() {
         let (small, large, other) = (file("small", 2), file("large", 400), file("other", 3));
         let staged =
-            StagedPatch::from_stat_and_patch(format!(" stat line\n\n{small}{large}{other}"));
+            BoundedPatch::from_stat_and_patch(format!(" stat line\n\n{small}{large}{other}"));
         let budget = large.len();
         let output = staged.within(budget);
         assert!(output.len() <= budget);
@@ -206,7 +210,7 @@ mod tests {
     #[test]
     fn more_small_files_are_kept_instead_of_one_larger_file() {
         let patches = [file("b", 150), file("a", 40), file("c", 41)];
-        let staged = StagedPatch::from_stat_and_patch(format!(" stat\n\n{}", patches.concat()));
+        let staged = BoundedPatch::from_stat_and_patch(format!(" stat\n\n{}", patches.concat()));
         // Exactly enough for the largest file alone, which the two smaller ones use instead.
         let budget = staged.frame_len() + patches[0].len() + 2 * "a/a b/a\n".len();
         assert!(patches.concat().len() > budget);
@@ -218,7 +222,7 @@ mod tests {
 
     #[test]
     fn budget_without_room_for_any_patch_lists_every_file_as_omitted() {
-        let staged = StagedPatch::from_stat_and_patch(CAPTURED.into());
+        let staged = BoundedPatch::from_stat_and_patch(CAPTURED.into());
         let labels: usize = files(staged.patch.as_deref().unwrap())
             .iter()
             .map(|file| label(file).len() + 1)
@@ -235,7 +239,7 @@ mod tests {
 
     #[test]
     fn unread_patch_yields_only_the_diffstat() {
-        let staged = StagedPatch::from_stat(" huge | 9 +++\n 1 file changed\n".into());
+        let staged = BoundedPatch::from_stat(" huge | 9 +++\n 1 file changed\n".into());
         assert_eq!(
             staged.within(usize::MAX),
             format!("{SUMMARY}\n huge | 9 +++\n 1 file changed\n")
@@ -244,17 +248,17 @@ mod tests {
 
     #[test]
     fn diffstat_larger_than_the_budget_is_left_for_the_caller_to_reject() {
-        let staged = StagedPatch::from_stat_and_patch(CAPTURED.into());
+        let staged = BoundedPatch::from_stat_and_patch(CAPTURED.into());
         assert!(staged.within(10).len() > 10);
     }
 
     #[test]
     fn empty_and_headerless_output_do_not_panic() {
         assert_eq!(
-            StagedPatch::from_stat_and_patch(String::new()).within(0),
+            BoundedPatch::from_stat_and_patch(String::new()).within(0),
             ""
         );
-        let staged = StagedPatch::from_stat_and_patch(" stat only\n".into());
+        let staged = BoundedPatch::from_stat_and_patch(" stat only\n".into());
         assert_eq!(staged.within(usize::MAX), "");
         assert_eq!(files("no header"), ["no header"]);
         assert_eq!(fitting(&["no header"], 0), [false]);

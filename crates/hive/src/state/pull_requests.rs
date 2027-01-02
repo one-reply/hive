@@ -18,7 +18,9 @@ const RECHECK: Duration = Duration::from_secs(60);
 /// The longest pause between reads of a worktree whose reads keep failing.
 const FAILURE_RECHECK_CAP: Duration = Duration::from_secs(30 * 60);
 
+mod feedback;
 mod open;
+pub(crate) use feedback::Feedback;
 pub(crate) use open::PullRequestEvent;
 
 /// A worktree, as this entity keys what it knows about its request.
@@ -114,6 +116,8 @@ pub(crate) struct PullRequests {
     drafts: HashMap<(Key, String), Draft>,
     /// One task per worktree while its request is being opened.
     requests: HashMap<Key, Task<()>>,
+    /// One task per worktree while its request's checks or comments are being read.
+    feedback: HashMap<Key, Task<()>>,
 }
 impl PullRequests {
     /// Polls only while the main window is active, like `Git`: nobody sees the cards
@@ -264,6 +268,7 @@ impl PullRequests {
             retry: HashSet::new(),
             drafts: HashMap::new(),
             requests: HashMap::new(),
+            feedback: HashMap::new(),
         }
     }
     fn card_changed(&self, key: &Key, head: &str, status: &Status) -> bool {
@@ -395,6 +400,7 @@ mod tests {
             retry: Default::default(),
             drafts: Default::default(),
             requests: Default::default(),
+            feedback: Default::default(),
         });
         state.update(cx, |state, cx| {
             state.refresh(Provider::GitHub, cx);

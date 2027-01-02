@@ -28,6 +28,7 @@ fn missing_local_tools_notify_once_for_due_cards_and_leave_remote_and_fresh_card
         retry: Default::default(),
         drafts: Default::default(),
         requests: Default::default(),
+        feedback: Default::default(),
     });
     let now = Instant::now();
     let mut attempted = HashMap::from([

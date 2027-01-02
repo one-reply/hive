@@ -1,8 +1,9 @@
 use super::*;
-use crate::state::pull_requests::{Status, can_connect};
+use crate::state::pull_requests::{Feedback, Status, can_connect};
 use crate::ui::entrance::entering;
 use gpui_kit::component::Disableable as _;
 use hive_core::git::pull_request::{Provider, PullRequest};
+use hive_core::projects::Target;
 pub(super) const HEIGHT: Pixels = px(24.);
 /// gpui-component's disabled button text: the muted color at this strength.
 const DISABLED_TEXT_OPACITY: f32 = 0.5;
@@ -29,7 +30,7 @@ fn request_labels(provider: Provider) -> RequestLabels {
 /// Only an actual request gets a second line. Selection changes the controls,
 /// never the height of this card or the position of the next project.
 pub(super) fn branch(
-    host: &Host,
+    project: &Project,
     worktree: &Worktree,
     selected: bool,
     color: Hsla,
@@ -40,11 +41,10 @@ pub(super) fn branch(
         // Detached heads are never polled.
         return (branch_icon(color), None);
     }
-    let status =
-        AppState::get(cx)
-            .pull_requests
-            .read(cx)
-            .status(host, &worktree.path, &worktree.head);
+    let host = &project.host;
+    let requests = AppState::get(cx).pull_requests.read(cx);
+    let status = requests.status(host, &worktree.path, &worktree.head);
+    let reading = requests.is_reading_feedback(host, &worktree.path);
     let detail = match status {
         Some(Status::Ready(snapshot)) => {
             BranchDetail::ready(snapshot.provider(), snapshot.request().cloned())
@@ -55,7 +55,12 @@ pub(super) fn branch(
         },
         None => BranchDetail::Info("Loading PR/MR…"),
     };
-    let (icon, row) = detail.render(selected, color, host, &worktree.path, window, cx);
+    let target = Target {
+        host: host.clone(),
+        project: project.path.clone(),
+        path: worktree.path.clone(),
+    };
+    let (icon, row) = detail.render(selected, color, &target, reading, window, cx);
     let shown = entering(row_slot(host, &worktree.path), row.is_some(), window, cx);
     (icon, row.map(|row| row.opacity(shown)))
 }
@@ -90,11 +95,12 @@ impl BranchDetail {
         &self,
         selected: bool,
         color: Hsla,
-        host: &Host,
-        path: &Path,
+        target: &Target,
+        reading: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> (AnyElement, Option<Div>) {
+        let (host, path) = (&target.host, target.path.as_path());
         let branch = branch_icon(color);
         let warning = || Icon::new(Lucide::CircleAlert).text_color(cx.theme().warning);
         let (icon, hint): (_, SharedString) = match self {
@@ -108,6 +114,9 @@ impl BranchDetail {
                     window,
                     cx,
                 );
+                let row = row.when(selected && pr.is_open(), |row| {
+                    row.children(feedback_menu(pr, target, reading))
+                });
                 return (branch, Some(row));
             }
             _ if !selected => return (branch, None),
@@ -230,6 +239,7 @@ fn request_row(
                     }
                 })
                 .smooth_hover(ButtonLook::Ghost, &hover, cx)
+                .flex_none()
                 .debug_selector(|| "pr-request".into()),
         )
         .child(
@@ -246,8 +256,58 @@ fn request_row(
                     }
                 })
                 .smooth_hover(ButtonLook::Ghost, &check_hover, cx)
+                // In a narrow sidebar this text gives way, not the button after it.
+                .overflow_hidden()
                 .debug_selector(|| "pr-checks".into()),
         )
+}
+
+/// What an agent can take over from an open request. The text is read on demand and shown for
+/// editing; nothing reaches an agent from here.
+fn feedback_menu(pr: &PullRequest, target: &Target, reading: bool) -> Option<impl IntoElement> {
+    let url = pr.web_url()?.to_owned();
+    let (target, failing) = (target.clone(), pr.has_failed_checks());
+    let menu = Button::new("pr-feedback")
+        .cursor_pointer()
+        .ghost()
+        .xsmall()
+        .icon(Lucide::Bot)
+        .loading(reading)
+        .accessibility_label("Hand to an agent")
+        .tooltip("Hand to an agent")
+        .dropdown_menu(move |menu, _, _| {
+            let item = |label: &'static str, icon, kind| {
+                let (target, url) = (target.clone(), url.clone());
+                PopupMenuItem::new(label)
+                    .icon(icon)
+                    .on_click(move |_, _, cx| {
+                        let requests = AppState::get(cx).pull_requests.clone();
+                        let (target, url) = (target.clone(), url.clone());
+                        requests.update(cx, |requests, cx| {
+                            requests.read_feedback(target, url, kind, cx)
+                        });
+                    })
+            };
+            menu.item(
+                item(
+                    "Fix Failing Checks…",
+                    Lucide::Wrench,
+                    Feedback::FailingChecks,
+                )
+                .disabled(!failing),
+            )
+            .item(item(
+                "Address Review Comments…",
+                Lucide::MessageSquareText,
+                Feedback::ReviewComments,
+            ))
+        });
+    Some(
+        div()
+            .flex_none()
+            .debug_selector(|| "pr-feedback".into())
+            .child(menu),
+    )
 }
 
 /// Text in the box of an extra-small button, so it stays in place when the card is
@@ -262,7 +322,7 @@ mod tests {
     use gpui_kit as gpui;
     use gpui_kit::prelude::*;
     use gpui_kit::{Context, Modifiers, Render, TestAppContext, Window, div, px};
-    use hive_core::host::Host;
+    use hive_core::{host::Host, projects::Target};
     use std::path::Path;
 
     #[test]
@@ -309,6 +369,7 @@ mod tests {
     /// A worktree card that, like the sidebar's, selects itself on a click.
     struct Card {
         detail: BranchDetail,
+        width: gpui::Pixels,
         selected: bool,
         selections: usize,
     }
@@ -318,14 +379,18 @@ mod tests {
             let (icon, row) = self.detail.render(
                 self.selected,
                 gpui::white(),
-                &Host::Local,
-                Path::new("/project"),
+                &Target {
+                    host: Host::Local,
+                    project: "/project".into(),
+                    path: "/project".into(),
+                },
+                false,
                 window,
                 cx,
             );
             let card = gpui::component::v_flex()
                 .id("card")
-                .w(px(300.))
+                .w(self.width)
                 .debug_selector(|| "worktree".into())
                 .child(
                     gpui::component::h_flex().h(super::CARD_HEIGHT).child(
@@ -351,6 +416,7 @@ mod tests {
     fn only_a_real_request_takes_a_second_line_on_selection(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (card, cx) = cx.add_window_view(|_, _| Card {
+            width: px(300.),
             detail: BranchDetail::Info("Loading PR/MR…"),
             selected: false,
             selections: 0,
@@ -389,6 +455,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn only_an_open_request_on_the_selected_card_is_handed_to_an_agent(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let request = |state: &str| {
+            let request = serde_json::json!({"number": 121, "url": REQUEST_URL, "state": state});
+            serde_json::from_value::<PullRequest>(request).unwrap()
+        };
+        let (card, cx) = cx.add_window_view(|_, _| Card {
+            width: px(300.),
+            detail: BranchDetail::Info("Loading PR/MR…"),
+            selected: false,
+            selections: 0,
+        });
+        for (state, selected, offered) in [
+            ("OPEN", true, true),
+            ("opened", true, true),
+            ("OPEN", false, false),
+            ("MERGED", true, false),
+            ("CLOSED", true, false),
+        ] {
+            card.update(cx, |card, cx| {
+                card.detail = BranchDetail::ready(Provider::GitHub, Some(request(state)));
+                card.selected = selected;
+                cx.notify();
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            let shown = cx.debug_bounds("pr-feedback").is_some();
+            assert_eq!(shown, offered, "{state}, selected: {selected}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_narrow_card_still_shows_the_whole_agent_button(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let request = serde_json::json!({
+            "number": 15249,
+            "url": REQUEST_URL,
+            "state": "OPEN",
+            "statusCheckRollup": [{"status": "IN_PROGRESS"}],
+        });
+        let request = serde_json::from_value::<PullRequest>(request).unwrap();
+        let (_, cx) = cx.add_window_view(|_, _| Card {
+            // What the narrowest sidebar leaves for the row.
+            width: px(130.),
+            detail: BranchDetail::ready(Provider::GitHub, Some(request)),
+            selected: true,
+            selections: 0,
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let [card, number, checks, button] = ["worktree", "pr-request", "pr-checks", "pr-feedback"]
+            .map(|name| cx.debug_bounds(name).unwrap());
+        assert!(button.right() <= card.right(), "{button:?} in {card:?}");
+        assert!(number.right() <= checks.left() && checks.right() <= button.left());
+    }
+
+    #[gpui::test]
     fn request_links_open_only_once_their_card_is_selected(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let request: PullRequest = serde_json::from_value(serde_json::json!({
@@ -399,6 +520,7 @@ mod tests {
         }))
         .unwrap();
         let (card, cx) = cx.add_window_view(|_, _| Card {
+            width: px(300.),
             detail: BranchDetail::ready(Provider::GitHub, Some(request)),
             selected: false,
             selections: 0,

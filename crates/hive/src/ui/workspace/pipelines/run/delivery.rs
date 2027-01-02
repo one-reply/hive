@@ -421,6 +421,8 @@ impl RunView {
         crate::ui::pull_request_dialog::open(
             pull_request_hint(&lane.branch),
             &draft,
+            // The run has written it already.
+            None,
             w,
             cx,
             move |draft, _, cx| {

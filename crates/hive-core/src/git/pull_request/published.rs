@@ -133,7 +133,7 @@ pub fn read_link(host: &Host, cwd: &Path, url: &str) -> Result<PullRequest, Erro
 }
 
 /// The hosting service, CLI repository selector and request number a saved web address names.
-fn request_address(url: &str) -> Option<(Provider, &str, &str)> {
+pub(super) fn request_address(url: &str) -> Option<(Provider, &str, &str)> {
     let address = web_url(url)?.strip_prefix("https://")?;
     let (provider, (repository, number)) = match address.rsplit_once("/-/merge_requests/") {
         Some(parts) => (Provider::GitLab, parts),

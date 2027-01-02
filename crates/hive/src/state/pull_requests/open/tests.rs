@@ -7,7 +7,9 @@ use hive_core::{host::Host, projects::Target, state::StateError};
 use std::sync::{Arc, Mutex};
 
 /// Source control and the request state over a project list that never touches the disk.
-fn states(cx: &mut TestAppContext) -> (Entity<Git>, Entity<PullRequests>) {
+pub(in crate::state::pull_requests) fn states(
+    cx: &mut TestAppContext,
+) -> (Entity<Git>, Entity<PullRequests>) {
     let store = cx.new(|cx| {
         Store::new(
             Err(StateError::Io {
@@ -25,7 +27,7 @@ fn states(cx: &mut TestAppContext) -> (Entity<Git>, Entity<PullRequests>) {
     (git, requests)
 }
 
-fn worktree(path: &str) -> Target {
+pub(in crate::state::pull_requests) fn worktree(path: &str) -> Target {
     Target {
         host: Host::Local,
         project: path.into(),
@@ -65,7 +67,7 @@ fn hosting(
 }
 
 /// The events `requests` emits from now on.
-fn events(
+pub(in crate::state::pull_requests) fn events(
     requests: &Entity<PullRequests>,
     cx: &mut TestAppContext,
 ) -> Arc<Mutex<Vec<PullRequestEvent>>> {

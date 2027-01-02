@@ -200,7 +200,7 @@ fn hostile_text_is_bounded_and_keeps_nothing_hidden() {
     .unwrap();
     assert_eq!(source.title, "Fixit now");
     assert!(source.body.starts_with("a\nb[31m\tc 👩\u{200D}💻\n"));
-    assert!(source.body.ends_with("[Description cut by Hive]"));
+    assert!(source.body.ends_with("[Cut by Hive]"));
     assert!(source.body.chars().count() <= BODY_LIMIT + CUT_NOTE.chars().count());
 }
 

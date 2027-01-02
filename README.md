@@ -76,6 +76,8 @@ Compare branches, browse commit history, or resolve conflicts by choosing either
 
 For GitHub PRs, GitLab MRs, and CI status, connect your hosting account in **Settings → Git**. Hive uses your `gh` or `glab` sign-in. **Install & Connect** can install a verified CLI on your Mac and open the provider's browser sign-in. Self-managed GitLab browser sign-in requires an OAuth Application ID for that server. SSH projects use the CLI and credentials on the remote host.
 
+On the selected card of an open request, the agent button offers **Fix Failing Checks** and **Address Review Comments**. Hive reads the ends of the failing job logs or the unresolved threads and shows them for editing. It then pastes the text into a running agent, or starts your default one. You press Enter. The sparkle button in **Create pull request** writes the description from the branch's commit messages and patch, which Hive sends to the generator selected in **Settings → Git**.
+
 ## Run a pipeline
 
 Open **Pipelines** from the status bar and choose a recipe. A recipe sets the agents, prompts, models, and review stages for a run. On the canvas, use a stage’s **⋯** menu to add a development lane or duplicate a review. Reviews can run in parallel or only when particular paths change.

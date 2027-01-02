@@ -1,0 +1,11 @@
+[
+ {
+  "id": 19426582632,
+  "status": "failed",
+  "stage": "test",
+  "name": "tests:integration",
+  "allow_failure": false,
+  "web_url": "https://gitlab.com/gitlab-org/cli/-/jobs/19426582632",
+  "failure_reason": "script_failure"
+ }
+]

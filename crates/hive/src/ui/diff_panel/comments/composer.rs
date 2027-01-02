@@ -59,7 +59,7 @@ impl DiffPanel {
                 .rows(NOTE_ROWS)
                 .placeholder("What should the agent change?")
         });
-        let picker = cx.new(|cx| Picker::new(&request.target, agents, window, cx));
+        let picker = cx.new(|cx| Picker::new(&request.target, agents, None, window, cx));
         let focus = input.focus_handle(cx);
         let subscriptions = vec![
             cx.observe(&picker, |_, _, cx| cx.notify()),

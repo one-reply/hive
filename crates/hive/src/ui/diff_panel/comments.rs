@@ -2,7 +2,7 @@
 //! other destination through the clipboard. Nothing submits input to a CLI.
 use super::*;
 use crate::{
-    state::agents::Agents,
+    state::{agents::Agents, git::GitEvent},
     ui::{
         copied::Copied,
         dialog::{field, initial_focus},
@@ -19,6 +19,7 @@ use gpui_kit::component::{
     select::Select,
 };
 use hive_core::{
+    agent::AgentKind,
     git::review_notes::{self, Note},
     projects::Target,
     settings::FileIcons,
@@ -55,9 +56,11 @@ impl DraftPrompt {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum SendOutcome {
     Sent(Option<EntityId>),
+    /// Nothing runs in the worktree: this agent is started with the text as its draft.
+    Start(AgentKind, String),
     Empty,
     Blocked,
 }
@@ -67,19 +70,60 @@ impl DiffPanel {
         let target = self.review.read(cx).request.target.clone();
         let icon_mode = self.store.read(cx).state.settings.files.icons;
         let agents = AppState::get(cx).agents.clone();
-        open_review_dialog(target, self.git.clone(), agents, icon_mode, window, cx);
+        let origin = Origin::Notes(icon_mode);
+        open_review_dialog(target, self.git.clone(), agents, origin, window, cx);
     }
+}
+
+/// Where the text of the dialog comes from, which is also what Reset returns it to.
+enum Origin {
+    /// The notes left on diff lines, listed above the text.
+    Notes(FileIcons),
+    /// What a hosting service holds against the worktree's request.
+    Request {
+        title: SharedString,
+        prompt: String,
+        /// CI ends and reviewers answer long after the agent that did the work was closed, so
+        /// this one is started when none runs.
+        start_with: AgentKind,
+    },
+}
+
+/// Shows `prompt`, read from a hosting service for the request of `target`, for the user to
+/// edit before it is pasted into an agent there. Others wrote most of it, so it never goes to
+/// an agent unseen.
+pub(crate) fn open_request_feedback(
+    target: Target,
+    git: Entity<Git>,
+    title: impl Into<SharedString>,
+    prompt: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = AppState::get(cx);
+    let agents = state.agents.clone();
+    let origin = Origin::Request {
+        title: title.into(),
+        prompt,
+        start_with: state.store.read(cx).state.settings.default_cli_agent(),
+    };
+    open_review_dialog(target, git, agents, origin, window, cx);
 }
 
 fn open_review_dialog(
     target: Target,
     git: Entity<Git>,
     agents: Entity<Agents>,
-    icon_mode: FileIcons,
+    origin: Origin,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let prompt = review_notes::prompt(git.read(cx).notes(&target));
+    let (prompt, start_with) = match &origin {
+        Origin::Notes(_) => (review_notes::prompt(git.read(cx).notes(&target)), None),
+        Origin::Request {
+            prompt, start_with, ..
+        } => (prompt.clone(), Some(*start_with)),
+    };
     let input = cx.new(|cx| {
         TextareaState::new(window, cx)
             .auto_grow(FEEDBACK_MIN_ROWS, FEEDBACK_MAX_ROWS)
@@ -87,7 +131,7 @@ fn open_review_dialog(
             .default_value(prompt.clone())
     });
     let last_generated = Rc::new(RefCell::new(prompt));
-    let picker = cx.new(|cx| Picker::new(&target, agents.clone(), window, cx));
+    let picker = cx.new(|cx| Picker::new(&target, agents.clone(), start_with, window, cx));
     let focus_input = initial_focus(input.focus_handle(cx));
     let subscriptions = (
         window.observe(&git, cx, |_, window, _| window.refresh()),
@@ -99,17 +143,25 @@ fn open_review_dialog(
         focus_input(window, cx);
         let input = input.clone();
         let state = picker.read(cx);
-        let selected = state.select.read(cx).selected_value().is_some();
+        let starts = state.starts().is_some();
+        let pastes = starts || state.select.read(cx).selected_value().is_some();
         let (hint, ok) = state.wording(cx);
-        let recipient = state.field();
+        let recipient = (!starts).then(|| state.field());
         let warning = state.warning(cx);
         let notes = git.read(cx).notes(&target);
-        let generated = review_notes::prompt(notes);
-        let current = input.read(cx).value().to_string();
-        let edited = !notes.is_empty() && current != generated;
-        let has_notes = !notes.is_empty();
+        let (title, generated, notes_shown) = match &origin {
+            Origin::Notes(icon_mode) => (
+                "Review feedback".into(),
+                review_notes::prompt(notes),
+                (!notes.is_empty()).then_some(*icon_mode),
+            ),
+            Origin::Request { title, prompt, .. } => (title.clone(), prompt.clone(), None),
+        };
+        let has_source = notes_shown.is_some() || matches!(origin, Origin::Request { .. });
+        let edited = has_source && input.read(cx).value().as_ref() != generated;
         let confirm = Rc::new({
             let (input, picker, agents) = (input.clone(), picker.clone(), agents.clone());
+            let (git, target) = (git.clone(), target.clone());
             move |window: &mut Window, cx: &mut App| {
                 let text = input.read(cx).value().to_string();
                 match picker.update(cx, |picker, cx| picker.send(text, window, cx)) {
@@ -124,6 +176,12 @@ fn open_review_dialog(
                             });
                         }
                     }
+                    SendOutcome::Start(agent, text) => {
+                        window.close_dialog(cx);
+                        let draft = GitEvent::AgentDraft(target.clone(), agent, text);
+                        let git = git.clone();
+                        window.defer(cx, move |_, cx| git.update(cx, |_, cx| cx.emit(draft)));
+                    }
                     SendOutcome::Empty => {
                         input.focus_handle(cx).focus(window, cx);
                     }
@@ -136,13 +194,13 @@ fn open_review_dialog(
             input,
             last_generated: last_generated.clone(),
         };
-        let notes_section =
-            has_notes.then(|| render_notes_card(&git, &target, &draft, icon_mode, window, cx));
+        let notes_section = notes_shown
+            .map(|icon_mode| render_notes_card(&git, &target, &draft, icon_mode, window, cx));
         let feedback_section =
-            render_feedback_section(&draft, generated, edited, selected, ok, window, cx);
+            render_feedback_section(&draft, generated, edited, pastes, ok, window, cx);
         dialog
             .icon(Icon::new(Lucide::MessageSquareText))
-            .title("Review feedback")
+            .title(title)
             .description(hint)
             .w(WIDTH)
             .max_w(WIDTH)
@@ -160,7 +218,7 @@ fn open_review_dialog(
                     .child(
                         v_flex()
                             .gap_1p5()
-                            .child(field("Send to", recipient, cx))
+                            .children(recipient.map(|select| field("Send to", select, cx)))
                             .children(warning),
                     ),
             )
@@ -216,7 +274,7 @@ fn render_feedback_section(
                                     .xsmall()
                                     .icon(Lucide::RotateCcw)
                                     .label("Reset")
-                                    .tooltip("Restore prompt from the comments above")
+                                    .tooltip("Restore the original text")
                                     .on_click(move |_, window, cx| {
                                         reset_draft.replace(generated.clone(), window, cx);
                                     })
@@ -273,7 +331,11 @@ mod tests {
     use super::{
         Agents, Picker, SendOutcome, TextareaState, open_review_dialog, recipients::Recipient,
     };
-    use crate::state::{git::Git, projects::Projects, store::Store};
+    use crate::state::{
+        git::{Git, GitEvent},
+        projects::Projects,
+        store::Store,
+    };
     use crate::ui::destructive::testing::{is_open, press, window};
     use gpui_kit as gpui;
     use gpui_kit::component::IndexPath;
@@ -308,7 +370,7 @@ mod tests {
                 detail: None,
                 status: AgentStatus::Idle,
             }];
-            let picker = cx.new(|cx| Picker::new(&target, agents, window, cx));
+            let picker = cx.new(|cx| Picker::new(&target, agents, None, window, cx));
             let select = picker.read(cx).select.clone();
             select.update(cx, |select, cx| {
                 select.set_items(SearchableVec::new(items), window, cx);
@@ -360,16 +422,8 @@ mod tests {
         });
     }
 
-    #[gpui::test]
-    fn opening_focuses_the_feedback_and_cmd_enter_submits_from_the_textarea(
-        cx: &mut TestAppContext,
-    ) {
-        let cx = window(cx);
-        let target = Target {
-            host: Host::Local,
-            project: "/fixture".into(),
-            path: "/fixture/worktree".into(),
-        };
+    /// A project list that never touches the disk.
+    fn projects(cx: &mut gpui_kit::VisualTestContext) -> gpui_kit::Entity<Projects> {
         let store = cx.new(|cx| {
             Store::new(
                 Err(StateError::Io {
@@ -381,7 +435,75 @@ mod tests {
                 cx,
             )
         });
-        let projects = cx.new(|cx| Projects::new(&store, cx));
+        cx.new(|cx| Projects::new(&store, cx))
+    }
+
+    #[gpui::test]
+    fn request_feedback_without_a_running_agent_becomes_the_draft_of_a_new_one(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = window(cx);
+        let target = Target {
+            host: Host::Local,
+            project: "/fixture".into(),
+            path: "/fixture/worktree".into(),
+        };
+        let projects = projects(cx);
+        let git = cx.new(|cx| Git::new(projects, cx));
+        let drafts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = drafts.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&git, move |_, event: &GitEvent, _| {
+                if let GitEvent::AgentDraft(target, agent, text) = event {
+                    seen.borrow_mut()
+                        .push((target.clone(), *agent, text.clone()));
+                }
+            })
+            .detach();
+            cx.write_to_clipboard(ClipboardItem::new_string("existing clipboard".into()));
+        });
+        let agents = cx.new(|cx| Agents::new(None, cx));
+        let origin = super::Origin::Request {
+            title: "Fix failing checks".into(),
+            prompt: "the log".into(),
+            start_with: AgentKind::ClaudeCode,
+        };
+        cx.update(|window, cx| {
+            open_review_dialog(target.clone(), git, agents, origin, window, cx);
+        });
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        cx.simulate_input("Look at ");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        press("cmd-enter", cx);
+        cx.run_until_parked();
+        assert!(!is_open(cx));
+        let drafts = drafts.borrow();
+        let [(to, agent, text)] = &drafts[..] else {
+            panic!("one draft expected: {drafts:?}");
+        };
+        assert_eq!((to, *agent), (&target, AgentKind::ClaudeCode));
+        assert!(
+            text.contains("Look at ") && text.contains("the log"),
+            "{text}"
+        );
+        let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clipboard.as_deref(), Some("existing clipboard"));
+    }
+
+    #[gpui::test]
+    fn opening_focuses_the_feedback_and_cmd_enter_submits_from_the_textarea(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = window(cx);
+        let target = Target {
+            host: Host::Local,
+            project: "/fixture".into(),
+            path: "/fixture/worktree".into(),
+        };
+        let projects = projects(cx);
         let git = cx.new(|cx| {
             let mut git = Git::new(projects, cx);
             git.add_note(
@@ -414,7 +536,7 @@ mod tests {
                 target.clone(),
                 git.clone(),
                 agents.clone(),
-                FileIcons::default(),
+                super::Origin::Notes(FileIcons::default()),
                 window,
                 cx,
             );

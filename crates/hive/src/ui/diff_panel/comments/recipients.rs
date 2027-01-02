@@ -134,6 +134,7 @@ pub(super) fn wording(
     recipient: Option<&Recipient>,
     any_running: bool,
     local: bool,
+    starts: Option<AgentKind>,
 ) -> (SharedString, &'static str) {
     match (recipient, local) {
         (Some(recipient), true) => (
@@ -151,6 +152,14 @@ pub(super) fn wording(
             )
             .into(),
             "Copy & go to agent",
+        ),
+        (None, _) if let Some(agent) = starts => (
+            format!(
+                "No agent is running in this worktree, so Hive starts {} and pastes this there. Nothing is submitted.",
+                agent.name()
+            )
+            .into(),
+            "Start agent",
         ),
         (None, _) if any_running => (
             "Copies the feedback to the clipboard without switching panes.".into(),
@@ -267,16 +276,26 @@ mod tests {
             detail: None,
             status: AgentStatus::Idle,
         };
-        let (local_hint, local_ok) = wording(Some(&recipient), true, true);
+        let (local_hint, local_ok) = wording(Some(&recipient), true, true, None);
         assert_eq!(local_ok, "Paste into agent");
         assert!(local_hint.contains("Pastes into Codex"));
 
-        let (ssh_hint, ssh_ok) = wording(Some(&recipient), true, false);
+        let (ssh_hint, ssh_ok) = wording(Some(&recipient), true, false, None);
         assert_eq!(ssh_ok, "Copy & go to agent");
         assert!(ssh_hint.contains("shows Codex"));
 
-        assert_eq!(wording(None, true, true).1, "Copy");
-        assert_eq!(wording(None, false, false).1, "Copy");
-        assert!(wording(None, false, true).0.contains("No agent is running"));
+        assert_eq!(wording(None, true, true, None).1, "Copy");
+        assert_eq!(wording(None, false, false, None).1, "Copy");
+        assert!(
+            wording(None, false, true, None)
+                .0
+                .contains("No agent is running")
+        );
+        let (start_hint, start_ok) = wording(None, false, true, Some(AgentKind::ClaudeCode));
+        assert!(
+            start_hint.contains("starts Claude Code")
+                && start_hint.contains("Nothing is submitted")
+        );
+        assert_eq!(start_ok, "Start agent");
     }
 }

@@ -9,6 +9,8 @@ pub(super) struct Picker {
     agents: Entity<Agents>,
     pub(super) select: Entity<SelectState<SearchableVec<Recipient>>>,
     choices: Vec<Recipient>,
+    /// Agent to start when nothing runs in the worktree; without one the text is copied.
+    start_with: Option<AgentKind>,
     error: Option<ReviewDraftError>,
     _subscriptions: Vec<Subscription>,
 }
@@ -17,6 +19,7 @@ impl Picker {
     pub(super) fn new(
         target: &Target,
         agents: Entity<Agents>,
+        start_with: Option<AgentKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -44,6 +47,8 @@ impl Picker {
             agents,
             select,
             choices,
+            // Hive cannot paste into an agent on another host.
+            start_with: start_with.filter(|_| target.host.is_local()),
             error: None,
             _subscriptions: subscriptions,
         }
@@ -69,6 +74,11 @@ impl Picker {
         });
     }
 
+    /// The agent that would be started for the text, when there is no running one to choose.
+    pub(super) fn starts(&self) -> Option<AgentKind> {
+        self.start_with.filter(|_| self.choices.is_empty())
+    }
+
     pub(super) fn field(&self) -> Select<SearchableVec<Recipient>> {
         Select::new(&self.select)
             .cleanable(true)
@@ -83,6 +93,7 @@ impl Picker {
             recipient,
             !self.choices.is_empty(),
             self.target.host.is_local(),
+            self.starts(),
         )
     }
 
@@ -115,6 +126,9 @@ impl Picker {
             return SendOutcome::Empty;
         }
         let Some((id, kind)) = self.select.read(cx).selected_value().copied() else {
+            if let Some(agent) = self.starts() {
+                return SendOutcome::Start(agent, prompt);
+            }
             cx.write_to_clipboard(ClipboardItem::new_string(prompt));
             return SendOutcome::Sent(None);
         };

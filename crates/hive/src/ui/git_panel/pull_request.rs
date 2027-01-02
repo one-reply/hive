@@ -1,11 +1,13 @@
 //! Opening a pull or merge request for the checked-out branch: the dialog that shows it
-//! first, and the notice once the hosting service has it.
+//! first, and what the user is shown once the hosting service has answered.
 use super::*;
 use crate::state::git::Git;
-use crate::ui::pull_request_dialog;
+use crate::state::pull_requests::Feedback;
+use crate::ui::{diff_panel, pull_request_dialog};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use hive_core::projects::Head;
+use std::rc::Rc;
 
 impl GitPanel {
     /// What is known about the request of the branch `git` has checked out.
@@ -51,6 +53,7 @@ impl GitPanel {
             return;
         };
         let base = request_base(state.base.as_deref(), remote);
+        let remote = remote.clone();
         let push = push_first.then_some(push);
         let hint = request_hint(&branch, push.as_ref());
         let prefill = self
@@ -75,7 +78,8 @@ impl GitPanel {
                     {
                         return;
                     }
-                    pull_request_dialog::open(hint, &draft, window, cx, move |draft, _, cx| {
+                    let describe = describe(&requests, &target, remote);
+                    let submit = move |draft, _: &mut Window, cx: &mut App| {
                         requests.update(cx, |requests, cx| {
                             requests.open(
                                 git.clone(),
@@ -86,7 +90,8 @@ impl GitPanel {
                                 cx,
                             )
                         });
-                    });
+                    };
+                    pull_request_dialog::open(hint, &draft, Some(describe), window, cx, submit);
                 })
                 .ok();
             })
@@ -94,16 +99,83 @@ impl GitPanel {
     }
 }
 
+/// Writes the request's description with the generator selected for commit messages, or opens
+/// its settings while there is none.
+fn describe(
+    requests: &Entity<PullRequests>,
+    target: &Target,
+    remote: String,
+) -> pull_request_dialog::Describe {
+    let (requests, target) = (requests.clone(), target.clone());
+    Rc::new(move |base, cx| {
+        let recipe = &AppState::get(cx)
+            .store
+            .read(cx)
+            .state
+            .settings
+            .commit_message;
+        if !recipe.is_configured() {
+            crate::ui::settings::open_git(cx);
+            return None;
+        }
+        let recipe = recipe.clone();
+        let requests = requests.read(cx);
+        Some(requests.describe(&target, remote.clone(), base, recipe, cx))
+    })
+}
+
+pub(super) fn announce(
+    event: &PullRequestEvent,
+    git: &Entity<Git>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match event {
+        PullRequestEvent::Opened { branch, url } => announce_opened(branch, url, window, cx),
+        PullRequestEvent::Feedback {
+            target,
+            kind,
+            result,
+        } => {
+            let (title, nothing) = feedback_wording(*kind);
+            let notice = match result {
+                Ok(Some(prompt)) => {
+                    let (target, git) = (target.clone(), git.clone());
+                    diff_panel::open_request_feedback(
+                        target,
+                        git,
+                        title,
+                        prompt.clone(),
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                Ok(None) => Notification::info(nothing),
+                Err(error) => Notification::error(error.clone()).title(title),
+            };
+            window.push_notification(notice, cx);
+        }
+    }
+}
+
+/// The dialog's title for `kind`, and what is said when nothing of it waits for work.
+fn feedback_wording(kind: Feedback) -> (&'static str, &'static str) {
+    match kind {
+        Feedback::FailingChecks => ("Fix failing checks", "No check fails any more."),
+        Feedback::ReviewComments => ("Address review comments", "No unresolved review comments."),
+    }
+}
+
 /// Tells the user their request exists and offers to show it.
-pub(super) fn announce(event: &PullRequestEvent, window: &mut Window, cx: &mut App) {
-    let PullRequestEvent::Opened { branch, url } = event;
-    let address: SharedString = url.clone().into();
+fn announce_opened(branch: &str, url: &str, window: &mut Window, cx: &mut App) {
+    let address: SharedString = url.to_owned().into();
     window.push_notification(
         Notification::new()
             .id1::<PullRequests>(address.clone())
             .with_type(NotificationType::Success)
             .title("Pull request opened")
-            .message(branch.clone())
+            .message(branch.to_owned())
             .placement(Anchor::BottomRight)
             .content(move |_, window, cx| {
                 let hover = Hover::new("view-opened-request", window, cx);

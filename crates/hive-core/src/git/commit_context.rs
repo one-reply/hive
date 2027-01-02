@@ -1,14 +1,15 @@
-//! Staged-only context with a content identity, including binary index entries.
-mod staged_patch;
+//! What a text generator is told about changes: the staged ones, with a content identity that
+//! includes binary index entries, or those a branch adds to the one it merges into.
+mod bounded_patch;
 
 use super::{GitError, READ_LIMIT, bytes, status};
 use crate::host::Host;
-use staged_patch::StagedPatch;
+use bounded_patch::BoundedPatch;
 use std::{borrow::Cow, path::Path};
 
-const STAGED_DIFF: [&str; 8] = [
+/// `git diff` as a generator reads it; what is compared follows.
+const DIFF: [&str; 7] = [
     "diff",
-    "--cached",
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
@@ -23,7 +24,7 @@ pub struct Context {
     identity: Identity,
     branch: String,
     files: String,
-    patch: StagedPatch,
+    patch: BoundedPatch,
 }
 
 #[derive(PartialEq, Eq)]
@@ -89,7 +90,7 @@ impl Context {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let patch = staged_patch(host, cwd)?;
+        let patch = patch(host, cwd, &["--cached"])?;
         let context = Self {
             branch: status.branch.unwrap_or_else(|| "detached HEAD".into()),
             identity,
@@ -124,26 +125,70 @@ impl Context {
     }
 }
 
-fn staged_patch(host: &Host, cwd: &Path) -> Result<StagedPatch, GitError> {
-    let mut args = STAGED_DIFF.to_vec();
-    args.push("--patch");
-    match bytes(host, cwd, &args, None, READ_LIMIT, false) {
-        Ok(raw) => Ok(StagedPatch::from_stat_and_patch(utf8(raw)?)),
-        // The diffstat stays small however large the patch is, so it still describes the change.
-        Err(GitError::TooLarge(_)) => Ok(StagedPatch::from_stat(utf8(bytes(
+/// The commits and the combined patch a branch adds to another one.
+pub struct BranchChanges {
+    commits: String,
+    patch: BoundedPatch,
+}
+
+/// Commits named to the generator; the patch covers the rest.
+const COMMITS: &str = "--max-count=50";
+
+impl BranchChanges {
+    /// Blocking: what the commit checked out in `cwd` has beyond `base`, a full ref or a commit.
+    /// Uncommitted changes are not part of it, as they are not part of a request.
+    pub fn read(host: &Host, cwd: &Path, base: &str) -> Result<Self, GitError> {
+        let base = super::branches::resolve(host, cwd, base)?;
+        let commits = bytes(
             host,
             cwd,
-            &STAGED_DIFF,
+            &[
+                "log",
+                "--no-color",
+                "--no-merges",
+                COMMITS,
+                "--format=- %s%+b",
+                &format!("{base}..HEAD"),
+            ],
             None,
             READ_LIMIT,
             false,
-        )?)?)),
+        )?;
+        let patch = patch(host, cwd, &[&format!("{base}...HEAD")])?;
+        if patch.is_empty() {
+            return Err(GitError::Invalid(
+                "This branch adds no changes to the one it merges into.".into(),
+            ));
+        }
+        Ok(Self {
+            commits: String::from_utf8_lossy(&commits).trim().to_owned(),
+            patch,
+        })
+    }
+    /// The branch's commit messages, newest first.
+    pub fn commits(&self) -> &str {
+        &self.commits
+    }
+    /// The combined patch, shortened to `budget` bytes like [`Context::patch_within`].
+    pub fn patch_within(&self, budget: usize) -> Cow<'_, str> {
+        self.patch.within(budget)
+    }
+}
+
+fn patch(host: &Host, cwd: &Path, compared: &[&str]) -> Result<BoundedPatch, GitError> {
+    let read = |with_patch: &[&str]| {
+        let args: Vec<_> = [&DIFF, with_patch, compared].concat();
+        bytes(host, cwd, &args, None, READ_LIMIT, false)
+    };
+    match read(&["--patch"]) {
+        Ok(raw) => Ok(BoundedPatch::from_stat_and_patch(utf8(raw)?)),
+        // The diffstat stays small however large the patch is, so it still describes the change.
+        Err(GitError::TooLarge(_)) => Ok(BoundedPatch::from_stat(utf8(read(&[])?)?)),
         Err(error) => Err(error),
     }
 }
 
 fn utf8(raw: Vec<u8>) -> Result<String, GitError> {
-    String::from_utf8(raw).map_err(|_| {
-        GitError::Invalid("The staged patch is not UTF-8. Generate this message manually.".into())
-    })
+    String::from_utf8(raw)
+        .map_err(|_| GitError::Invalid("The patch is not UTF-8. Write this text manually.".into()))
 }

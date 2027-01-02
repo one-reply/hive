@@ -1,0 +1,24 @@
+2026-12-30T21:44:04.291657Z 01O === [31mFailed[0m
+2026-12-30T21:44:04.291658Z 01O === [31mFAIL[0m: internal/commands/mr/note/draft/publish TestDraftPublish_Integration (0.80s)
+2026-12-30T21:44:04.291659Z 01O     publish_integration_test.go:45: 
+2026-12-30T21:44:04.291660Z 01O         	Error Trace:	/builds/gitlab-org/cli/internal/commands/mr/note/draft/publish/publish_integration_test.go:45
+2026-12-30T21:44:04.291661Z 01O         	Error:      	Received unexpected error:
+2026-12-30T21:44:04.291661Z 01O         	            	POST https://gitlab.com/api/v4/projects/cli-automated-testing%2Ftest/repository/branches: 400 {message: Failed to create branch 'glab-publish-it-1798667037': invalid reference name 'master'}
+2026-12-30T21:44:04.291662Z 01O         	Test:       	TestDraftPublish_Integration
+2026-12-30T21:44:04.291663Z 01O 
+2026-12-30T21:44:04.291663Z 01O DONE 33 tests, 1 failure in 13.289s
+2026-12-30T21:44:04.296420Z 01E make: *** [Makefile:192: integration-test-race] Error 1
+2026-12-30T21:44:05.002567Z 00O section_end:1798667045:step_script[0K
+2026-12-30T21:44:05.003214Z 00O+section_start:1798667045:upload_artifacts_on_failure[0K
+2026-12-30T21:44:05.003219Z 00O+[0K[36;1mUploading artifacts for failed job[0;m[0;m
+2026-12-30T21:44:05.250783Z 01O [32;1mUploading artifacts...[0;m
+2026-12-30T21:44:05.301925Z 01E coverage-integration.txt: found 1 matching artifact files and directories[0;m 
+2026-12-30T21:44:05.989129Z 01E Uploading artifacts as "archive" to coordinator... 201 Created[0;m  correlation_id[0;m=b6d87c9491e544ad8fb8219733bd2c61 id[0;m=19426582632 status[0;m=201 token[0;m=76_XFCD2m
+2026-12-30T21:44:06.042263Z 01O [32;1mUploading artifacts...[0;m
+2026-12-30T21:44:06.093732Z 01E coverage-integration.xml: found 1 matching artifact files and directories[0;m 
+2026-12-30T21:44:06.416003Z 01E Uploading artifacts as "junit" to coordinator... 201 Created[0;m  correlation_id[0;m=32efacfd8d9943d493709b9d5ff6cb26 id[0;m=19426582632 status[0;m=201 token[0;m=76_XFCD2m
+2026-12-30T21:44:06.531335Z 00O section_end:1798667046:upload_artifacts_on_failure[0K
+2026-12-30T21:44:06.531663Z 00O+section_start:1798667046:cleanup_file_variables[0K
+2026-12-30T21:44:06.531667Z 00O+[0K[36;1mCleaning up project directory and file based variables[0;m[0;m
+2026-12-30T21:44:06.864234Z 00O section_end:1798667046:cleanup_file_variables[0K
+2026-12-30T21:44:06.956880Z 00O [31;1mERROR: Job failed: exit code 2[0;m

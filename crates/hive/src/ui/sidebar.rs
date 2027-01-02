@@ -515,14 +515,9 @@ impl Sidebar {
         );
         let icon_color = mix_colors(muted_fg, cx.theme().foreground, lit);
         let (icon, pr) = match worktree {
-            Some(worktree) => pull_requests::branch(
-                &project.host,
-                worktree,
-                card.is_selected,
-                icon_color,
-                window,
-                cx,
-            ),
+            Some(worktree) => {
+                pull_requests::branch(project, worktree, card.is_selected, icon_color, window, cx)
+            }
             None => (
                 Icon::new(Lucide::Folder)
                     .size(BRANCH_ICON)

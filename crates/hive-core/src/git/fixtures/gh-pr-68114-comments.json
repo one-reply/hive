@@ -1,0 +1,88 @@
+{
+ "data": {
+  "repository": {
+   "pullRequest": {
+    "reviewThreads": {
+     "totalCount": 4,
+     "nodes": [
+      {
+       "isResolved": true,
+       "path": "crates/agent_ui/src/agent_panel.rs",
+       "line": null,
+       "originalLine": 1151,
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "login": "SomeoneToIgnore"
+          },
+          "body": "Could we filter empty paths in `Terminal::working_directory()` instead?\n`handle_dragged_terminal_tab` at line 6603 also reads the cwd and passes it directly to `insert_terminal`.\nAn empty path survives this refresh and still gets persisted at line 2407.\nWe'd still need the restore guard for existing rows."
+         }
+        ]
+       }
+      },
+      {
+       "isResolved": true,
+       "path": "crates/agent_ui/src/agent_panel.rs",
+       "line": null,
+       "originalLine": 7834,
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "login": "SomeoneToIgnore"
+          },
+          "body": "Can we reuse `setup_workspace_panel` and assert that the restored directory is `/project`?\nThe current test creates a project without worktrees, so it checks the home directory fallback rather than the reported scenario."
+         }
+        ]
+       }
+      },
+      {
+       "isResolved": true,
+       "path": "crates/terminal/src/terminal.rs",
+       "line": 3010,
+       "originalLine": 3006,
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "login": "SomeoneToIgnore"
+          },
+          "body": "Could we also adjust `AddSelectionToThread` at `agent_panel.rs:798`?\nReturning `None` here makes it fall back to the last known directory, which may no longer be the shell's cwd.\nWith the PTY wrapper from the issue, starting in `/project`, running `cd sub`, then adding a selection from `/project/file.rs` pastes `file.rs:2-3` instead of `/project/file.rs:2-3`.\nThis can point the CLI at a different file.\nCan we keep the last known directory for restoration but use absolute paths for mentions when a local PTY's cwd is unknown?"
+         }
+        ]
+       }
+      },
+      {
+       "isResolved": false,
+       "path": "crates/agent_ui/src/agent_panel.rs",
+       "line": 9915,
+       "originalLine": 9915,
+       "comments": {
+        "nodes": [
+         {
+          "author": {
+           "login": "SomeoneToIgnore"
+          },
+          "body": "Could we use `PathStyle::local().primary_separator()` here, as in `message_editor.rs:3463`?\n`Snapshot::absolutize` appends the platform separator at `worktree.rs:2672`, so on Windows the pasted text is `\"/project\\\\file.rs:2-3 \"` rather than `\"/project/file.rs:2-3 \"`."
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "latestReviews": {
+     "nodes": [
+      {
+       "author": {
+        "login": "SomeoneToIgnore"
+       },
+       "state": "CHANGES_REQUESTED",
+       "body": "Nice, need to have the test adapted for Windows and we seem to be ready."
+      }
+     ]
+    }
+   }
+  }
+ }
+}

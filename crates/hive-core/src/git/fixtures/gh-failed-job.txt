@@ -1,0 +1,36 @@
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3513105Z ##[group]Run govulncheck_version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' .github/govulncheck-version)
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3514072Z ^[[36;1mgovulncheck_version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' .github/govulncheck-version)^[[0m
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3514908Z ^[[36;1mgo run "golang.org/x/vuln/cmd/govulncheck@$govulncheck_version" ./...^[[0m
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3565284Z shell: /usr/bin/bash -e {0}
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3565603Z env:
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3565834Z   GOTOOLCHAIN: local
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:14.3566096Z ##[endgroup]
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5704102Z === Symbol Results ===
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5704671Z 
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5705526Z Vulnerability #1: GO-2026-7051
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5706257Z     Excessive CPU consumption in IDNA processing in net/http
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5707023Z   More info: https://pkg.go.dev/vuln/GO-2026-7051
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5707607Z   Module: golang.org/x/net
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5708098Z     Found in: golang.org/x/net@v0.63.0
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5708719Z     Fixed in: golang.org/x/net@v0.64.0
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5709207Z     Example traces found:
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5738195Z ##[error]      #1: api/http_client.go:353:37: api.telemetryDisablerTransport.RoundTrip calls http.Transport.RoundTrip, which eventually calls idna.Profile.ToASCII
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5747655Z 
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5747988Z Your code is affected by 1 vulnerability from 1 module.
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5748752Z This scan also found 1 vulnerability in packages you import and 0
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5749617Z vulnerabilities in modules you require, but your code doesn't appear to call
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5750327Z these vulnerabilities.
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.5750971Z Use '-show verbose' for more details.
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.8082009Z exit status 3
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.8334252Z ##[error]Process completed with exit code 1.
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.8516446Z Post job cleanup.
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9419603Z [command]/usr/bin/git version
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9463343Z git version 2.56.1
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9504570Z Temporarily overriding HOME='/home/runner/work/_temp/0c67cb4a-effb-47c5-bc07-714ee70c26b3' before making global git config changes
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9506945Z Adding repository directory to the temporary git global config as a safe directory
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9508945Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/cli/cli
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9544892Z Removing SSH command configuration
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9551499Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9588174Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9875356Z Removing HTTP extra header
+govulncheck	UNKNOWN STEP	2026-12-11T18:14:28.9881903Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader

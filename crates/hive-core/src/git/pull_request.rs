@@ -1,7 +1,9 @@
 //! GitHub/GitLab pull and merge requests through the hosting CLIs, using the host's existing
 //! authentication: reading a branch's request, and opening one when the user asks.
 mod create;
+mod feedback;
 mod published;
+pub use feedback::{failing_checks, review_comments};
 pub use published::{read_link, read_published};
 mod gitlab;
 mod source;
@@ -53,6 +55,9 @@ pub struct PullRequest {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Check {
+    /// A check run's name; a commit status calls it `context`.
+    name: String,
+    context: String,
     status: String,
     conclusion: String,
     state: String,
@@ -81,7 +86,7 @@ impl PullRequest {
         if checks.is_empty() {
             return "No checks";
         }
-        if checks.iter().any(Check::failed) {
+        if self.has_failed_checks() {
             return "Checks failed";
         }
         if checks.iter().all(Check::passed) {
@@ -89,6 +94,11 @@ impl PullRequest {
         } else {
             "Checks pending"
         }
+    }
+    /// Whether a check failed, with or without a web page that says why.
+    pub fn has_failed_checks(&self) -> bool {
+        let checks = self.status_check_rollup.as_deref().unwrap_or_default();
+        checks.iter().any(Check::failed)
     }
     /// First failing check's web page, if the server supplied a valid web URL.
     pub fn failed_check_url(&self) -> Option<&str> {
